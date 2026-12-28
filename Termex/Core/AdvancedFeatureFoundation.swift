@@ -128,13 +128,15 @@ struct CommandPaletteItem: Identifiable, Equatable, Sendable {
 
 enum CommandPaletteRanker {
     static func rankedItems(query: String, items: [CommandPaletteItem], now: Date = Date()) -> [CommandPaletteItem] {
+        // Two synced records can share an identifier. The first one counts, as it does when a row is
+        // chosen, so the others go before anything is sorted.
+        var seen = Set<String>()
+        let uniqueItems = items.filter { seen.insert($0.id).inserted }
         let normalizedQuery = query.normalizedPaletteToken
         guard !normalizedQuery.isEmpty else {
-            return items.sorted { itemSortKey($0, now: now) > itemSortKey($1, now: now) }
+            return uniqueItems.sorted { itemSortKey($0, now: now) > itemSortKey($1, now: now) }
         }
-        var seen = Set<String>()
-        return items
-            .filter { seen.insert($0.id).inserted }
+        return uniqueItems
             .compactMap { item -> (CommandPaletteItem, Double)? in
                 guard matches(item: item, query: normalizedQuery) else { return nil }
                 return (item, score(item: item, query: normalizedQuery, now: now))

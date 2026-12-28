@@ -403,6 +403,66 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "same", items: [item, item]).count, 1)
     }
 
+    func testCommandPaletteKeepsTheFirstRecordOfEachIDForEveryQuery() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let serverID = UUID()
+        let snippetID = UUID()
+        let firstServer = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        let secondServer = ServerProfile(name: "Prod copy", hostname: "copy.example.com", username: "deploy")
+        firstServer.id = serverID
+        secondServer.id = serverID
+        // The second copy is newer, so sorting before removing duplicates would put it on top.
+        let snippets = [
+            Snippet(id: snippetID, name: "Restart", command: "make restart", createdAt: now.addingTimeInterval(-86_400 * 6)),
+            Snippet(id: snippetID, name: "Remove", command: "make clean", createdAt: now),
+        ]
+        let items = CommandPaletteIndex.build(
+            servers: [firstServer, secondServer],
+            snippets: snippets,
+            sessionEvents: [],
+            transfers: [],
+            forwards: [],
+            currentServerID: serverID
+        )
+
+        // The last blank query stands for a search that was cleared again.
+        for query in ["", "  \n\t", "make", "prod", ""] {
+            let ranked = CommandPaletteRanker.rankedItems(query: query, items: items, now: now)
+            XCTAssertEqual(Set(ranked.map(\.id)).count, ranked.count, "query \(query.debugDescription)")
+            if query != "make" {
+                XCTAssertEqual(ranked.filter { $0.category == .server }.map(\.title), ["Prod"])
+            }
+            if query != "prod" {
+                let row = try XCTUnwrap(ranked.first { $0.category == .snippet })
+                // The sheet runs the first snippet that has the ID of the row.
+                let selected = try XCTUnwrap(snippets.first { "snippet:\($0.id.uuidString)" == row.id })
+                XCTAssertEqual(row.title, "Restart")
+                XCTAssertEqual(row.subtitle, selected.command)
+            }
+        }
+        XCTAssertTrue(CommandPaletteRanker.rankedItems(query: "clean", items: items, now: now).isEmpty)
+        XCTAssertEqual(snippets.map(\.command), ["make restart", "make clean"])
+    }
+
+    func testCommandPaletteKeepsDifferentRecordsThatTieForABlankQuery() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let snippets = (0..<3).map { _ in Snippet(name: "Same", command: "uptime", createdAt: date) }
+        let items = CommandPaletteIndex.build(
+            servers: [],
+            snippets: snippets,
+            sessionEvents: [],
+            transfers: [],
+            forwards: []
+        )
+
+        let ranked = CommandPaletteRanker.rankedItems(query: " ", items: items, now: date)
+
+        XCTAssertEqual(
+            ranked.filter { $0.category == .snippet }.map(\.id),
+            snippets.map { "snippet:\($0.id.uuidString)" }
+        )
+    }
+
     func testStartupCommandPlanEscapesEnvironmentAndOrdersSnippets() {
         let env = [
             ServerEnvironmentVariable(key: "B_TOKEN", value: "a'b"),
