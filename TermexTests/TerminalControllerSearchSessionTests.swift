@@ -159,7 +159,7 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
         let limit = 2 * 1024 * 1024
         for (sizes, expected) in [
             ([limit - 1], limit - 1), ([limit], limit), ([limit + 1], limit - 256 * 1024),
-            ([256 * 1024, 1900 * 1024], limit - 256 * 1024)
+            ([256 * 1024, 1900 * 1024], limit - 256 * 1024), ([limit - 10, 22], limit - 256 * 1024)
         ] {
             let controller = TerminalController()
             for size in sizes { controller.feed(Data(repeating: UInt8(ascii: "a"), count: size - 3) + Data("end".utf8)) }

@@ -27,16 +27,21 @@ final class TranscriptTrimTests: XCTestCase {
 
     func testACutPrefersTheStartOfALine() {
         XCTAssertEqual(trimmed(["0123456789\nabc\ndef\n"], retaining: 12, slack: 6), ["abc\ndef\n"])
+        XCTAssertEqual(trimmed(["0123456789\rabc\rdef\r"], retaining: 12, slack: 6), ["abc\rdef\r"])
+        XCTAssertEqual(trimmed(["0123456789\r\nabc\r\n"], retaining: 6, slack: 6), ["abc\r\n"])
         // The only line start leaves nothing behind it.
         XCTAssertEqual(trimmed(["0123456789\n"], retaining: 4, slack: 6), ["789\n"])
     }
 
-    func testALargeOlderChunkIsCutAtALineOnly() {
+    func testALargeOlderChunkKeepsItsEndToo() {
         let lines = String(repeating: "0123456\n", count: 10)
         XCTAssertEqual(
             trimmed([lines, "new\n"], retaining: 40, slack: 16), [String(repeating: "0123456\n", count: 4), "new\n"]
         )
-        XCTAssertEqual(trimmed([String(repeating: "a", count: 80), "new\n"], retaining: 40, slack: 16), ["new\n"])
+        XCTAssertEqual(
+            trimmed([String(repeating: "a", count: 80), "new\n"], retaining: 40, slack: 16),
+            [String(repeating: "a", count: 36), "new\n"]
+        )
     }
 
     func testACutNeverSplitsACharacter() {
@@ -52,7 +57,12 @@ final class TranscriptTrimTests: XCTestCase {
     func testACutNeverSplitsAnEscapeSequence() {
         let clipboard = "\u{1B}]52;c;c2VjcmV0c2VjcmV0\u{07}"
         let device = "\u{1B}Pq#0~~~~\u{1B}\\"
-        let pieces = ["ab", "\u{1B}[38;5;196m", "cd", clipboard, "ef", device, "gh", "\u{1B}(B", "ij"]
+        let bellInDevice = "\u{1B}Pq\u{07}\n~~\u{1B}\\"
+        let deleteInside = "\u{1B}\u{7F}[31m"
+        let pieces = [
+            "ab", "\u{1B}[38;5;196m", "cd", clipboard, "ef", device, "gh", "\u{1B}(B", "ij", bellInDevice, "kl",
+            deleteInside, "mn"
+        ]
         let text = pieces.joined()
         // Every place at which a sequence is complete.
         var allowed: Set<Int> = []

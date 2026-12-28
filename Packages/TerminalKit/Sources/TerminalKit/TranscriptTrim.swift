@@ -15,9 +15,8 @@ struct TranscriptTrim: Equatable {
         var excess = byteCount - retainedCount
         for index in chunks.indices where excess > 0 {
             let chunk = chunks[index]
-            let isNewest = index == chunks.endIndex - 1
-            if excess < chunk.count, isNewest || chunk.count > slack,
-               let cut = Self.cut(in: chunks[chunks.startIndex...index], from: excess, slack: slack, isNewest: isNewest) {
+            if excess < chunk.count, chunk.count > slack || index == chunks.endIndex - 1,
+               let cut = Self.cut(in: chunks[chunks.startIndex...index], from: excess, slack: slack) {
                 cutBytes = cut
                 return
             }
@@ -26,9 +25,9 @@ struct TranscriptTrim: Equatable {
         }
     }
 
-    /// Where the last of `chunks` can start, at `offset` or later. A line start within the slack is best.
-    /// Failing that, the newest chunk starts at the next whole character, and an older one goes altogether (nil).
-    private static func cut(in chunks: ArraySlice<Data>, from offset: Int, slack: Int, isNewest: Bool) -> Int? {
+    /// Where the last of `chunks` can start, at `offset` or later. A line start within the slack is best,
+    /// or else the next whole character. Nil when the chunk ends inside a sequence that covers all of the rest.
+    private static func cut(in chunks: ArraySlice<Data>, from offset: Int, slack: Int) -> Int? {
         guard let last = chunks.last else { return nil }
         var scanner = EscapeScanner()
         // Read from the oldest chunk, because a sequence can start in one chunk and end in the next.
@@ -42,20 +41,26 @@ struct TranscriptTrim: Equatable {
             for index in bytes.indices {
                 let byte = bytes[index]
                 if index >= offset, scanner.isBetweenSequences {
-                    if index > 0, bytes[index - 1] == 0x0A { return index }
+                    if index > 0, startsLine(byte, after: bytes[index - 1]) { return index }
                     if firstCharacter == nil, byte & 0xC0 != 0x80 { firstCharacter = index }
-                    if index - offset >= slack, let firstCharacter { return isNewest ? firstCharacter : nil }
+                    if index - offset >= slack, let firstCharacter { return firstCharacter }
                 }
                 scanner.consume(byte)
             }
-            return isNewest ? firstCharacter : nil
+            return firstCharacter
         }
+    }
+
+    /// A line ends with LF, CR LF or a lone CR, as in the search.
+    private static func startsLine(_ byte: UInt8, after previous: UInt8) -> Bool {
+        previous == 0x0A || (previous == 0x0D && byte != 0x0A)
     }
 }
 
-/// Follows escape sequences and control strings far enough to tell whether one is open.
+/// Follows escape sequences and control strings far enough to tell whether one is open, by the rules of the
+/// emulator's parser.
 private struct EscapeScanner {
-    private enum Mode { case text, escape, csi, string, stringEscape }
+    private enum Mode { case text, escape, csi, string, stringOrBell }
 
     private var mode = Mode.text
 
@@ -65,12 +70,14 @@ private struct EscapeScanner {
         switch mode {
         case .text:
             if byte == 0x1B { mode = .escape }
-        case .escape, .stringEscape:
+        case .escape:
             switch byte {
             case 0x5B: mode = .csi
-            case 0x5D, 0x50, 0x58, 0x5E, 0x5F: mode = .string
+            // BEL ends OSC and APC. In DCS, SOS and PM it is content.
+            case 0x5D, 0x5F: mode = .stringOrBell
+            case 0x50, 0x58, 0x5E: mode = .string
             // Intermediate bytes, a repeated ESC and controls leave the sequence open.
-            case 0x00...0x17, 0x19, 0x1B...0x2F: break
+            case 0x00...0x17, 0x19, 0x1B...0x2F, 0x7F: break
             default: mode = .text
             }
         case .csi:
@@ -79,10 +86,12 @@ private struct EscapeScanner {
             case 0x18, 0x1A, 0x40...0x7E: mode = .text
             default: break
             }
-        case .string:
+        case .string, .stringOrBell:
             switch byte {
-            case 0x1B: mode = .stringEscape
-            case 0x07, 0x18, 0x1A: mode = .text
+            // The start of the terminator, or of another sequence.
+            case 0x1B: mode = .escape
+            case 0x07 where mode == .stringOrBell: mode = .text
+            case 0x18, 0x1A: mode = .text
             default: break
             }
         }
