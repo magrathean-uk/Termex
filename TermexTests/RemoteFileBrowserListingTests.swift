@@ -257,7 +257,7 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(model.entries.map(\.filename), ["a.txt"])
     }
 
-    /// A folder with links whose lookups can be held, and stored drafts for the links named "draft".
+    /// A folder with links whose lookups can be held, ordinary files, and drafts for the names with "draft" or "kept".
     private func makeLinkFolder(savesFail: Bool = false) async throws -> (RemoteFileBrowserViewModel, GatedListingBackend, URL) {
         let (cache, root) = tempCache()
         let drafts = RemoteEditorDraftStore(rootURL: root.appendingPathComponent("drafts"))
@@ -269,13 +269,16 @@ final class RemoteFileBrowserListingTests: XCTestCase {
             targets["/srv/\(name)-file"] = false
             targets["/srv/\(name)-folder"] = true
             targets["/srv/\(name)-draft"] = false
+        }
+        for name in ["first-draft", "second-draft", "first-kept"] {
             try drafts.save(RemoteEditorDraft(
-                serverID: serverID, remotePath: "/srv/\(name)-draft", originalHash: "v1",
+                serverID: serverID, remotePath: "/srv/\(name)", originalHash: "v1",
                 originalContents: Data("text".utf8), text: "typed", savedAt: Date()
             ))
         }
         let backend = GatedListingBackend(
-            listings: ["/srv": links + [entry("second-plain", in: "/srv")]], linkTargets: targets, savesFail: savesFail
+            listings: ["/srv": links + ["first-plain", "first-kept", "second-plain"].map { entry($0, in: "/srv") }],
+            linkTargets: targets, savesFail: savesFail
         )
         let model = RemoteFileBrowserViewModel(
             serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache, draftStore: drafts
@@ -337,6 +340,29 @@ final class RemoteFileBrowserListingTests: XCTestCase {
                         XCTAssertNil(model.errorMessage, order)
                     }
                 }
+            }
+        }
+    }
+
+    func testSecondTapBeforeTheFirstEditorOrOfferIsOnScreenWins() async throws {
+        for first in ["first-plain", "first-kept"] {
+            for secondKind in ["file", "folder", "broken", "draft", "plain"] {
+                let (model, _, root) = try await makeLinkFolder()
+                defer { try? FileManager.default.removeItem(at: root) }
+                let order = "\(first), then \(secondKind)"
+                let second = "/srv/second-\(secondKind)"
+                let entries = model.entries
+
+                await model.open(try XCTUnwrap(entries.first { $0.filename == first }))
+                XCTAssertTrue(model.editor != nil || model.draftOffer != nil, order)
+                await model.open(try XCTUnwrap(entries.first { $0.path == second }))
+
+                XCTAssertEqual(
+                    model.editor?.draft.remotePath, ["file", "plain"].contains(secondKind) ? second : nil, order
+                )
+                XCTAssertEqual(model.draftOffer?.remotePath, secondKind == "draft" ? second : nil, order)
+                XCTAssertEqual(model.currentPath, secondKind == "folder" ? second : "/srv", order)
+                XCTAssertEqual(model.errorMessage != nil, secondKind == "broken", order)
             }
         }
     }

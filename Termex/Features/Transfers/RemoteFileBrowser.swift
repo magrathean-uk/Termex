@@ -199,6 +199,9 @@ final class RemoteFileBrowserViewModel {
     func open(_ entry: SFTPClient.DirectoryEntry) async {
         openRequest &+= 1
         let request = openRequest
+        // Two quick taps can both arrive before the first editor or offer is on screen. The later one counts.
+        if editor?.hasUnsavedChanges != true { editor = nil }
+        draftOffer = nil
         var isDirectory = entry.isDirectory
         var failure: Error?
         if entry.kind == .symlink || entry.kind == .unknown {
@@ -212,7 +215,7 @@ final class RemoteFileBrowserViewModel {
             guard request == openRequest, generation == loadGeneration else { return }
             if Task.isCancelled || failure is CancellationError { return }
         }
-        // An editor comes back by itself when its save fails. Nothing may replace its text.
+        // An editor comes back by itself when its save fails. Nothing may replace its unsaved text.
         guard editor == nil else { return }
         if let failure {
             errorMessage = "Can't open \(RemoteNameDisplay.name(entry.filename)). \(failure.localizedDescription)"
