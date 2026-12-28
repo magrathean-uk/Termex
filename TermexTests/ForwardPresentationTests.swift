@@ -220,6 +220,28 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertEqual(ended, 3)
     }
 
+    func testPreviewThatArrivesWhileTheSheetClosesIsIgnored() throws {
+        let chosen = try XCTUnwrap(URL(string: "http://127.0.0.1:8000/"))
+        let late = try XCTUnwrap(URL(string: "http://127.0.0.1:8001/"))
+        var sheet = ForwardsSheetState()
+
+        sheet.isPresented = true
+        sheet.choosePreview(chosen)
+        XCTAssertFalse(sheet.isPresented, "a preview closes the sheet")
+        sheet.choosePreview(late)
+        XCTAssertEqual(sheet.takePreview(), chosen, "a late preview must not replace the chosen one")
+        XCTAssertNil(sheet.takePreview())
+
+        // Closed with Done: neither this dismissal nor the next one opens a preview.
+        sheet.isPresented = true
+        sheet.isPresented = false
+        sheet.choosePreview(late)
+        XCTAssertNil(sheet.takePreview())
+        sheet.isPresented = true
+        sheet.isPresented = false
+        XCTAssertNil(sheet.takePreview())
+    }
+
     // MARK: Ports
 
     func testFormRefusesPortZeroAndOnlyAPreviewMayLeaveThePortEmpty() {

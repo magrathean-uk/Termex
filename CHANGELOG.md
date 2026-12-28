@@ -140,7 +140,7 @@ release metadata, not here.
 - Port forwards that other devices on your network could use show a warning and ask once before they start. A running
   forward can be saved to its server, and Dynamic says that it means SOCKS5.
 - The web preview says which address was blocked when a site leads outside the tunnel, instead of loading for ever.
-  Closing Port Forwards while several previews are starting no longer lets one of them open later.
+- Closing Port Forwards while several previews are starting no longer lets one of them open later.
 - The first screen has "I already use Termex", to import an archive or turn on iCloud sync.
 - Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
 - Installing the shell integration again replaces an older version in place.

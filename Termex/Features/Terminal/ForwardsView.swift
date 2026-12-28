@@ -340,6 +340,25 @@ struct ForwardsView: View {
     }
 }
 
+/// Whether the Forwards sheet is shown, and the preview to open once it has gone.
+struct ForwardsSheetState {
+    var isPresented = false
+    private var previewURL: URL?
+
+    /// Closes the sheet for this preview. A start can still end while the sheet slides away, and its preview
+    /// must not open then or replace the chosen one.
+    mutating func choosePreview(_ url: URL) {
+        guard isPresented else { return }
+        previewURL = url
+        isPresented = false
+    }
+
+    mutating func takePreview() -> URL? {
+        defer { previewURL = nil }
+        return previewURL
+    }
+}
+
 /// Waits for starts and retries in order to open their previews. Several can be under way at once, and each
 /// goes on without the sheet: closing it must not cancel a start, and a start that ends after that must not
 /// open a preview.
