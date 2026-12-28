@@ -150,7 +150,12 @@ struct ContentGate: View {
     }
 
     private func seedDemoData() {
-        DemoServer.prepareSandbox()
+        do {
+            try DemoServer.prepareSandbox()
+        } catch {
+            // The terminal and Files try again and show the reason.
+            Log.general.error("Failed to prepare the demo files: \(error.localizedDescription, privacy: .private)")
+        }
         do {
             try DemoSamples.seed(in: modelContext)
         } catch {

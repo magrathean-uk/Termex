@@ -1,3 +1,4 @@
+import os
 import SSHCore
 import SwiftData
 import XCTest
@@ -6,7 +7,7 @@ import XCTest
 final class DemoServerTests: XCTestCase {
     override func setUpWithError() throws {
         try? FileManager.default.removeItem(at: DemoServer.rootURL.deletingLastPathComponent())
-        DemoServer.prepareSandbox()
+        try DemoServer.prepareSandbox()
     }
 
     func testRemotePathsMapIntoSandbox() throws {
@@ -96,6 +97,53 @@ final class DemoServerTests: XCTestCase {
         XCTAssertEqual(copiedSize, originalSize)
         let verification = try await backend.verify(remotePath: "/home/demo/uploads/todo-copy.md", expectedLocalHex: downloadHash)
         XCTAssertEqual(verification, .verified)
+    }
+
+    func testBackendsReportAFailedPreparationAndTryAgain() async throws {
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let prepare: @Sendable () throws -> Void = {
+            let attempt = attempts.withLock { count in
+                count += 1
+                return count
+            }
+            if attempt == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+
+        let browser = DemoRemoteFileBrowserBackend(prepareSandbox: prepare)
+        do {
+            _ = try await browser.listDirectory("/home/demo")
+            XCTFail("The failed preparation was hidden")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        let names = try await browser.listDirectory("/home/demo").map(\.filename)
+        XCTAssertTrue(names.contains("README.md"))
+
+        attempts.withLock { $0 = 0 }
+        let transfers = DemoTransferBackend(prepareSandbox: prepare)
+        do {
+            _ = try await transfers.remoteExists("/home/demo/README.md")
+            XCTFail("The failed preparation was hidden")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        let exists = try await transfers.remoteExists("/home/demo/README.md")
+        XCTAssertTrue(exists)
+    }
+
+    func testBrowserAndTransferStartedTogetherKeepEarlierEdits() async throws {
+        let marker = DemoServer.rootURL.appendingPathComponent(".termex-demo-1")
+        try FileManager.default.removeItem(at: marker)
+        let todo = DemoServer.homeURL.appendingPathComponent("notes/todo.md")
+        try Data("edited".utf8).write(to: todo)
+
+        async let browserHome = DemoRemoteFileBrowserBackend().homeDirectory()
+        async let transferHome = DemoTransferBackend().homeDirectory()
+        let homes = try await [browserHome, transferHome]
+
+        XCTAssertEqual(homes, [DemoServer.remoteHome, DemoServer.remoteHome])
+        XCTAssertEqual(try Data(contentsOf: todo), Data("edited".utf8))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
     }
 
     func testForwardServerServesDemoPageOnLoopback() async throws {
