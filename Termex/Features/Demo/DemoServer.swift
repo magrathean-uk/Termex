@@ -64,10 +64,12 @@ enum DemoServer {
         return "/" + path.dropFirst(root.count + 1)
     }
 
-    static func makeTerminalSession() -> LocalTerminalTransportSession {
+    static func makeTerminalSession(
+        prepare: () throws -> Void = { try DemoServer.prepareSandbox() }
+    ) -> LocalTerminalTransportSession {
         var banner = DemoServerContent.banner
         do {
-            try prepareSandbox()
+            try prepare()
         } catch {
             banner += "Some sample files are missing: \(error.localizedDescription)\r\n"
                 + "Open Files or a new session to try again.\r\n\r\n"

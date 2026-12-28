@@ -122,6 +122,25 @@ final class DemoSandboxTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "mine")
     }
 
+    func testBrowserAndTransferStartedTogetherKeepEarlierEdits() async throws {
+        try addSentinel()
+        try write("edited", to: "home/demo/README.md")
+        let counter = FailOnce(at: .max)
+        let sandbox = sandbox(writer: counter.writer)
+
+        async let browserHome = DemoRemoteFileBrowserBackend(prepareSandbox: sandbox.prepare).homeDirectory()
+        async let transferHome = DemoTransferBackend(prepareSandbox: sandbox.prepare).homeDirectory()
+        let homes = try await [browserHome, transferHome]
+
+        XCTAssertEqual(homes, [DemoServer.remoteHome, DemoServer.remoteHome])
+        // The two samples that were missing and the marker.
+        XCTAssertEqual(counter.fileCount, 3)
+        XCTAssertEqual(try text("home/demo/README.md"), "edited")
+        XCTAssertEqual(try text("home/demo/notes/todo.md"), "todo")
+        XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "mine")
+        XCTAssertTrue(exists(".termex-demo-1"))
+    }
+
     // MARK: - Helpers
 
     /// Passes writes through and fails the one with the given number.

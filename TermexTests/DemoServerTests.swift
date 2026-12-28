@@ -131,19 +131,24 @@ final class DemoServerTests: XCTestCase {
         XCTAssertTrue(exists)
     }
 
-    func testBrowserAndTransferStartedTogetherKeepEarlierEdits() async throws {
-        let marker = DemoServer.rootURL.appendingPathComponent(".termex-demo-1")
-        try FileManager.default.removeItem(at: marker)
-        let todo = DemoServer.homeURL.appendingPathComponent("notes/todo.md")
-        try Data("edited".utf8).write(to: todo)
+    func testTerminalSaysWhenPreparationFailed() async throws {
+        func firstOutput(of session: LocalTerminalTransportSession) async -> String {
+            for await chunk in session.output {
+                return String(decoding: chunk, as: UTF8.self)
+            }
+            return ""
+        }
 
-        async let browserHome = DemoRemoteFileBrowserBackend().homeDirectory()
-        async let transferHome = DemoTransferBackend().homeDirectory()
-        let homes = try await [browserHome, transferHome]
+        let failed = DemoServer.makeTerminalSession(prepare: { throw CocoaError(.fileWriteOutOfSpace) })
+        let failedText = await firstOutput(of: failed)
+        await failed.close()
+        XCTAssertTrue(failedText.contains("Some sample files are missing"))
+        XCTAssertTrue(failedText.contains(CocoaError(.fileWriteOutOfSpace).localizedDescription))
 
-        XCTAssertEqual(homes, [DemoServer.remoteHome, DemoServer.remoteHome])
-        XCTAssertEqual(try Data(contentsOf: todo), Data("edited".utf8))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        let prepared = DemoServer.makeTerminalSession()
+        let preparedText = await firstOutput(of: prepared)
+        await prepared.close()
+        XCTAssertFalse(preparedText.contains("Some sample files are missing"))
     }
 
     func testForwardServerServesDemoPageOnLoopback() async throws {
