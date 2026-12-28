@@ -87,6 +87,24 @@ final class WorkspaceLayoutPlanTests: XCTestCase {
         XCTAssertLessThan(open.frames[3].maxY, 800 - 400 + 1)
     }
 
+    func testKeyboardThatLeavesTooLittleHeightForAGridKeepsTheGrid() {
+        // The 240 points left hold two rows of 108, below the minimum pane height, so choosing from them
+        // would give the focused presentation.
+        let reduced = CGSize(width: 1000, height: 640 - 400)
+        XCTAssertEqual(Plan.arrangement(for: reduced, paneCount: 4, minimumWidth: 120), .focused)
+
+        let open = plan(1000, 640, panes: 4, keyboard: 400)
+        XCTAssertEqual(open.arrangement, .grid)
+        // Left to right, then top to bottom.
+        XCTAssertEqual(open.frames, [
+            CGRect(x: 8, y: 8, width: 488, height: 108),
+            CGRect(x: 504, y: 8, width: 488, height: 108),
+            CGRect(x: 8, y: 124, width: 488, height: 108),
+            CGRect(x: 504, y: 124, width: 488, height: 108)
+        ])
+        assertFits(open, in: reduced)
+    }
+
     func testRotationKeepsPaneOrder() {
         let portrait = plan(800, 1100, panes: 3)
         let landscape = plan(1100, 800, panes: 3)
