@@ -250,6 +250,14 @@ final class SFTPFolderTransferTests: XCTestCase {
             result(failed: (1...7).map { .init(path: "/d/\($0)", message: "Permission denied: /d/\($0)") }).leftOutSummary,
             "Could not copy 7 items: 1, 2, 3, 4, 5 and 2 more. Permission denied: /d/1."
         )
+        var skipped = (1...6).map { SFTPFolderTransferResult.SkippedItem(path: "/d/link\($0)", reason: .symbolicLink) }
+        skipped.insert(.init(path: "/d/odd", reason: .unknownType), at: 1)
+        skipped.append(.init(path: "/d/a/b", reason: .unsafeName))
+        XCTAssertEqual(
+            result(skipped: skipped).leftOutSummary,
+            "Skipped 6 links: link1, link2, link3, link4, link5 and 1 more. "
+                + "Skipped 1 item of unknown type: odd. Skipped 1 item with an unusable name."
+        )
     }
 
     private func scratchFolder() throws -> URL {
