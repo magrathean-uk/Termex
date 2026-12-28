@@ -73,6 +73,7 @@ final class ServerConnectionTestTests: XCTestCase {
             savedPasswordID: "saved",
             container: container,
             secureStore: storeWithSavedPassword,
+            configStorage: makeSSHConfigFixture().storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { _ in nil }
         )
@@ -94,6 +95,7 @@ final class ServerConnectionTestTests: XCTestCase {
             savedPasswordID: "saved",
             container: try makeContainer(),
             secureStore: storeWithSavedPassword,
+            configStorage: makeSSHConfigFixture().storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { _ in nil }
         )
@@ -121,6 +123,7 @@ final class ServerConnectionTestTests: XCTestCase {
                 draft: draft(password: "typed"),
                 container: try makeContainer(),
                 secureStore: storeWithSavedPassword,
+                configStorage: makeSSHConfigFixture().storage,
                 login: { _, _, _, _, _, progress in
                     progress(.authenticating)
                     throw SSHCoreError.connectionLost
@@ -176,6 +179,7 @@ final class ServerConnectionTestTests: XCTestCase {
                 presenceStatus: { ["server-key", "jump-key"].contains($0) ? .present : .missing },
                 save: { _, _ in }, delete: { _ in }
             ),
+            configStorage: makeSSHConfigFixture().storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { prompt in
                 await prompts.record(prompt.keychainID)

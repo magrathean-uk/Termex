@@ -53,7 +53,8 @@ final class RemovedMoshTests: XCTestCase {
 
         let plan = try await ConnectionResolver.resolve(
             snapshot: ServerSnapshot(server: server), context: context,
-            keyResolver: KeyMaterialResolver(secureStore: store.adapter) { _ in nil }, secureStore: store.adapter
+            keyResolver: KeyMaterialResolver(secureStore: store.adapter) { _ in nil }, secureStore: store.adapter,
+            configStorage: makeSSHConfigFixture().storage
         )
 
         XCTAssertEqual(TerminalTransportRegistry(sshTransport: .live).transport(for: server).kind, .ssh)

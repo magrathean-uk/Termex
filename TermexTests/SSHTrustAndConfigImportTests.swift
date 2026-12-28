@@ -817,7 +817,8 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(
             SSHConfigImportSupport.resolveJumpHostID(
                 from: ["deploy@jump.example.com:2200"],
-                availableServers: servers
+                availableServers: servers,
+                configLookup: { _ in nil }
             ),
             targetID
         )
@@ -836,7 +837,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         ]
 
         func resolve(_ token: String, _ candidates: [ServerProfile] = servers) -> UUID? {
-            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates)
+            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates, configLookup: { _ in nil })
         }
 
         // Same hostname, user and port pick the matching profile (case-insensitive host, exact user).
@@ -877,19 +878,19 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             ServerProfile(id: lowerID, name: "Lower", hostname: "bastion.example.com", port: 2222, username: "deploy"),
         ]
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts, configLookup: { _ in nil }),
             lowerID
         )
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts, configLookup: { _ in nil }),
             upperID
         )
 
         let nameless = [ServerProfile(name: "", hostname: "db.example.com", port: 22, username: "bob")]
-        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless))
-        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless, configLookup: { _ in nil }))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless, configLookup: { _ in nil }))
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless, configLookup: { _ in nil }),
             nameless[0].id
         )
     }
@@ -900,15 +901,16 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         let jumpID = UUID(uuidString: "66666666-6666-6666-6666-666666666661")!
         let servers = [ServerProfile(id: jumpID, name: "Jump", hostname: "jump.example.com", port: 22, username: "ops")]
 
-        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers), .noProxyJump)
-        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers, configLookup: { _ in nil }), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers, configLookup: { _ in nil }), .noProxyJump)
         XCTAssertEqual(
-            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers),
+            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers, configLookup: { _ in nil }),
             .resolved(jumpID)
         )
         let unresolved = SSHConfigImportSupport.jumpHostResolution(
             from: ["root@other.example.com:2200"],
-            availableServers: servers
+            availableServers: servers,
+            configLookup: { _ in nil }
         )
         XCTAssertEqual(unresolved, .unresolved("root@other.example.com:2200"))
         XCTAssertEqual(unresolved.unresolvedMessage?.contains("root@other.example.com:2200"), true)

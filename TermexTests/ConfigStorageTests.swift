@@ -28,7 +28,11 @@ final class ConfigStorageTests: XCTestCase {
     }
 
     func testNoStepChangesTheConfigOfTheApp() throws {
+        // Without it, a fresh install has nothing that a wrong step could remove.
+        try plantSentinel()
         let before = AppConfig()
+        XCTAssertTrue(before.files.contains(Self.sentinel))
+        XCTAssertNotNil(before.description)
         let context = try ArchiveImportFixture.makeContext()
         let sshConfig = try makeSSHConfigFixture()
 
@@ -58,6 +62,31 @@ final class ConfigStorageTests: XCTestCase {
         )
         XCTAssertEqual(ConfigStorage.standard.directory.path, applicationSupport.path + "/SSHConfig")
         XCTAssertTrue(ConfigStorage.standard.defaults === UserDefaults.standard)
+    }
+
+    private static let sentinel = "ConfigStorageTests.sentinel"
+
+    /// Adds a file next to the app's config, and a description where the app has none. After the test only
+    /// what was added is removed, so a config that the app already has stays as it is.
+    private func plantSentinel() throws {
+        let folder = ConfigStorage.standard.directory
+        let key = "settings.sshConfigImportedDescription"
+        let hadFolder = FileManager.default.fileExists(atPath: folder.path)
+        let hadDescription = UserDefaults.standard.string(forKey: key) != nil
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(Self.sentinel))
+            if !hadFolder, (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+                try? FileManager.default.removeItem(at: folder)
+            }
+            if !hadDescription {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent(Self.sentinel))
+        if !hadDescription {
+            UserDefaults.standard.set(Self.sentinel, forKey: key)
+        }
     }
 
     private func assertConfig(
