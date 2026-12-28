@@ -40,12 +40,12 @@ release metadata, not here.
 - Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
   files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
   with an impossible port and keys that do not match the ones on this device.
-- An archive export that would be too large to import again is refused, and the app says what to shorten. Before, it was
-  offered as a finished backup.
 - Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
   preparing them no longer freezes the app.
 - A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old
   one, so another device cannot send the old password to the new host.
+- An archive export that would be too large to import again is refused, and the app says what to shorten. Before, it was
+  offered as a finished backup.
 - Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
   startup snippet that still needs a value is not sent, and the app says which value is missing.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
