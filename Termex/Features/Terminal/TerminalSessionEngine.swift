@@ -284,6 +284,10 @@ final class TerminalSessionEngine {
     /// The kind of session this connection actually established. Set when the
     /// connection is confirmed, cleared when it ends.
     private(set) var establishedSessionKind: EstablishedSessionKind?
+    /// Rises when another shell answers here. Only attaching to the same tmux session again keeps it.
+    @ObservationIgnored private(set) var shellGeneration: UInt64 = 0
+    /// The newest shell runs in tmux, so a later attach can bring it back.
+    @ObservationIgnored private var newestShellIsInTmux = false
     /// A user-requested reconnect is waiting for the old stream to close. The
     /// late close must neither re-offer Reconnect nor start its own reconnect.
     private var userReconnectPending = false
@@ -1409,6 +1413,7 @@ final class TerminalSessionEngine {
         lifecycleState = .connected
         connectionPhase = .connected
         statusText = nil
+        noteShell(in: kind, isNew: true)
         establishedSessionKind = kind
         isConnected = true
         session = localSession
@@ -2458,6 +2463,11 @@ final class TerminalSessionEngine {
         }
     }
 
+    private func noteShell(in kind: EstablishedSessionKind, isNew: Bool) {
+        if isNew || !newestShellIsInTmux { shellGeneration &+= 1 }
+        newestShellIsInTmux = kind == .persistentTmux
+    }
+
     private func finishTransportConnection(
         resumedConnection: Bool,
         kind: EstablishedSessionKind,
@@ -2478,6 +2488,7 @@ final class TerminalSessionEngine {
         showReconnectPrompt = false
         pendingReconnectContainer = nil
         pendingReconnectWithoutPersistentTmux = false
+        noteShell(in: kind, isNew: kind != .persistentTmux || createdNewTmuxSession)
         // Before isConnected: the session store reads the kind when that changes.
         establishedSessionKind = kind
         isConnected = true
