@@ -27,6 +27,10 @@ release metadata, not here.
   agent.
 - A tmux session is still found after the host or user name of its server changes. A lost session keeps retrying while
   the app is in front, and a memory warning ends only sessions that had already stopped.
+- When the server cannot attach the tmux session, a return to the app no longer connects again by itself and hides why,
+  and a port forward that does not stop no longer blocks Reconnect. Retry starts a failed forward once, and one that
+  starts after its shell has ended is closed again. A plain shell that is lost while the app was away reconnects also
+  when its last output arrives late.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
   keys act at once and repeat while held.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control

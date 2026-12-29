@@ -1451,7 +1451,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let key = KeyRecord(name: "Lost key", keyType: "ssh-ed25519", keychainID: "lifecycle-lost-key")
         context.insert(key)
         engine.server.authMode = .auto
-        engine.server.preferredKeyIDs = [key.id.uuidString]
+        engine.server.preferredKeyIDs = [key.keychainID]
         try context.save()
         engine.start(using: context)
         let connected = await eventually { engine.isConnected }
