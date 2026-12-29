@@ -153,6 +153,7 @@ release metadata, not here.
   forward can be saved to its server, and Dynamic says that it means SOCKS5.
 - The web preview says which address was blocked when a site leads outside the tunnel, instead of loading for ever.
 - The first screen has "I already use Termex", to import an archive or turn on iCloud sync.
+- The file picker for a key or certificate in a server form closes also when the file provider returns no file.
 - Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
 - Installing the shell integration again replaces an older version in place.
 - Port forwards added by hand survive a second drop, a stopped one stays in the list, and one that you changed or removed

@@ -75,12 +75,65 @@ final class TermexUITests: XCTestCase {
         XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        let importButton = onboardingDestinationImportKeyButton(in: app)
-        XCTAssertTrue(scrollToElement(importButton, in: app))
-        importButton.tap()
+        let keyToggle = generateKey(named: "Picker Key", from: "onboarding.generateKey.destination", in: app)
+        for button in ["onboarding.importKey.destination", "onboarding.importCertificate.destination"] {
+            openAndCancelDocumentPicker(from: button, in: app)
+            openAndCancelDocumentPicker(from: button, in: app)
+            assertSelected(keyToggle, in: app)
+        }
+        assertText("example.invalid", in: "onboarding.connection.host", app: app)
+        assertText("UITest Picker", in: "onboarding.connection.name", app: app)
+    }
 
-        XCTAssertTrue(app.otherElements["documentPicker.sheet"].waitForExistence(timeout: 5))
-        dismissDocumentPickerIfNeeded(in: app)
+    @MainActor
+    func testOnboardingJumpHostPickersKeepTheDraft() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+        openJumpHostKeyRows(in: app)
+
+        let keyToggle = generateKey(named: "Jump Picker Key", from: "onboarding.generateKey.jumpHost", in: app)
+        for button in ["onboarding.importKey.jumpHost", "onboarding.importCertificate.jumpHost"] {
+            openAndCancelDocumentPicker(from: button, in: app)
+            openAndCancelDocumentPicker(from: button, in: app)
+            assertSelected(keyToggle, in: app)
+        }
+        assertText("bastion.example.invalid", in: "onboarding.jump.host", app: app)
+    }
+
+    @MainActor
+    func testOnboardingKeyPickerKeepsTheSelectedCertificate() throws {
+        let app = certificateImportApp()
+        app.launch()
+        startOnboardingSetup(in: app)
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+        assertKeyPickerKeepsCertificate(
+            importedWith: "onboarding.importCertificate.destination", keyButton: "onboarding.importKey.destination", in: app
+        )
+    }
+
+    @MainActor
+    func testOnboardingJumpHostKeyPickerKeepsTheSelectedCertificate() throws {
+        let app = certificateImportApp()
+        app.launch()
+        openJumpHostKeyRows(in: app)
+        assertKeyPickerKeepsCertificate(
+            importedWith: "onboarding.importCertificate.jumpHost", keyButton: "onboarding.importKey.jumpHost", in: app
+        )
+    }
+
+    @MainActor
+    func testAddServerKeyPickerKeepsTheSelectedCertificate() throws {
+        let app = certificateImportApp()
+        app.launch()
+        openAddServerSheet(in: app)
+        let keySegment = app.segmentedControls.buttons["Key"]
+        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
+        keySegment.tap()
+        assertKeyPickerKeepsCertificate(
+            importedWith: "editServer.importCertificate", keyButton: "editServer.importKey", in: app
+        )
     }
 
     @MainActor
@@ -140,12 +193,19 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(app.segmentedControls.buttons["Auto"].exists)
         keySegment.tap()
 
-        let importButton = app.buttons["editServer.importKey"]
-        XCTAssertTrue(scrollToElement(importButton, in: app))
-        importButton.tap()
+        let hostField = app.textFields["editServer.host"]
+        XCTAssertTrue(scrollToElement(hostField, in: app))
+        hostField.clearAndTypeText("picker.example.invalid")
+        dismissEditServerKeyboard(in: app)
 
-        XCTAssertTrue(app.otherElements["documentPicker.sheet"].waitForExistence(timeout: 5))
-        dismissDocumentPickerIfNeeded(in: app)
+        let keyToggle = generateKey(named: "Picker Key", from: "editServer.generateKey", in: app)
+        for button in ["editServer.importKey", "editServer.importCertificate"] {
+            openAndCancelDocumentPicker(from: button, in: app)
+            openAndCancelDocumentPicker(from: button, in: app)
+            XCTAssertTrue(app.navigationBars["Add Server"].exists)
+            assertSelected(keyToggle, in: app)
+        }
+        assertText("picker.example.invalid", in: "editServer.host", app: app)
     }
 
     @MainActor
@@ -1390,19 +1450,128 @@ final class TermexUITests: XCTestCase {
         }
     }
 
+    /// Opens the file picker with a button of the form, cancels it and waits until the form is back.
     @MainActor
-    private func dismissDocumentPickerIfNeeded(in app: XCUIApplication) {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for title in ["Cancel", "Close"] {
-            for container in [app, springboard] {
-                let button = container.buttons[title].firstMatch
-                if button.waitForExistence(timeout: 1) {
-                    button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                    _ = waitForVisibility(of: app.otherElements["documentPicker.sheet"], visible: false, timeout: 3)
-                    return
-                }
-            }
+    private func openAndCancelDocumentPicker(
+        from identifier: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let button = app.buttons[identifier].firstMatch
+        XCTAssertTrue(tapWhenHittable(button, in: app, timeout: 10), "\(identifier) cannot be tapped", file: file, line: line)
+        let sheet = app.otherElements["documentPicker.sheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "\(identifier) opened no picker", file: file, line: line)
+
+        XCTAssertTrue(tapDocumentPickerCancel(in: app), "The picker shows no Cancel button", file: file, line: line)
+        XCTAssertTrue(
+            waitForVisibility(of: sheet, visible: false, timeout: 5),
+            "The picker of \(identifier) stayed open after Cancel", file: file, line: line
+        )
+        XCTAssertTrue(scrollToElement(button, in: app), "The form is not usable after Cancel", file: file, line: line)
+    }
+
+    /// Import Certificate adds a throwaway certificate at once. Without a key to add, Import Key opens the picker.
+    @MainActor
+    private func certificateImportApp() -> XCUIApplication {
+        let app = configuredApp(keyText: "")
+        app.launchEnvironment["TERMEX_UI_TEST_CERT_NAME"] = "Picker Certificate"
+        app.launchEnvironment["TERMEX_UI_TEST_CERT_TEXT"] = MarketingScreenshotTests.demoCertificateText
+        return app
+    }
+
+    @MainActor
+    private func assertKeyPickerKeepsCertificate(
+        importedWith certificateButton: String, keyButton: String, in app: XCUIApplication,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let button = app.buttons[certificateButton].firstMatch
+        XCTAssertTrue(tapWhenHittable(button, in: app, timeout: 10), "\(certificateButton) cannot be tapped", file: file, line: line)
+        let toggle = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Picker Certificate")).firstMatch
+        assertSelected(toggle, in: app, file: file, line: line)
+        openAndCancelDocumentPicker(from: keyButton, in: app, file: file, line: line)
+        openAndCancelDocumentPicker(from: keyButton, in: app, file: file, line: line)
+        assertSelected(toggle, in: app, file: file, line: line)
+    }
+
+    /// Fills in a custom jump host with its own keys. The destination keeps its password mode, so the only lists of
+    /// keys and certificates are those of the jump host.
+    @MainActor
+    private func openJumpHostKeyRows(in app: XCUIApplication) {
+        startOnboardingSetup(in: app)
+        let createJumpButton = app.buttons["onboarding.jump.mode.custom"]
+        XCTAssertTrue(expandOnboardingDisclosure("onboarding.section.jumpHost", revealing: createJumpButton, in: app))
+        XCTAssertTrue(tapWhenHittable(createJumpButton, in: app, timeout: 5))
+
+        let jumpHostField = app.textFields["onboarding.jump.host"]
+        XCTAssertTrue(scrollToElement(jumpHostField, in: app))
+        jumpHostField.clearAndTypeText("bastion.example.invalid")
+        dismissOnboardingKeyboard(in: app)
+
+        let reuseToggle = app.switches["Use same auth + identities as destination"].firstMatch
+        XCTAssertTrue(scrollToElement(reuseToggle, in: app))
+        if reuseToggle.value as? String == "1" {
+            // The element fills the row, and a tap on the label does not turn the switch inside it.
+            let control = reuseToggle.switches.firstMatch
+            (control.exists ? control : reuseToggle).tap()
         }
+        let keySegments = app.segmentedControls.buttons.matching(NSPredicate(format: "label == %@", "Key"))
+        let jumpKeySegment = keySegments.element(boundBy: max(0, keySegments.count - 1))
+        XCTAssertTrue(tapWhenHittable(jumpKeySegment, in: app))
+    }
+
+    /// The picker belongs to another process, so its button can be listed in the app or in SpringBoard. The form
+    /// behind the picker has a Cancel button too. It is listed but covered, so it must not be taken.
+    @MainActor
+    private func tapDocumentPickerCancel(in app: XCUIApplication, timeout: TimeInterval = 10) -> Bool {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let sheet = app.otherElements["documentPicker.sheet"]
+        let titled = NSPredicate(format: "label IN %@", ["Cancel", "Close"])
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let ownButtons = [sheet, springboard].map { $0.buttons.matching(titled).firstMatch }
+            let button = ownButtons.first(where: \.exists)
+                ?? app.buttons.matching(titled).allElementsBoundByIndex.first(where: \.isHittable)
+            if let button {
+                button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        } while Date() < deadline
+        return false
+    }
+
+    /// Generates a key in a server form, which selects it there, and returns its row.
+    @MainActor
+    private func generateKey(named name: String, from identifier: String, in app: XCUIApplication) -> XCUIElement {
+        XCTAssertTrue(tapWhenHittable(app.buttons[identifier].firstMatch, in: app, timeout: 10))
+        let bar = app.navigationBars["Generate Key"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let nameField = app.textFields["Name (optional)"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+        nameField.tap()
+        nameField.typeText(name)
+        bar.buttons["Generate"].tap()
+        XCTAssertTrue(bar.buttons["Done"].waitForExistence(timeout: 5))
+        bar.buttons["Done"].tap()
+        XCTAssertTrue(waitForVisibility(of: bar, visible: false))
+        let toggle = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        assertSelected(toggle, in: app)
+        return toggle
+    }
+
+    @MainActor
+    private func assertSelected(
+        _ toggle: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertTrue(scrollToElement(toggle, in: app), "The key row is missing", file: file, line: line)
+        XCTAssertEqual(toggle.value as? String, "1", "The key is no longer selected", file: file, line: line)
+    }
+
+    @MainActor
+    private func assertText(
+        _ text: String, in identifier: String, app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let field = app.textFields[identifier]
+        XCTAssertTrue(scrollToElement(field, in: app), "\(identifier) is missing", file: file, line: line)
+        XCTAssertEqual(field.value as? String, text, file: file, line: line)
     }
 
     /// Form rows scroll under the pinned onboarding footer and still report
