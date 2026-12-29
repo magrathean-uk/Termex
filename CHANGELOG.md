@@ -153,6 +153,7 @@ release metadata, not here.
 - Force Line Mode: Tab no longer clears the line, Backspace removes a whole emoji or accented letter, also when one part
   was typed and the other pasted, and the key tray shows the held lines.
 - Transcript search stays quick while output arrives and keeps your query when you close it.
+- One very large piece of output, such as a big local file, no longer empties the transcript. Its newest part stays.
 - The ISO Latin 1 encoding option works, for what the terminal shows and for what you type.
 - A link whose text names a different address than the one it opens asks first.
 - Large photos shown inline appear as a smaller copy, and programs can no longer ask which characters are on the screen.

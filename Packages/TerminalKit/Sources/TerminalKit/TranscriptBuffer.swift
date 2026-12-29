@@ -60,13 +60,21 @@ struct TranscriptBuffer {
 
     private mutating func trimIfNeeded() {
         guard byteCount > maxBytes else { return }
-        let retainedCount = maxBytes - trimSlackBytes
-        while byteCount > retainedCount, startIndex < chunks.count {
+        let trim = TranscriptTrim(
+            chunks: storedChunks, byteCount: byteCount, retaining: maxBytes - trimSlackBytes, slack: trimSlackBytes
+        )
+        for _ in 0..<trim.droppedChunks {
             byteCount -= chunks[startIndex].count
             droppedBytes += chunks[startIndex].count
             // Drop the payload now, even when compacting the array can wait.
             chunks[startIndex] = Data()
             startIndex += 1
+        }
+        if trim.cutBytes > 0 {
+            // Copy the suffix so the original oversized allocation can be released.
+            chunks[startIndex] = Data(chunks[startIndex].dropFirst(trim.cutBytes))
+            byteCount -= trim.cutBytes
+            droppedBytes += trim.cutBytes
         }
         if startIndex > 128, startIndex * 2 > chunks.count {
             chunks.removeFirst(startIndex)
