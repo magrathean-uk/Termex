@@ -3830,7 +3830,6 @@ extension TerminalView: UIAccessibilityReadingContent {
         let start = Position(col: 0, row: startingLine)
         let end = Position(col: terminal.buffer.lines[endingLine].count,
                            row: endingLine)
-        var text =  terminal.getDisplayText(start: start, end: end)
         return terminal.getDisplayText(start: start, end: end)
     }
 
