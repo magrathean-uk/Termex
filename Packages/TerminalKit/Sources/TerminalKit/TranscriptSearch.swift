@@ -160,6 +160,53 @@ struct TranscriptSearchResults: Sendable, Equatable {
     var olderMatchCount = 0
 }
 
+/// Where the matches that are too old to be shown start, oldest first. Only their number is needed, but a trim
+/// can fall anywhere between them. A short line repeated for the whole history gives a million of them, so each
+/// is kept as its distance from the one before: seven bits a byte, with the high bit set on all but the last.
+struct TranscriptOlderMatches: Sendable {
+    private(set) var count = 0
+    private var first = 0
+    private var last = 0
+    private var distances: [UInt8] = []
+
+    /// `offset` must be greater than every offset added before.
+    mutating func append(_ offset: Int) {
+        if count == 0 {
+            first = offset
+        } else {
+            var distance = offset - last
+            while distance > 0x7F {
+                distances.append(UInt8(distance & 0x7F) | 0x80)
+                distance >>= 7
+            }
+            distances.append(UInt8(distance))
+        }
+        last = offset
+        count += 1
+    }
+
+    mutating func removeAll(before offset: Int) {
+        guard count > 0, first < offset else { return }
+        guard last >= offset else {
+            self = TranscriptOlderMatches()
+            return
+        }
+        var read = 0
+        while first < offset {
+            var shift = 0
+            while distances[read] & 0x80 != 0 {
+                first += Int(distances[read] & 0x7F) << shift
+                shift += 7
+                read += 1
+            }
+            first += Int(distances[read]) << shift
+            read += 1
+            count -= 1
+        }
+        distances.removeFirst(read)
+    }
+}
+
 /// The matches of one query in the transcript. After the first pass only output that is new since then is
 /// read, and matches whose line was trimmed are dropped.
 struct TranscriptSearchIndex: Sendable {
@@ -169,8 +216,11 @@ struct TranscriptSearchIndex: Sendable {
 
     private let needle: String
     private var parser: TranscriptLineParser?
-    /// Matches in finished lines, oldest first.
-    private var matches: [TranscriptSearchMatch] = []
+    /// The newest matches in finished lines, oldest first: fewer than twice as many as are published, and enough
+    /// to publish from alone.
+    private var recentMatches: [TranscriptSearchMatch] = []
+    /// The matches in finished lines before those.
+    private var olderMatches = TranscriptOlderMatches()
 
     init(query: String) {
         needle = Self.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -197,8 +247,9 @@ struct TranscriptSearchIndex: Sendable {
             reader = TranscriptLineParser(startOffset: snapshot.startOffset)
         }
         reader.forget(before: snapshot.historyStart)
-        let trimmedMatches = matches.prefix(while: { $0.offset < snapshot.historyStart }).count
-        matches.removeFirst(trimmedMatches)
+        olderMatches.removeAll(before: snapshot.historyStart)
+        let trimmedMatches = recentMatches.prefix(while: { $0.offset < snapshot.historyStart }).count
+        recentMatches.removeFirst(trimmedMatches)
 
         var chunkStart = snapshot.startOffset
         for chunk in snapshot.chunks {
@@ -206,20 +257,29 @@ struct TranscriptSearchIndex: Sendable {
             chunkStart += chunk.count
             guard !unread.isEmpty else { continue }
             try reader.consume(unread, isCancelled: isCancelled) { offset, text in
-                if let found = match(in: text, offset: offset) { matches.append(found) }
+                if let found = match(in: text, offset: offset) { store(found) }
             }
         }
         parser = reader
 
         // The last line can still grow, so its match is worked out afresh each time.
-        var newest = Array(matches.suffix(Self.maxPublishedMatches))
-        var total = matches.count
+        var newest = Array(recentMatches.suffix(Self.maxPublishedMatches))
+        var total = olderMatches.count + recentMatches.count
         if let line = reader.unfinishedLine, let last = match(in: line.text, offset: line.offset) {
             total += 1
             newest.append(last)
             if newest.count > Self.maxPublishedMatches { newest.removeFirst() }
         }
         return TranscriptSearchResults(matches: newest, olderMatchCount: total - newest.count)
+    }
+
+    private mutating func store(_ match: TranscriptSearchMatch) {
+        recentMatches.append(match)
+        // Moved in batches, because taking one off the front moves all the others.
+        guard recentMatches.count >= 2 * Self.maxPublishedMatches else { return }
+        let surplus = recentMatches.count - Self.maxPublishedMatches
+        for older in recentMatches.prefix(surplus) { olderMatches.append(older.offset) }
+        recentMatches.removeFirst(surplus)
     }
 
     private func match(in text: String, offset: Int) -> TranscriptSearchMatch? {
