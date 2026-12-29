@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import stat
 import string
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -389,11 +391,12 @@ def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None 
     for directory in ["bin", "keys", "docker", "disks", "images"]:
         (root / directory).mkdir(parents=True, exist_ok=True)
 
-    existing = load_existing_login(root / "login.json")
+    login_path = root / "login.json"
+    existing = load_existing_login(login_path) if namespace is None else {}
     ca_path = root / "keys" / "termex_ca"
     ensure_key(ca_path, "termex-ca")
 
-    matrix = {}
+    matrix = existing.copy()
     for spec in specs:
         root_password = existing_password(existing, spec.name, "root") or random_password()
         user_password = existing_password(existing, spec.name, "pwuser") or random_password()
@@ -426,10 +429,16 @@ def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None 
         (context / "Dockerfile").write_text(dockerfile_for(spec, isolated=namespace is not None), encoding="utf-8")
         write_executable(context / "entrypoint.sh", ENTRYPOINT)
 
-    tmp_login = root / "login.json.tmp"
-    tmp_login.write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp_login.replace(root / "login.json")
-    os.chmod(root / "login.json", 0o600)
+    tmp_login = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, prefix=".login.", delete=False) as f:
+            tmp_login = Path(f.name)
+            json.dump(matrix, f, indent=2, sort_keys=True)
+            f.write("\n")
+        tmp_login.replace(login_path)
+    finally:
+        if tmp_login is not None:
+            tmp_login.unlink(missing_ok=True)
     start_script = START_VM.replace("__ISOLATED_MODE__", "1" if namespace else "0")
     start_script = start_script.replace("__EXPECTED_NAMESPACE__", namespace or "")
     write_executable(root / "bin" / "start_vm.sh", start_script)
@@ -476,9 +485,13 @@ def main() -> None:
 
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
-    create_assets(root, specs, ports, namespace if runtime is not None else None)
     if runtime is not None:
+        create_assets(root, specs, ports, namespace)
         (root / "runtime.json").write_text(json.dumps(runtime, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    else:
+        with (root / ".generate.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            create_assets(root, specs)
 
     if args.start and not args.generate_only:
         start_vms(root, specs)

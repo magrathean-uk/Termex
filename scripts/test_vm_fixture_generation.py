@@ -239,6 +239,33 @@ class VMFixtureGenerationTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"fedora missing '{field}'", result.stderr)
 
+    def test_shared_fixture_repair_keeps_other_logins_and_replaces_the_file(self):
+        with tempfile.TemporaryDirectory(prefix="termex-vm-repair-") as tmp:
+            root = Path(tmp)
+            command = [str(GENERATOR), "--root", str(root), "--generate-only"]
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            login_path = root / "login.json"
+            previous = json.loads(login_path.read_text(encoding="utf-8"))
+            previous["debian"]["guest_ssh_port"] = 23
+            for vm in ("fedora", "alma", "opensuse"):
+                previous[vm]["test_metadata"] = vm
+            login_path.write_text(json.dumps(previous), encoding="utf-8")
+            contexts = {vm: (root / "docker" / vm / "Dockerfile").read_bytes()
+                        for vm in ("fedora", "alma", "opensuse")}
+
+            with login_path.open(encoding="utf-8") as old_file:
+                subprocess.run(command + ["--vm-list", "debian"], check=True, capture_output=True, text=True)
+                self.assertEqual(json.load(old_file), previous)
+
+            repaired = json.loads(login_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(repaired), set(previous))
+            for vm, content in contexts.items():
+                self.assertEqual(repaired[vm], previous[vm])
+                self.assertEqual((root / "docker" / vm / "Dockerfile").read_bytes(), content)
+            self.assertEqual(repaired["debian"]["guest_ssh_port"], 22)
+            self.assertEqual(repaired["debian"]["password_logins"], previous["debian"]["password_logins"])
+            self.assertEqual(stat.S_IMODE(login_path.stat().st_mode), 0o600)
+
     def test_start_vm_exports_routed_colima_and_docker_state(self):
         with tempfile.TemporaryDirectory(prefix="termex-vm-fixtures-") as tmp:
             tmp_path = Path(tmp)
