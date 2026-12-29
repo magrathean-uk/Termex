@@ -267,6 +267,14 @@ final class TerminalSessionEngine {
     /// The engine closed the login shell that was left after the tmux client stopped.
     private var closedAfterTmuxClientEnd = false
     private var tmuxResumeCoordinator: TmuxResumeCoordinator?
+    @ObservationIgnored private var runtimeMarkerFilter = TmuxRuntimeMarkerFilter()
+    @ObservationIgnored private var heldOutputTask: Task<Void, Never>?
+    /// How long output that may be the start of a marker waits for the rest. It delays the echo of an
+    /// underscore, so it has to stay below what a person notices.
+    private static let heldOutputDelay = Duration.milliseconds(50)
+    /// The same for output that contains the part all markers share. Only a program that prints it on purpose
+    /// has to wait this long.
+    private static let heldMarkerDelay = Duration.seconds(2)
     private var pendingTmuxStartupCommandFailure = false
     private var didPresentTmuxStartupCommandFailure = false
     private var bypassPersistentTmuxForNextConnect = false
@@ -812,6 +820,7 @@ final class TerminalSessionEngine {
                 if !Task.isCancelled {
                     await MainActor.run {
                         guard self.connectionGeneration == generation else { return }
+                        self.feedTerminal(self.takeHeldOutput())
                         self.terminalController.finishOutput()
                         self.stopStallWatchdog()
                         self.noteTelemetryEnded()
@@ -2182,6 +2191,9 @@ final class TerminalSessionEngine {
     private func beginConnectionGeneration() -> UInt64 {
         connectionGeneration &+= 1
         invalidateReportedRemoteFolder()
+        // The rest of a marker can only come from the same connection.
+        heldOutputTask?.cancel()
+        runtimeMarkerFilter = TmuxRuntimeMarkerFilter()
         return connectionGeneration
     }
 
@@ -2804,8 +2816,11 @@ final class TerminalSessionEngine {
 
     private func consumeRuntimeTmuxMarkersIfNeeded(from chunk: [UInt8]) -> [UInt8] {
         guard !chunk.isEmpty else { return chunk }
-        guard TmuxAttachMonitor.mayContainMarker(chunk) else { return chunk }
-        let resolution = TmuxAttachMonitor.resolve(buffer: chunk)
+        let (output, markers) = runtimeMarkerFilter.consume(
+            chunk, holdsPartialMarkers: establishedSessionKind == .persistentTmux
+        )
+        showHeldOutputSoon()
+        guard let resolution = markers else { return output }
         if resolution.startupCommandFailed {
             pendingTmuxStartupCommandFailure = true
             presentStartupCommandFailureIfNeeded()
@@ -2814,7 +2829,27 @@ final class TerminalSessionEngine {
            resolution.clientEnd != nil || resolution.attachResult == .attachFailed {
             noteTmuxClientStopped(resolution.clientEnd)
         }
-        return resolution.cleanedBuffer
+        return output
+    }
+
+    /// Shows output that is held back as a possible marker when the rest does not come.
+    private func showHeldOutputSoon() {
+        heldOutputTask?.cancel()
+        heldOutputTask = nil
+        guard runtimeMarkerFilter.isHoldingOutput else { return }
+        let delay = runtimeMarkerFilter.isProbablyMarker ? Self.heldMarkerDelay : Self.heldOutputDelay
+        heldOutputTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            // Cancelled when more output came or the connection ended.
+            guard !Task.isCancelled, let self else { return }
+            self.feedTerminal(self.takeHeldOutput())
+        }
+    }
+
+    private func takeHeldOutput() -> [UInt8] {
+        heldOutputTask?.cancel()
+        heldOutputTask = nil
+        return runtimeMarkerFilter.showHeldOutput()
     }
 
     private func presentStartupCommandFailureIfNeeded() {

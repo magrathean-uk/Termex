@@ -69,12 +69,33 @@ struct TmuxAttachMonitor {
 
     /// All tmux markers share this prefix. `resolve` searches a chunk once for
     /// each marker, so callers prefilter the output of a busy session with this
-    /// single scan. (Markers split across chunk boundaries were never detectable
-    /// by the per-chunk scan, so the prefilter loses nothing.)
+    /// single scan. `TmuxRuntimeMarkerFilter` joins a marker that arrives in pieces first.
     private static let markerSentinel = Array("__TERMEX_TMUX_".utf8)
+    private static let attachResults: [TmuxAttachResult] = [
+        .attached, .created, .sessionGone, .tmuxMissing, .tmuxTooOld, .workingDirectoryMissing, .attachFailed
+    ]
+    private static let markers = (
+        [TmuxAttachResult.startupCommandFailed.marker, TmuxSessionPlan.scriptReadyMarker]
+            + TmuxClientEnd.allCases.map(\.marker) + attachResults.map(\.marker)
+    ).map { Array($0.utf8) }
+    private static let longestMarkerCount = markers.map(\.count).max() ?? 0
 
     static func mayContainMarker(_ buffer: [UInt8]) -> Bool {
         buffer.count >= markerSentinel.count && buffer.firstRange(of: markerSentinel) != nil
+    }
+
+    static func firstMarkerStart(in buffer: [UInt8]) -> Int? {
+        markers.compactMap { buffer.firstRange(of: $0)?.lowerBound }.min()
+    }
+
+    /// How many bytes at the end of `buffer` can be the start of a marker whose rest has not arrived.
+    static func partialMarkerCount(atEndOf buffer: [UInt8]) -> Int {
+        let tail = buffer.suffix(longestMarkerCount - 1)
+        for start in tail.indices where tail[start] == UInt8(ascii: "_") {
+            let candidate = tail[start...]
+            if markers.contains(where: { $0.starts(with: candidate) }) { return candidate.count }
+        }
+        return 0
     }
 
     /// Works on bytes: a chunk can end inside a character, and turning it into
@@ -84,9 +105,6 @@ struct TmuxAttachMonitor {
         let startupCommandFailed = removeMarker(TmuxAttachResult.startupCommandFailed.marker, from: &cleaned)
         let scriptReady = removeMarker(TmuxSessionPlan.scriptReadyMarker, from: &cleaned)
         let clientEnd = TmuxClientEnd.allCases.first { removeMarker($0.marker, from: &cleaned) }
-        let attachResults: [TmuxAttachResult] = [
-            .attached, .created, .sessionGone, .tmuxMissing, .tmuxTooOld, .workingDirectoryMissing, .attachFailed
-        ]
         let attachResult = attachResults.first { removeMarker($0.marker, from: &cleaned) }
 
         return Resolution(

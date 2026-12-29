@@ -110,6 +110,8 @@ release metadata, not here.
   Command-Shift-].
 - After a drop without tmux, Termex says that you are in a new shell. Returning without a network waits for the network
   instead of ending the connection, and a declined host key or a refused login is not repeated after switching apps.
+- Termex notices that tmux has stopped, or that a startup command failed, also when the network delivers that report
+  in two pieces. Internal text no longer shows on the screen then.
 
 ### Terminal
 
