@@ -12,7 +12,7 @@ only under `fuzz/`; the app does not depend on them and **no product source is m
 | `ssh-kex` | `SSHKeyExchangeStateMachine` as client or server with attacker KEXINIT and KEX_ECDH_REPLY / KEX_ECDH_INIT: negotiation of kex, host key, cipher, MAC, the client host-key consistency check, curve25519 / NIST ECDH / hybrid `mlkem768x25519-sha256` payload validation, exchange hash, signature verification | none beyond "no trap"; the handshake can never complete on fuzz data (signature check) | input 16 KiB |
 | `ssh-hybrid-kex` | `SSHHybridKEX`: `MLKEM768X25519.respond/Client.finish`, FIPS 203 canonical-encoding check, X25519 low-order rejection, `SSHKeySchedule` exchange hash and key derivation | honest exchange agrees on the secret, a `Client` cannot finish twice, derived keys are prefix-extensible (RFC 4253 7.2), wrong field lengths are rejected, derivation never accepts negative length | derive length at most 1024 bytes, input 8 KiB |
 | `openssh-key` | `OpenSSHPrivateKeyParser` (SSHCore) with `BcryptKDF` and C `bcrypt_pbkdf` (CBcrypt), `RSAKeySupport`: ed25519, ecdsa, rsa, sk-ed25519 containers, encrypted and not | `parse` without passphrase succeeds only if `isEncrypted == false`; `parse` success implies a non-empty `parseKeyVariants`; String and Data entry points agree | **bcrypt rounds 3 to 1024 clamped to 2** (see below), input 8 KiB, no RSA signing |
-| `terminal-utf8` | `TerminalKit.UTF8StreamDecoder`, `ANSITextSanitizer`, `PasteSanitizer`, `BracketedPaste`, `TerminalPaste`, `TerminalLinkPolicy` | decoding is independent of chunking, output is valid UTF-8 and the identity on valid input, sanitiser output has no ESC and is idempotent, a paste can never contain the bracket-end sequence, link policy only opens http(s) | input 64 KiB |
+| `terminal-utf8` | `TerminalKit.UTF8StreamDecoder`, `ANSITextSanitizer`, `PasteSanitizer`, `BracketedPaste`, `TerminalPaste`, `TerminalLinkPolicy` | decoding is independent of chunking, output is valid UTF-8 and the identity on valid input, sanitiser output has no ESC and is idempotent, paste filtering also drops the other control characters except tab and line ends, a paste can never contain the bracket-end sequence, link policy only opens http(s) | input 64 KiB |
 | `terminal-osc7` | `TerminalKit.OSC7Parser` | result independent of chunking, cwd never longer than the 4096 byte OSC buffer, a second feed never clears the cwd | input 64 KiB |
 
 ### Key count and bcrypt rounds
@@ -67,7 +67,9 @@ very small parser), raise it by taking from another row if a run has spare slots
 Seeds: `fuzz/seedgen.py` (python 3 + ssh-keygen; throwaway keys, nothing real) writes seeds for the pure-bytes targets from the
 RFC message layouts and the shapes in the repository tests; `fuzz/build-seedgen.sh` builds the Swift `seedgen` tool that
 writes the ML-KEM-dependent seeds (`ssh-hybrid-kex`, hybrid `ssh-kex`) from real throwaway ML-KEM/X25519 keys.
-Both outputs are committed under `fuzz/seeds/`.
+Both outputs are committed under `fuzz/seeds/`. Both write to `ssh-kex`, but each seed belongs to one generator, so they
+can run in any order. After a change to either, run `python3 fuzz/test_seedgen.py`: it fails when they share a name or when
+the committed seeds are not the ones they declare.
 
 ## aarch64 (AIRR Isambard-AI) in a container
 
