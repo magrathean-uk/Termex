@@ -310,15 +310,113 @@ final class DemoShellCommands {
         if fileManager.fileExists(atPath: destination.path, isDirectory: &isDirectory), isDirectory.boolValue {
             destination.appendPathComponent(source.lastPathComponent)
         }
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
+        // Refuse before anything is touched: these targets are the source, lie
+        // inside it or contain it, so replacing them would destroy the source.
+        if encloses(source, destination) {
+            throw encloses(destination, source)
+                ? DemoShellError.sameFile(operands[0], operands[1])
+                : DemoShellError.intoItself(operands[0], operands[1])
         }
-        if move {
-            try fileManager.moveItem(at: source, to: destination)
-        } else {
-            try fileManager.copyItem(at: source, to: destination)
+        if encloses(destination, source) {
+            throw DemoShellError.containsSource(operands[0], operands[1])
+        }
+        guard isFolder(destination.deletingLastPathComponent()) else {
+            throw DemoServerError.noSuchFile(operands[1])
+        }
+
+        do {
+            if move {
+                try place(source, at: destination)
+            } else {
+                // Copy completely before the existing target is replaced.
+                let staged = hiddenSibling(of: destination)
+                do {
+                    try fileManager.copyItem(at: source, to: staged)
+                    try place(staged, at: destination)
+                } catch {
+                    discard(staged)
+                    throw error
+                }
+            }
+        } catch {
+            throw DemoShellError.failed(move ? "move" : "copy", operands[0], operands[1], error)
         }
         return ""
+    }
+
+    /// Moves `item` to `destination`. One rename replaces an existing file. A
+    /// folder cannot be replaced that way, so it is set aside first and put
+    /// back when the move fails.
+    private func place(_ item: URL, at destination: URL) throws {
+        guard fileManager.fileExists(atPath: destination.path) else {
+            try fileManager.moveItem(at: item, to: destination)
+            return
+        }
+        guard isFolder(item) || isFolder(destination) else {
+            guard rename(item.path, destination.path) == 0 else {
+                let code = errno
+                throw code == EACCES || code == EPERM
+                    ? CocoaError(.fileWriteNoPermission)
+                    : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
+            return
+        }
+        let setAside = hiddenSibling(of: destination)
+        try fileManager.moveItem(at: destination, to: setAside)
+        do {
+            try fileManager.moveItem(at: item, to: destination)
+        } catch {
+            try? fileManager.moveItem(at: setAside, to: destination)
+            throw error
+        }
+        discard(setAside)
+    }
+
+    /// Removes a hidden item, also when it holds read-only folders. Left behind,
+    /// it would take up space that neither `ls` nor the file browser shows.
+    private func discard(_ url: URL) {
+        guard (try? fileManager.removeItem(at: url)) == nil else { return }
+        unlockFolders(in: url)
+        try? fileManager.removeItem(at: url)
+    }
+
+    private func unlockFolders(in url: URL) {
+        // The type is that of a link itself, so nothing outside is changed.
+        let type = try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        guard type == .typeDirectory else { return }
+        try? fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: url.path)
+        for name in (try? fileManager.contentsOfDirectory(atPath: url.path)) ?? [] {
+            unlockFolders(in: url.appendingPathComponent(name))
+        }
+    }
+
+    private func isFolder(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// A free name in the same folder. `ls` and the file browser hide the prefix.
+    private func hiddenSibling(of url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".termex-demo-\(UUID().uuidString)")
+    }
+
+    /// Whether `url` is `item` itself or lies inside it. Compares file numbers,
+    /// because two spellings can name one file on a case-insensitive volume.
+    private func encloses(_ item: URL, _ url: URL) -> Bool {
+        guard let itemID = fileID(item) else { return false }
+        var current = url.standardizedFileURL
+        while current.path != "/" {
+            if fileID(current) == itemID { return true }
+            current.deleteLastPathComponent()
+        }
+        return false
+    }
+
+    private func fileID(_ url: URL) -> [UInt64]? {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              let volume = attributes[.systemNumber] as? NSNumber,
+              let file = attributes[.systemFileNumber] as? NSNumber else { return nil }
+        return [volume.uint64Value, file.uint64Value]
     }
 
     private func removeRecursive(_ args: [String], in shell: LocalTerminalSession) throws -> String {
@@ -617,6 +715,10 @@ private enum DemoShellError: LocalizedError {
     case missingOperand(String)
     case isDirectory(String)
     case invalidMode(String)
+    case sameFile(String, String)
+    case intoItself(String, String)
+    case containsSource(String, String)
+    case failed(String, String, String, Error)
 
     var errorDescription: String? {
         switch self {
@@ -626,6 +728,18 @@ private enum DemoShellError: LocalizedError {
             return "\(path): Is a directory"
         case .invalidMode(let mode):
             return "invalid mode: '\(mode)'"
+        case .sameFile(let source, let target):
+            return "'\(source)' and '\(target)' are the same file"
+        case .intoItself(let source, let target):
+            return "'\(source)' cannot go into itself at '\(target)'"
+        case .containsSource(let source, let target):
+            return "'\(source)' cannot replace a folder in '\(target)' that contains it"
+        case .failed(let action, let source, let target, let error):
+            let code = (error as? CocoaError)?.code
+            let reason = code == .fileReadNoPermission || code == .fileWriteNoPermission
+                ? "Permission denied"
+                : error.localizedDescription
+            return "cannot \(action) '\(source)' to '\(target)': \(reason)"
         }
     }
 }
