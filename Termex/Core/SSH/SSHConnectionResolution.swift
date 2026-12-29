@@ -739,7 +739,7 @@ func loadSecureString(id: String?, secureStore: SecureStoreAdapter = .live) -> S
 func resolveAuthentication(
     server: ServerSnapshot,
     config: ResolvedHostConfig?,
-    context: ModelContext,
+    context: any ConnectionRecordSource,
     keyResolver: KeyMaterialResolver,
     passwordOverride: String? = nil,
     secureStore: SecureStoreAdapter = .live
@@ -772,14 +772,30 @@ func resolveAuthentication(
     if needsPassword, server.authMode == .auto {
         throw AuthResolutionError.missingPassword
     }
-    let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
-    let records = (try? context.fetch(descriptor)) ?? []
+    let records: [KeyRecord]
+    let certificateLookup: [UUID: CertificateRecord]
+    do {
+        (records, certificateLookup) = try context.savedCredentials()
+    } catch let error as ConnectionStoreReadError {
+        // As with a saved password that cannot be read, Auto goes on with what is left: the password
+        // and the key files of the SSH config that can be opened.
+        guard server.authMode == .auto, let password else { throw error }
+        let files = await keyResolver.loadFilesystemKeyMaterials(
+            from: unmatchedIdentityFilePaths(config: config, records: [])
+        )
+        try Task.checkCancellation()
+        return AuthResolutionOutcome(
+            auth: files.materials.isEmpty
+                ? .password(password)
+                : .keysThenPassword(keys: files.materials, password: password),
+            unlockFailures: files.unlockFailures,
+            notes: ["\(error.localizedDescription) None of them was offered."]
+        )
+    }
     // Without a saved password, only a stored key that the SSH config names for this server can stand in.
     if server.authMode == .password, configuredKeyIDs(for: config, records: records).isEmpty {
         throw AuthResolutionError.missingPassword
     }
-    let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
-    let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let defaultKeyID = await MainActor.run { AppSettings.shared.defaultKeyID }
     let preferredIDs = preferredKeyIDs(
         from: config,
@@ -872,7 +888,7 @@ func resolveAuthentication(
 func resolveLogin(
     server: ServerSnapshot,
     config: ResolvedHostConfig?,
-    context: ModelContext,
+    context: any ConnectionRecordSource,
     keyResolver: KeyMaterialResolver,
     typedPassword: String?,
     secureStore: SecureStoreAdapter
@@ -898,7 +914,7 @@ private func resolveJumpHostLogin(
     server: ServerSnapshot,
     config: ResolvedHostConfig?,
     host: SSHHost,
-    context: ModelContext,
+    context: any ConnectionRecordSource,
     keyResolver: KeyMaterialResolver,
     typedPasswords: [JumpHostLogin: String],
     secureStore: SecureStoreAdapter
@@ -1026,7 +1042,7 @@ struct ProxyHopsOutcome {
 func resolveProxyHops(
     from config: ResolvedHostConfig?,
     server: ServerSnapshot,
-    context: ModelContext,
+    context: any ConnectionRecordSource,
     keyResolver: KeyMaterialResolver,
     secureStore: SecureStoreAdapter = .live,
     typedPasswords: [JumpHostLogin: String] = [:],
@@ -1053,7 +1069,7 @@ func resolveProxyHops(
         }
         tokens = []
     }
-    let profiles = tokens.isEmpty ? [] : (try? context.fetch(FetchDescriptor<ServerProfile>())) ?? []
+    let profiles = tokens.isEmpty ? [] : try context.savedServers()
     var jumpHosts = try tokens.map {
         try resolveConfiguredJumpHost($0, profiles: profiles, fallbackUsername: server.username)
     }
@@ -1067,8 +1083,7 @@ func resolveProxyHops(
             throw AuthResolutionError.jumpHostCycle(server.displayName)
         }
 
-        let descriptor = FetchDescriptor<ServerProfile>(predicate: #Predicate { $0.id == jumpHostID })
-        guard let jumpServer = try? context.fetch(descriptor).first else {
+        guard let jumpServer = try context.savedServer(id: jumpHostID) else {
             throw AuthResolutionError.jumpHostNotFound(server.displayName)
         }
 
@@ -1126,10 +1141,6 @@ func resolveProxyHops(
     guard !jumpHosts.isEmpty else {
         return ProxyHopsOutcome(hops: hops, unlockFailures: failures, readFailures: readFailures, notes: notes)
     }
-    let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
-    let configRecords = (try? context.fetch(descriptor)) ?? []
-    let certificates = (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)]))) ?? []
-    let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
     for jumpHost in jumpHosts {
         if hops.isEmpty {
@@ -1191,6 +1202,7 @@ func resolveProxyHops(
             throw unusable(.missingProxyJumpCredentials(jumpHost.host.hostname))
         }
 
+        let (configRecords, certificateLookup) = try context.savedCredentials()
         let preferredIDs = preferredKeyIDs(from: jumpHost.config, records: configRecords)
         let keyResult = await keyResolver.loadKeyMaterials(
             records: configRecords,

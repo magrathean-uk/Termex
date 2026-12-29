@@ -164,6 +164,8 @@ enum ServerConnectionTest {
             return .host
         case is AuthResolutionError, is JumpHostCredentialsError, is SecretUnavailableError, SSHCoreError.authenticationFailed, SSHCoreError.invalidKey:
             return .signIn
+        case let error as ConnectionStoreReadError:
+            return error.records == .servers ? .host : .signIn
         default:
             switch reached {
             case .authenticating, .openingShell: return .signIn

@@ -2,7 +2,6 @@ import AgentKit
 import ConfigKit
 import Foundation
 import SSHCore
-import SwiftData
 
 struct ConnectionPlan {
     var config: ResolvedHostConfig?
@@ -23,7 +22,7 @@ enum ConnectionResolver {
     /// user typed after exactly that login was refused.
     static func resolve(
         snapshot: ServerSnapshot,
-        context: ModelContext,
+        context: any ConnectionRecordSource,
         keyResolver: KeyMaterialResolver,
         secureStore: SecureStoreAdapter = .live,
         passwordOverride: String? = nil,
@@ -65,30 +64,37 @@ enum ConnectionResolver {
             for id in cachedIDs {
                 passphraseLookup[id] = .unlockCache
             }
-            // A saved passphrase has no time limit, and a password login puts none in the cache. One
-            // that cannot be read now may be readable when the agent has to sign.
-            for record in (try? context.fetch(FetchDescriptor<KeyRecord>())) ?? [] {
-                guard let id = record.passphraseKeychainID else { continue }
-                switch secureStore.lookUpText(id) {
-                case .found, .unavailable:
-                    passphraseLookup[record.keychainID] = .saved(id)
-                case .missing:
-                    break
+            do {
+                let (keys, certificateLookup) = try context.savedCredentials()
+                // A saved passphrase has no time limit, and a password login puts none in the cache. One
+                // that cannot be read now may be readable when the agent has to sign.
+                for record in keys {
+                    guard let id = record.passphraseKeychainID else { continue }
+                    switch secureStore.lookUpText(id) {
+                    case .found, .unavailable:
+                        passphraseLookup[record.keychainID] = .saved(id)
+                    case .missing:
+                        break
+                    }
                 }
-            }
-            let selection = selectAgentKeys(
-                context: context,
-                passphraseLookup: passphraseLookup,
-                secureStore: secureStore,
-                securityKeyProvider: securityKeyProvider
-            )
-            agentSummary = selection.summary
-            if !selection.entries.isEmpty {
-                agentProvider = TermexAgentProvider(
-                    entries: selection.entries,
+                let selection = selectAgentKeys(
+                    records: keys,
+                    certificateLookup: certificateLookup,
+                    passphraseLookup: passphraseLookup,
                     secureStore: secureStore,
                     securityKeyProvider: securityKeyProvider
                 )
+                agentSummary = selection.summary
+                if !selection.entries.isEmpty {
+                    agentProvider = TermexAgentProvider(
+                        entries: selection.entries,
+                        secureStore: secureStore,
+                        securityKeyProvider: securityKeyProvider
+                    )
+                }
+            } catch {
+                // The login itself needs no agent, so it goes on and the report says why none is there.
+                agentSummary = "Agent forwarding: no key. \(error.localizedDescription)"
             }
         }
         let sshfpCheckDefault = await MainActor.run { AppSettings.shared.defaultSSHFPCheck }

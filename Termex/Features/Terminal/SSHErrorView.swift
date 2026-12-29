@@ -104,6 +104,16 @@ struct SSHDiagnostic {
                 rawMessage: e.message
             )
         }
+        if let e = error as? ConnectionStoreReadError {
+            return SSHDiagnostic(
+                kind: .general,
+                title: "Saved Data Not Readable",
+                summary: e.localizedDescription,
+                detail: "The connection was not started, because Termex cannot tell which saved records it needs.",
+                suggestion: "Unlock the device and try again. This does not mean that a record is missing, so do not add or import it again.",
+                rawMessage: String(describing: e.underlying)
+            )
+        }
         if let e = error as? AuthResolutionError {
             return fromAuthResolution(e)
         }

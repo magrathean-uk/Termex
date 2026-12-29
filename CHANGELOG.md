@@ -243,6 +243,8 @@ release metadata, not here.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
 - In the demo shell, `cp` and `mv` refuse a target that is the source, lies inside it or contains it. Before, the source
   could be deleted. A copy or move that fails leaves the existing target as it was.
+- When Termex cannot read its own saved keys, certificates or servers, it says so. Before, a connection could fail as if
+  a key or the jump host had been deleted, or offer a key without its certificate.
 
 ## 2027.1.1 (build 34), in App Review
 
