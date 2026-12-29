@@ -689,8 +689,10 @@ struct OnboardingView: View {
     @ViewBuilder
     private var selectedKeyCertificateSummary: some View {
         if !selectedKeyIDs.isEmpty {
-            ForEach(selectedKeys) { key in
-                let attached = attachedCertificateNames(for: key)
+            let selected = selectedKeys
+            let lookup = ServerFormCertificateLookup(selected.isEmpty ? [] : certificates)
+            ForEach(selected) { key in
+                let attached = lookup.names(for: key)
                 LabeledContent(
                     key.displayName,
                     value: attached.isEmpty ? "No certificates attached." : attached.joined(separator: ", ")
@@ -938,8 +940,10 @@ struct OnboardingView: View {
                     }
                 }
 
-                ForEach(jumpSelectedKeys) { key in
-                    let attached = attachedCertificateNames(for: key)
+                let selected = jumpSelectedKeys
+                let lookup = ServerFormCertificateLookup(selected.isEmpty ? [] : certificates)
+                ForEach(selected) { key in
+                    let attached = lookup.names(for: key)
                     LabeledContent(
                         key.displayName,
                         value: attached.isEmpty ? "No certificates attached to this key." : attached.joined(separator: ", ")
@@ -1519,11 +1523,6 @@ struct OnboardingView: View {
 
     private var jumpSelectedKeys: [KeyRecord] {
         keys.filter { jumpSelectedKeyIDs.contains($0.keychainID) }
-    }
-
-    private func attachedCertificateNames(for key: KeyRecord) -> [String] {
-        let lookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return key.certificateIDs.compactMap { lookup[$0]?.displayName }
     }
 
     private var availableJumpHosts: [ServerProfile] {

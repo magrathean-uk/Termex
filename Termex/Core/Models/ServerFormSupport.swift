@@ -1,6 +1,19 @@
 import ConfigKit
 import Foundation
 
+/// Display lookup for one group of selected keys. Keep the first synced copy of each ID.
+struct ServerFormCertificateLookup {
+    private let byID: [UUID: CertificateRecord]
+
+    init(_ certificates: [CertificateRecord]) {
+        byID = Dictionary(certificates.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func names(for key: KeyRecord) -> [String] {
+        key.certificateIDs.compactMap { byID[$0]?.displayName }
+    }
+}
+
 /// Port entry shared by onboarding and Edit Server: plain digits, no grouping separators.
 enum ServerPortInput {
     static let range = 1 ... 65_535
