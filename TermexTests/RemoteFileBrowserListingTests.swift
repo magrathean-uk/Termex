@@ -183,13 +183,51 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(calls, [])
 
         // Back online: the refresh happens first, then the operations run.
-        await backend.setListing("/srv", [entry("f", in: "/srv", kind: .directory)])
+        await backend.setListing("/srv", [entry("f", in: "/srv")])
         await model.delete(cached)
         await model.rename(model.entries[0], to: "g")
         await model.createFolder(named: "new")
         calls = await backend.mutations
-        // The refreshed kind (folder) decides the delete, not the cached one (file).
-        XCTAssertEqual(calls, ["rmdir /srv/f", "mv /srv/f /srv/g", "mkdir /srv/new"])
+        XCTAssertEqual(calls, ["rm /srv/f", "mv /srv/f /srv/g", "mkdir /srv/new"])
+    }
+
+    func testDeleteRefusesAnItemWhoseKindChangedUntilItIsConfirmedAgain() async throws {
+        let replacements: [(cachedKind: String, current: SFTPClient.DirectoryEntry.Kind, removal: String)] = [
+            ("file", .directory, "rmdir /srv/item"),
+            ("directory", .file, "rm /srv/item"),
+        ]
+        for (cachedKind, current, removal) in replacements {
+            let (cache, root) = tempCache()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try cache.save(OfflineRemoteDirectorySnapshot(
+                serverID: serverID, remotePath: "/srv", capturedAt: Date(timeIntervalSince1970: 5),
+                entries: [OfflineRemoteDirectoryEntry(filename: "item", path: "/srv/item", kindRaw: cachedKind, size: nil)]
+            ))
+            let backend = GatedListingBackend(listings: [:], failing: ["/srv"])
+            let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
+            await model.load()
+            let confirmed = try XCTUnwrap(model.entries.first)
+            XCTAssertNotEqual(confirmed.kind, current)
+
+            // Server back: the refresh shows that something else has taken the name.
+            await backend.setListing("/srv", [entry("item", in: "/srv", kind: current)])
+            await model.delete(confirmed)
+            var calls = await backend.mutations
+            XCTAssertEqual(calls, [], "cached \(cachedKind)")
+            XCTAssertEqual(
+                model.errorMessage,
+                "item has changed on the server. Check it, then delete it again.",
+                "cached \(cachedKind)"
+            )
+            XCTAssertEqual(model.entries.map(\.kind), [current], "cached \(cachedKind)")
+
+            // The user has seen the new item and confirms that one.
+            model.errorMessage = nil
+            await model.delete(try XCTUnwrap(model.entries.first))
+            calls = await backend.mutations
+            XCTAssertEqual(calls, [removal], "cached \(cachedKind)")
+            XCTAssertNil(model.errorMessage, "cached \(cachedKind)")
+        }
     }
 
     func testBatchDeleteOnCachedListingRefreshesFirstAndSparesWhatChanged() async throws {

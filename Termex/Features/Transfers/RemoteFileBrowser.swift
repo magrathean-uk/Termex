@@ -256,6 +256,11 @@ final class RemoteFileBrowserViewModel {
             errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
             return
         }
+        // The user confirmed what was on screen, which the refresh may have shown to be something else by now.
+        guard current.kind == entry.kind else {
+            errorMessage = "\(RemoteNameDisplay.name(entry.filename)) has changed on the server. Check it, then delete it again."
+            return
+        }
         do {
             if current.isDirectory {
                 try await backend.removeDirectory(path: entry.path)
