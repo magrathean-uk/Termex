@@ -293,6 +293,9 @@ final class TransferEngine {
     private let downloadRoots: [URL]
     /// Where unfinished downloads wait, out of sight of the Files app.
     private let downloadStagingRoot: URL
+    /// Where the copies of chosen files wait for their upload. `AppDataMaintenance`
+    /// clears the default folder, so only tests use another one.
+    private let uploadStagingRoot: URL
     private let memos: TransferMemos
     private var backend: (any TransferBackend)?
     /// A changed address or login that arrived during a transfer.
@@ -310,6 +313,8 @@ final class TransferEngine {
     private var startsWhenStaged = false
     /// The removal of unfinished uploads from the server, once one was started.
     private var remoteCleanup: Task<Void, Never>?
+    /// The last removal of partial downloads that runs in the background.
+    private var partialRemoval: Task<Void, Never>?
     private var workerTask: Task<Void, Never>?
     /// Identifies the current worker so a stopped worker's cleanup leaves a
     /// newer one alone.
@@ -377,6 +382,7 @@ final class TransferEngine {
         notifyBackgroundRetry: @escaping @MainActor (Int) -> Void = { _ in },
         downloadRoots: [URL] = TransferEngine.defaultDownloadRoots,
         downloadStagingRoot: URL = TransferEngine.defaultDownloadStagingRoot,
+        uploadStagingRoot: URL = TransferEngine.defaultUploadStagingRoot,
         isDemo: Bool = false,
         defaults: UserDefaults = .standard,
         saveContext: @escaping (ModelContext) throws -> Void = { try $0.save() }
@@ -400,6 +406,7 @@ final class TransferEngine {
         self.notifyBackgroundRetry = notifyBackgroundRetry
         self.downloadRoots = downloadRoots
         self.downloadStagingRoot = downloadStagingRoot
+        self.uploadStagingRoot = uploadStagingRoot
         self.isDemo = isDemo
         memos = TransferMemos(defaults: defaults)
         livenessGuard.cancelAllActive = { [weak self] in
@@ -409,7 +416,7 @@ final class TransferEngine {
             self?.pauseForBackgroundExpiration()
         }
         // The folder of an earlier version has no such mark yet.
-        excludeFromBackup(uploadStagingRoot())
+        excludeFromBackup(uploadStagingRoot)
         reloadPersistedRecords()
         guard autoStart else { return }
         if active.contains(where: \.state.isInProgress) {
@@ -1045,6 +1052,10 @@ final class TransferEngine {
     /// to be renamed.
     nonisolated static var defaultDownloadStagingRoot: URL {
         URL.applicationSupportDirectory.appending(path: "DownloadStaging", directoryHint: .isDirectory)
+    }
+
+    nonisolated static var defaultUploadStagingRoot: URL {
+        URL.applicationSupportDirectory.appending(path: "UploadStaging", directoryHint: .isDirectory)
     }
 
     /// Sends a download that was queued for the folder of an earlier version
@@ -1699,7 +1710,7 @@ final class TransferEngine {
     /// closed; the permission to read the original ended with it.
     private func rejectIfNeverStaged(_ record: TransferRecord) -> Bool {
         guard record.kind == .upload,
-              record.localPath.hasPrefix(uploadStagingRoot().path + "/"),
+              record.localPath.hasPrefix(uploadStagingRoot.path + "/"),
               !FileManager.default.fileExists(atPath: record.localPath)
         else { return false }
         finish(
@@ -1736,8 +1747,14 @@ final class TransferEngine {
             }
         }
         guard !abandoned.isEmpty else { return }
-        Task.detached(priority: .utility) { [abandoned] in
-            for item in abandoned {
+        removePartialsInBackground(abandoned)
+    }
+
+    private func removePartialsInBackground(_ items: [URL]) {
+        let earlier = partialRemoval
+        partialRemoval = Task.detached(priority: .utility) {
+            await earlier?.value
+            for item in items {
                 try? FileManager.default.removeItem(at: item)
             }
         }
@@ -1770,9 +1787,9 @@ final class TransferEngine {
         activeTransferTask?.cancel()
         activeTransferTask = nil
         workerTask?.cancel()
+        stoppingWorker = workerTask ?? stoppingWorker
         workerTask = nil
         workerID = nil
-        stoppingWorker = nil
         startsWhenStaged = false
         uploadStagings.values.forEach { $0.cancel() }
         uploadStagings = [:]
@@ -1782,6 +1799,18 @@ final class TransferEngine {
         recent = []
         livenessGuard.cancelAllActive = {}
         livenessGuard.pauseAllActive = {}
+    }
+
+    /// As `testTearDown`, but returns only once nothing of this engine can
+    /// write a file any more, so that the test can remove its folders.
+    func testTearDownAndWait() async {
+        isShutDown = true
+        testTearDown()
+        await stoppingWorker?.value
+        // Each copy waits for the one before it, so this waits for them all.
+        _ = await lastUploadStaging?.result
+        await remoteCleanup?.value
+        await partialRemoval?.value
     }
 
     private func fileSize(_ url: URL) -> Int64 {
@@ -1794,7 +1823,7 @@ final class TransferEngine {
     /// Where the copy of a chosen file will be. The record names it from the
     /// start, so that start-up maintenance leaves the folder alone.
     private func uploadStagingURL(for source: URL) -> URL {
-        uploadStagingRoot()
+        uploadStagingRoot
             .appendingPathComponent(serverID, isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
             .appendingPathComponent(source.lastPathComponent)
@@ -1803,9 +1832,8 @@ final class TransferEngine {
     /// Copies the chosen file in the background: it can be large, on a slow
     /// drive or still in the cloud.
     private func stageUpload(_ record: TransferRecord, from source: URL) {
-        let root = uploadStagingRoot()
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        excludeFromBackup(root)
+        try? FileManager.default.createDirectory(at: uploadStagingRoot, withIntermediateDirectories: true)
+        excludeFromBackup(uploadStagingRoot)
 
         // Kept until the copy has ended; without it the file cannot be read.
         let accessing = source.startAccessingSecurityScopedResource()
@@ -1887,12 +1915,6 @@ final class TransferEngine {
             return earlier
         }
         return downloadStagingRoot.appendingPathComponent(Self.localTemporaryName(for: record.id)).path
-    }
-
-    private func uploadStagingRoot() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("UploadStaging", isDirectory: true)
     }
 
     /// Staged files can be large, and the originals are elsewhere.
@@ -1994,7 +2016,7 @@ final class TransferEngine {
         guard record.kind == .upload else { return }
         guard record.localPath != currentUploadPath else { return }
         let url = URL(fileURLWithPath: record.localPath)
-        guard url.path.hasPrefix(uploadStagingRoot().path) else { return }
+        guard url.path.hasPrefix(uploadStagingRoot.path) else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 
@@ -2014,9 +2036,7 @@ final class TransferEngine {
             let discarded = partial.deletingLastPathComponent()
                 .appendingPathComponent(Self.localTemporaryName(for: UUID()))
             if (try? FileManager.default.moveItem(at: partial, to: discarded)) != nil {
-                Task.detached(priority: .utility) {
-                    try? FileManager.default.removeItem(at: discarded)
-                }
+                removePartialsInBackground([discarded])
                 return
             }
         }

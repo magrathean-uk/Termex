@@ -185,7 +185,9 @@ final class Phase0HardeningTests: XCTestCase {
 
     @MainActor
     private func makeUploadEngine(backend: HeldUploadBackend, network: NetworkSwitch) throws -> TransferEngine {
-        TransferEngine(
+        let staging = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-hardening-\(UUID().uuidString)", isDirectory: true)
+        let engine = TransferEngine(
             serverID: UUID().uuidString,
             host: SSHHost(hostname: "host.example", username: "deploy"),
             auth: .none,
@@ -193,8 +195,14 @@ final class Phase0HardeningTests: XCTestCase {
             backendFactory: { _ in backend },
             livenessGuard: LivenessGuard(),
             backgroundRetryDelay: 0,
-            isNetworkAvailable: { network.isOnline }
+            isNetworkAvailable: { network.isOnline },
+            uploadStagingRoot: staging
         )
+        addTeardownBlock {
+            await engine.testTearDownAndWait()
+            try? FileManager.default.removeItem(at: staging)
+        }
+        return engine
     }
 
     private func makeUploadFile(_ name: String) throws -> URL {

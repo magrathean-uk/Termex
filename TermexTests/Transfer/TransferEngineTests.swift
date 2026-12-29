@@ -177,7 +177,6 @@ final class UploadStagingMaintenanceTests: XCTestCase {
             context.insert(server)
             try context.save()
             let serverID = server.id
-            defer { removeFixture(serverID: serverID) }
             let sourceDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: sourceDirectory) }
@@ -185,9 +184,15 @@ final class UploadStagingMaintenanceTests: XCTestCase {
             try Data("upload".utf8).write(to: source)
             let backend = MockTransferBackend()
             backend.hold("upload:/remote/held.txt")
-            defer { backend.release("upload:/remote/held.txt") }
             let engine = TransferEngine(serverID: serverID.uuidString, host: SSHHost(hostname: "example.test", username: "user"), auth: .none, modelContext: context, backendFactory: { _ in backend }, livenessGuard: LivenessGuard())
-            defer { engine.testTearDown() }
+            // When the test fails early, the worker still has the file.
+            addTeardownBlock {
+                backend.releaseAll()
+                await engine.testTearDownAndWait()
+                try? FileManager.default.removeItem(
+                    at: TransferEngine.defaultUploadStagingRoot.appendingPathComponent(serverID.uuidString)
+                )
+            }
             engine.enqueueUpload(localFiles: [source], to: "/remote")
             let record = try XCTUnwrap(engine.active.first)
             let recordID = record.id
@@ -253,12 +258,7 @@ final class TransferEngineTests: XCTestCase {
             isNetworkAvailable: isNetworkAvailable,
             notificationsEnabled: notificationsEnabled
         )
-        addTeardownBlock {
-            MainActor.assumeIsolated {
-                harness.engine.testTearDown()
-                harness.defaults.removePersistentDomain(forName: harness.defaultsSuite)
-            }
-        }
+        addTeardownBlock { await harness.tearDown() }
         return harness
     }
 
@@ -918,16 +918,14 @@ final class TransferEngineTests: XCTestCase {
     }
 
     func testReloadPrunesOverflowRecentRecordsAndStagedArtifacts() throws {
-        let container = try ModelContainer(
-            for: TransferRecord.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        )
-        let context = container.mainContext
-        let serverID = "server-reload-prune"
+        let harness = try makeHarness(autoStart: false)
+        let context = harness.container.mainContext
+        let serverID = UUID().uuidString
         let oldestStagedPath = try makeReloadSeededUploads(
             count: 51,
             state: .completedUnverified,
             serverID: serverID,
+            stagingRoot: harness.uploadStagingRoot,
             context: context
         )
         let backend = MockTransferBackend()
@@ -939,8 +937,11 @@ final class TransferEngineTests: XCTestCase {
             modelContext: context,
             backendFactory: { _ in backend },
             livenessGuard: LivenessGuard(),
-            autoStart: false
+            autoStart: false,
+            uploadStagingRoot: harness.uploadStagingRoot,
+            defaults: harness.defaults
         )
+        harness.adopt(engine)
 
         XCTAssertEqual(engine.recent.count, 50)
         let persisted = try context.fetch(FetchDescriptor<TransferRecord>())
@@ -951,6 +952,40 @@ final class TransferEngineTests: XCTestCase {
                 atPath: URL(fileURLWithPath: oldestStagedPath).deletingLastPathComponent().path
             )
         )
+    }
+
+    func testTearDownWaitsForLateWritersAndRemovesOnlyItsOwnFolder() async throws {
+        let unrelated = FileManager.default.temporaryDirectory
+            .appendingPathComponent("termex-transfer-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: unrelated) }
+
+        for isCancelledBefore in [false, true] {
+            let harness = try makeHarness()
+            // This download ignores the cancellation. Some time after it was
+            // released it makes its folder, with every folder above it.
+            harness.backend.isSlowAfterRelease = true
+            harness.backend.directories.insert("/remote/dir")
+            harness.backend.hold("directory:/remote/dir")
+            harness.engine.enqueueDownload(
+                remotePath: "/remote/dir", to: harness.directory.appendingPathComponent("dir")
+            )
+            try await harness.backend.waitUntilReached("directory:/remote/dir")
+            let local = try harness.makeLocalFile(named: "staged.txt", contents: "abcdef")
+            harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+            let staged = try XCTUnwrap(harness.engine.active.last).localPath
+            XCTAssertTrue(staged.hasPrefix(harness.directory.path + "/"), staged)
+
+            // Some tests stop their engine themselves.
+            if isCancelledBefore { harness.engine.testTearDown() }
+            await harness.tearDown()
+
+            XCTAssertFalse(FileManager.default.fileExists(atPath: harness.directory.path))
+            // Long enough for a writer that nobody waited for.
+            try await Task.sleep(nanoseconds: 200_000_000)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: harness.directory.path), "a late writer made it again")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+        }
     }
 
     func testTildeUploadUsesResolvedHomeDirectory() async throws {
@@ -2405,9 +2440,10 @@ final class TransferEngineTests: XCTestCase {
             backendFactory: { _ in MockTransferBackend() },
             livenessGuard: LivenessGuard(),
             autoStart: false,
+            uploadStagingRoot: harness.uploadStagingRoot,
             defaults: harness.defaults
         )
-        defer { engine.testTearDown() }
+        harness.adopt(engine)
 
         XCTAssertEqual(engine.active.map(\.id), [download.id])
         XCTAssertEqual(download.localPath, "\(NSHomeDirectory())/Downloads/report.txt")
@@ -2448,7 +2484,7 @@ final class TransferEngineTests: XCTestCase {
 
     func testRestoredUploadWithoutACompleteCopyFails() throws {
         let harness = try makeHarness(autoStart: false)
-        let staging = URL.applicationSupportDirectory.appending(path: "UploadStaging/\(UUID().uuidString)/file.txt")
+        let staging = harness.uploadStagingRoot.appending(path: "\(UUID().uuidString)/file.txt")
         let record = TransferRecord(
             serverID: "cut-off", kind: .upload, localPath: staging.path, remotePath: "/remote/file.txt", bytesTotal: 6
         )
@@ -2462,9 +2498,10 @@ final class TransferEngineTests: XCTestCase {
             backendFactory: { _ in MockTransferBackend() },
             livenessGuard: LivenessGuard(),
             autoStart: false,
+            uploadStagingRoot: harness.uploadStagingRoot,
             defaults: harness.defaults
         )
-        defer { engine.testTearDown() }
+        harness.adopt(engine)
 
         XCTAssertTrue(engine.active.isEmpty)
         XCTAssertEqual(engine.recent.map(\.state), [.failed])
@@ -2609,7 +2646,6 @@ final class TransferEngineTests: XCTestCase {
         record.state = .paused
         harness.container.mainContext.insert(record)
         let engine = makeEngine(harness, serverID: "earlier")
-        defer { engine.testTearDown() }
 
         XCTAssertEqual(record.state, .resumable)
         engine.retry(record)
@@ -2648,12 +2684,10 @@ final class TransferEngineTests: XCTestCase {
         let demoID = demo.id
 
         let demoEngine = makeEngine(harness, serverID: "both", isDemo: true)
-        defer { demoEngine.testTearDown() }
         XCTAssertEqual(demoEngine.recent.map(\.id), [demoID])
 
         // The app closed in demo mode, and the server is opened for real.
         let realEngine = makeEngine(harness, serverID: "both")
-        defer { realEngine.testTearDown() }
         XCTAssertEqual(realEngine.recent.map(\.id), [realID])
         XCTAssertEqual(try context.fetch(FetchDescriptor<TransferRecord>()).map(\.id), [realID])
     }
@@ -2694,16 +2728,19 @@ final class TransferEngineTests: XCTestCase {
 
     private func makeEngine(_ harness: EngineHarness, serverID: String, isDemo: Bool = false) -> TransferEngine {
         let backend = harness.backend
-        return TransferEngine(
+        let engine = TransferEngine(
             serverID: serverID,
             host: SSHHost(hostname: "example.com", username: "user"),
             auth: .none,
             modelContext: harness.container.mainContext,
             backendFactory: { _ in backend },
             livenessGuard: LivenessGuard(),
+            uploadStagingRoot: harness.uploadStagingRoot,
             isDemo: isDemo,
             defaults: harness.defaults
         )
+        harness.adopt(engine)
+        return engine
     }
 
     // MARK: - Unfinished uploads on the server
@@ -2739,9 +2776,10 @@ final class TransferEngineTests: XCTestCase {
             modelContext: harness.container.mainContext,
             backendFactory: { _ in backend },
             livenessGuard: LivenessGuard(),
+            uploadStagingRoot: harness.uploadStagingRoot,
             defaults: harness.defaults
         )
-        defer { engine.testTearDown() }
+        harness.adopt(engine)
         try await harness.waitUntil { backend.closeCount == 1 }
 
         XCTAssertEqual(backend.events, ["remove \(path)", "close"])
@@ -2794,9 +2832,10 @@ final class TransferEngineTests: XCTestCase {
                 backendFactory: { _ in backend },
                 overwritePolicy: harness.policy,
                 livenessGuard: LivenessGuard(),
+                uploadStagingRoot: harness.uploadStagingRoot,
                 defaults: harness.defaults
             )
-            defer { engine.testTearDown() }
+            harness.adopt(engine)
 
             engine.retry(record)
             try await harness.waitUntil { record.state == .completedVerified }
@@ -2839,8 +2878,10 @@ private final class EngineHarness {
     let policy = OverwritePolicy()
     let guarder = LivenessGuard()
     let engine: TransferEngine
+    private var otherEngines: [TransferEngine] = []
     let directory: URL
     let stagingRoot: URL
+    let uploadStagingRoot: URL
     let defaultsSuite = "termex-transfer-tests-\(UUID().uuidString)"
     let defaults: UserDefaults
     let backendHosts = HostLog()
@@ -2869,6 +2910,7 @@ private final class EngineHarness {
             .appendingPathComponent("termex-transfer-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         stagingRoot = directory.appendingPathComponent("staging", isDirectory: true)
+        uploadStagingRoot = directory.appendingPathComponent("UploadStaging", isDirectory: true)
         guard let suite = UserDefaults(suiteName: defaultsSuite) else { throw CocoaError(.featureUnsupported) }
         defaults = suite
         var downloadRoots = [directory, directory.appendingPathComponent("downloads", isDirectory: true)]
@@ -2878,7 +2920,7 @@ private final class EngineHarness {
         let testBackend = backend
         let saveSwitch = self.saveSwitch
         engine = TransferEngine(
-            serverID: "server-1",
+            serverID: UUID().uuidString,
             host: SSHHost(hostname: "example.com", username: "user"),
             auth: auth,
             modelContext: container.mainContext,
@@ -2897,12 +2939,30 @@ private final class EngineHarness {
             },
             downloadRoots: downloadRoots,
             downloadStagingRoot: stagingRoot,
+            uploadStagingRoot: uploadStagingRoot,
             defaults: defaults,
             saveContext: { context in
                 try saveSwitch.check()
                 try context.save()
             }
         )
+    }
+
+    /// Lets `tearDown` wait for another engine that works in these folders.
+    func adopt(_ engine: TransferEngine) {
+        otherEngines.append(engine)
+    }
+
+    /// Ends all work first, because a late writer would make the folder again.
+    /// `makeHarness` calls this after each test, also after a failed one.
+    func tearDown() async {
+        backend.releaseAll()
+        for engine in [engine] + otherEngines {
+            await engine.testTearDownAndWait()
+        }
+        defaults.removePersistentDomain(forName: defaultsSuite)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        XCTAssertNoThrow(try FileManager.default.removeItem(at: directory))
     }
 
     func updateHost(_ hostname: String, auth: SSHAuthentication = .none) {
@@ -3003,6 +3063,7 @@ private func makeReloadSeededUploads(
     count: Int,
     state: TransferRecord.State,
     serverID: String,
+    stagingRoot: URL,
     context: ModelContext
 ) throws -> String {
     var evictedStagedPath = ""
@@ -3010,7 +3071,7 @@ private func makeReloadSeededUploads(
         let record = TransferRecord(
             serverID: serverID,
             kind: .upload,
-            localPath: makeReloadStagedUploadPath(serverID: serverID, index: index),
+            localPath: makeReloadStagedUploadPath(stagingRoot: stagingRoot, serverID: serverID, index: index),
             remotePath: "/remote/\(index).txt",
             bytesTotal: 3,
             createdAt: Date(timeIntervalSince1970: TimeInterval(index))
@@ -3029,11 +3090,8 @@ private func makeReloadSeededUploads(
     return evictedStagedPath
 }
 
-private func makeReloadStagedUploadPath(serverID: String, index: Int) -> String {
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ?? FileManager.default.temporaryDirectory
-    return base
-        .appendingPathComponent("UploadStaging", isDirectory: true)
+private func makeReloadStagedUploadPath(stagingRoot: URL, serverID: String, index: Int) -> String {
+    stagingRoot
         .appendingPathComponent(serverID, isDirectory: true)
         .appendingPathComponent("reload-\(index)", isDirectory: true)
         .appendingPathComponent("upload-\(index).txt")
@@ -3087,6 +3145,8 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     /// Thrown instead of CancellationError when a stalled upload is cancelled,
     /// as a transport that drops its channel on cancel would.
     var errorWhenStallCancelled: Error?
+    /// Goes on only some time after a release, even in a cancelled task.
+    var isSlowAfterRelease = false
     private let gateLock = NSLock()
     private var heldPoints: Set<String> = []
     private var reachedPoints: Set<String> = []
@@ -3098,6 +3158,11 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
 
     func release(_ point: String) {
         gateLock.withLock { _ = heldPoints.remove(point) }
+    }
+
+    /// A test that failed can have left a transfer held.
+    func releaseAll() {
+        gateLock.withLock { heldPoints = [] }
     }
 
     func waitUntilReached(_ point: String) async throws {
@@ -3119,6 +3184,9 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         while gateLock.withLock({ heldPoints.contains(point) }) {
             wasHeld = true
             try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        if wasHeld, isSlowAfterRelease {
+            await Task.detached { try? await Task.sleep(nanoseconds: 50_000_000) }.value
         }
         return wasHeld
     }
