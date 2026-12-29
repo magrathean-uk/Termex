@@ -12,10 +12,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         KnownHostsPromptCoordinator.shared.resetForTesting()
     }
 
-    func testKnownHostsPromptCoordinatorQueuesOneVisibleRequestAtATime() async {
+    func testKnownHostsPromptCoordinatorQueuesOneVisibleRequestAtATime() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -23,13 +23,14 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(1)
 
-        let firstRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let firstRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(firstRequest.hostname, "alpha.local")
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "beta.local",
                 port: 22,
@@ -37,28 +38,29 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         XCTAssertEqual(coordinator.queuedRequestCount, 1)
 
         coordinator.respond(to: firstRequest, approved: true)
-        let resolvedFirst = await firstDecision.value
+        let resolvedFirst = try await firstDecision.value()
         XCTAssertTrue(resolvedFirst)
 
-        let secondRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let secondRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(secondRequest.hostname, "beta.local")
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: secondRequest, approved: false)
-        let resolvedSecond = await secondDecision.value
+        let resolvedSecond = try await secondDecision.value()
         XCTAssertFalse(resolvedSecond)
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorCoalescesDuplicateRequests() async {
+    func testKnownHostsPromptCoordinatorCoalescesDuplicateRequests() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -66,11 +68,12 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        try await coordinator.waitForCallers(1)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -78,21 +81,22 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: visibleRequest, approved: true)
 
-        let firstValue = await firstDecision.value
-        let secondValue = await secondDecision.value
+        let firstValue = try await firstDecision.value()
+        let secondValue = try await secondDecision.value()
         XCTAssertTrue(firstValue)
         XCTAssertTrue(secondValue)
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorPublishesClearedSnapshotBeforeResumingDecision() async {
+    func testKnownHostsPromptCoordinatorPublishesClearedSnapshotBeforeResumingDecision() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
         var snapshots: [KnownHostTrustSnapshot] = []
         let observer = Task { @MainActor in
@@ -104,9 +108,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 }
             }
         }
-        await Task.yield()
+        defer { observer.cancel() }
+        try await waitWithDeadline("the first snapshot") { !snapshots.isEmpty }
 
-        let decision = Task {
+        let decision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "jump.local",
                 port: 2222,
@@ -114,14 +119,14 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { decision.cancel() }
 
-        let didShowPrompt = await waitForPrompt()
-        XCTAssertTrue(didShowPrompt)
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        try await coordinator.waitForCallers(1)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
 
         coordinator.respond(to: visibleRequest, approved: true)
 
-        let decisionValue = await decision.value
+        let decisionValue = try await decision.value()
         XCTAssertTrue(decisionValue)
         let didPublishClearedSnapshot = await waitFor {
             snapshots.contains { snapshot in
@@ -134,10 +139,9 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             }
         }
         XCTAssertTrue(didPublishClearedSnapshot)
-        observer.cancel()
     }
 
-    func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async {
+    func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async throws {
         // A6 lock-in: 10 concurrent connect-equivalent calls for the SAME
         // host must coalesce onto exactly one visible prompt; one user
         // decision must resolve all 10 callers with the same value. The
@@ -156,18 +160,18 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             keyType: "ssh-ed25519"
         )
 
-        var decisions: [Task<Bool, Never>] = []
-        for _ in 0..<10 {
-            decisions.append(Task {
-                await coordinator.requestDecision(for: request)
+        var decisions: [PromptCaller] = []
+        defer { decisions.forEach { $0.cancel() } }
+        for index in 0..<10 {
+            decisions.append(PromptCaller {
+                // The last caller joins late: it must still get the one answer.
+                if index == 9 { try? await Task.sleep(for: .milliseconds(50)) }
+                return await coordinator.requestDecision(for: request)
             })
         }
+        try await coordinator.waitForCallers(10)
 
-        // Yield enough times for all 10 tasks to enter the coordinator and
-        // either create or join the prompt request.
-        for _ in 0..<10 { await Task.yield() }
-
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(
             coordinator.queuedRequestCount,
             0,
@@ -178,7 +182,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         var values: [Bool] = []
         for task in decisions {
-            values.append(await task.value)
+            values.append(try await task.value())
         }
         XCTAssertEqual(values.count, 10)
         XCTAssertTrue(
@@ -188,10 +192,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorCancelsOnlyCanceledDuplicateWaiter() async {
+    func testKnownHostsPromptCoordinatorCancelsOnlyCanceledDuplicateWaiter() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -199,11 +203,12 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        try await coordinator.waitForCallers(1)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -211,25 +216,27 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         secondDecision.cancel()
 
-        let secondValue = await secondDecision.value
+        let secondValue = try await secondDecision.value()
         XCTAssertFalse(secondValue)
+        XCTAssertEqual(coordinator.waitingCallerCount, 1)
         XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
 
         coordinator.respond(to: visibleRequest, approved: true)
 
-        let firstValue = await firstDecision.value
+        let firstValue = try await firstDecision.value()
         XCTAssertTrue(firstValue)
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorCancellationAdvancesQueue() async {
+    func testKnownHostsPromptCoordinatorCancellationAdvancesQueue() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -237,10 +244,11 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(1)
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "beta.local",
                 port: 22,
@@ -248,20 +256,21 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         XCTAssertEqual(coordinator.queuedRequestCount, 1)
 
         firstDecision.cancel()
-        let firstValue = await firstDecision.value
+        let firstValue = try await firstDecision.value()
         XCTAssertFalse(firstValue)
 
-        let secondRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let secondRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(secondRequest.hostname, "beta.local")
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: secondRequest, approved: false)
-        let secondValue = await secondDecision.value
+        let secondValue = try await secondDecision.value()
         XCTAssertFalse(secondValue)
         XCTAssertNil(coordinator.pendingRequest)
     }
@@ -378,6 +387,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 container: container
             )
         }
+        defer { otherPort.cancel() }
         for _ in 0..<200 where KnownHostsPromptCoordinator.shared.pendingRequest == nil {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -412,6 +422,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 sshfpPolicy: SSHFPPolicy(resolver: resolver)
             )
         }
+        defer { decision.cancel() }
 
         let didShowPrompt = await waitForPrompt()
         XCTAssertTrue(didShowPrompt)
@@ -465,6 +476,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 sshfpPolicy: SSHFPPolicy(resolver: resolver)
             )
         }
+        defer { decision.cancel() }
 
         let didShowPrompt = await waitForPrompt()
         XCTAssertTrue(didShowPrompt)
