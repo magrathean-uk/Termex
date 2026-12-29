@@ -200,7 +200,6 @@ struct TransfersSheet: View {
 
     private func row(for record: TransferRecord) -> some View {
         TransferRowView(
-            registry: registry,
             record: record,
             onCancel: { engine(for: record)?.cancel(recordID: record.id) },
             onRetry: { engine(for: record)?.retry(record) },
