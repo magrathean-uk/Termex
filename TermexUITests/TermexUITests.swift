@@ -896,8 +896,11 @@ final class TermexUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
 
-        let edit = app.buttons["root.server.Demo Server.edit"].firstMatch
-        guard scrollToElement(edit, in: app) else { return XCTFail("Could not edit the demo server") }
+        let demoServer = app.buttons["root.server.Demo Server"].firstMatch
+        guard scrollToElement(demoServer, in: app) else { return XCTFail("Could not find the demo server") }
+        demoServer.press(forDuration: 0.6)
+        let edit = app.buttons["Edit Server"].firstMatch
+        guard edit.waitForExistence(timeout: 5) else { return XCTFail("Could not edit the demo server") }
         edit.tap()
         let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
         XCTAssertTrue(form.waitForExistence(timeout: 5))
@@ -927,7 +930,9 @@ final class TermexUITests: XCTestCase {
         XCTAssertEqual(status.label, "Line mode: holding input, sent on Return")
         guard reveal.waitForExistence(timeout: 5) else { return XCTFail("Missing held text toggle") }
         XCTAssertFalse(preview.exists)
-        reveal.press(forDuration: 0.3, thenDragTo: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        reveal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+            forDuration: 0.3, thenDragTo: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        )
         XCTAssertFalse(preview.exists)
 
         // Revealing is deliberate. Closing the preview keeps the held line across keyboard focus changes.
@@ -950,7 +955,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         XCTAssertEqual(preview.label, message)
         app.typeText("\n")
-        XCTAssertTrue(reveal.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForVisibility(of: reveal, visible: false))
         XCTAssertFalse(preview.exists)
         XCTAssertEqual(status.label, "Line mode: input sent on Return")
     }
