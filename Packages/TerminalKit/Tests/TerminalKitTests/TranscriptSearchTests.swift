@@ -131,4 +131,18 @@ final class TranscriptSearchTests: XCTestCase {
         XCTAssertNil(TranscriptRevealResolver.row(in: rows, query: "boom", preview: "error: boom", laterIdenticalMatches: 2))
         XCTAssertNil(TranscriptRevealResolver.row(in: rows, query: "missing", preview: "missing", laterIdenticalMatches: 0))
     }
+
+    func testRevealCountsOnlyMatchingFragmentsFromTheNewestRow() {
+        let rows = [" café ", "", "CAFÉ", "cafe elsewhere", "   "]
+        func resolve(_ later: Int) -> Int? {
+            TranscriptRevealResolver.row(
+                in: rows, query: " CAFE ", preview: "open café now", laterIdenticalMatches: later
+            )
+        }
+
+        XCTAssertEqual(resolve(0), 2)
+        XCTAssertEqual(resolve(1), 0)
+        XCTAssertNil(resolve(2))
+        XCTAssertNil(resolve(-1))
+    }
 }
