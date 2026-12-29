@@ -244,6 +244,39 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertTrue(didRemoveLocalFiles)
     }
 
+    func testUIFixtureResetRemovesThePreviousLaunchSessionLog() async throws {
+        let container = try makeContainer()
+        let original = ModelContext(container)
+        let entry = SessionLogEntry(
+            serverID: UUID(), hostname: "fixture.example", title: "Previous launch", transcript: "fixture marker"
+        )
+        original.insert(entry)
+        try original.save()
+
+        let reopened = ModelContext(container)
+        XCTAssertEqual(try reopened.fetch(FetchDescriptor<SessionLogEntry>()).map(\.id), [entry.id])
+        UITestBootstrap.resetFixtureModels(in: reopened)
+
+        let nextLaunch = ModelContext(container)
+        XCTAssertEqual(try nextLaunch.fetchCount(FetchDescriptor<SessionLogEntry>()), 0)
+        let wipe = AppDataWipePolicy(
+            secureStore: RecordingWipeSecureStore().adapter,
+            deleteAllSecureItems: {},
+            defaults: RecordingDefaults().adapter,
+            bundleIdentifier: { nil },
+            clearConfigBookmark: {},
+            clearKeyUnlockCache: {},
+            clearSessionStore: {},
+            resetSettings: {},
+            setAppLockEnabled: { _ in },
+            setDemoModeEnabled: { _ in },
+            stopTransfers: {},
+            removeLocalFiles: { true }
+        )
+        let result = try await wipe.wipeAllAppData(in: nextLaunch)
+        XCTAssertEqual(result.deletedSessionLogs, 0)
+    }
+
     func testWipePolicyKeepsSecretsWhenTheSaveFails() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
