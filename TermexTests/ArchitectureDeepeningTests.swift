@@ -411,10 +411,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         try context.save()
         let store = RecordingSecureStore()
 
-        let result = try AppDataMaintenance.repairDanglingReferences(
-            in: context,
-            secureStore: store.adapter
-        )
+        let result = try MaintenanceRepairFixture.run(in: context, secureStore: store.adapter)
 
         XCTAssertEqual(result.missingLocalSecrets.count, 3)
         XCTAssertEqual(
