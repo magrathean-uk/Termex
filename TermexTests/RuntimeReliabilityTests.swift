@@ -8,13 +8,6 @@ import XCTest
 
 @MainActor
 final class RuntimeReliabilityTests: XCTestCase {
-    override func setUp() async throws {
-        try await super.setUp()
-        DiagnosticsLogStore.shared.clearAll()
-        try? DiagnosticsArchiveBuilder.clearStoredDiagnostics()
-        try? FileManager.default.removeItem(at: Log.liveLogFileURL)
-    }
-
     func testAutoResumeReconnectBudgetAllowsMultipleAttempts() {
         var budget = TerminalSessionViewModel.AutoResumeReconnectBudget()
 
@@ -1031,7 +1024,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         let summary = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
             password: ArchiveImportFixture.password,
-            into: targetContext
+            into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+            options: TermexArchiveImportOptions(configLookup: { _ in nil })
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
@@ -1058,9 +1052,9 @@ final class RuntimeReliabilityTests: XCTestCase {
         try context.save()
 
         let archiveURL = try TermexArchiveTransfer.exportArchive(
-            from: context, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter
+            from: context, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
         )
-        defer { try? FileManager.default.removeItem(at: archiveURL) }
 
         let export = try ArchiveImportFixture.readExport(from: archiveURL, password: "archive-secret")
         let knownHosts = try XCTUnwrap(export.payload["knownHosts"] as? [[String: Any]])
@@ -1080,7 +1074,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
         let localRecord = KnownHostRecord(
@@ -1106,7 +1103,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
             password: "archive-secret",
-            into: targetContext
+            into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+            options: TermexArchiveImportOptions(configLookup: { _ in nil })
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
@@ -1281,7 +1279,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
         let tamperedURL = archiveURL.deletingLastPathComponent()
             .appendingPathComponent("future-\(archiveURL.lastPathComponent)")
 
@@ -1305,7 +1306,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             try TermexArchiveTransfer.importArchive(
                 from: tamperedURL,
                 password: "archive-secret",
-                into: targetContext
+                into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+                options: TermexArchiveImportOptions(configLookup: { _ in nil })
             )
         ) { error in
             guard case .futureArchiveVersion(999) = error as? TermexArchiveTransferError else {
@@ -1326,7 +1328,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
         let tamperedURL = archiveURL.deletingLastPathComponent()
             .appendingPathComponent("iterations-\(archiveURL.lastPathComponent)")
         let archiveData = try Data(contentsOf: archiveURL)
@@ -1349,7 +1354,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             try TermexArchiveTransfer.importArchive(
                 from: tamperedURL,
                 password: "archive-secret",
-                into: targetContext
+                into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+                options: TermexArchiveImportOptions(configLookup: { _ in nil })
             )
         ) { error in
             guard case .unsupportedSecurityParameters = error as? TermexArchiveTransferError else {
@@ -1359,8 +1365,10 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testDiagnosticsArchiveIncludesMirroredLogFile() throws {
-        Log.sessionInfo("mirror me")
-        try Log.flushMirroredLogs()
+        let folder = try makeFixtureDirectory()
+        let log = folder.appendingPathComponent("mirror.txt")
+        Log.mirror(category: "Session", level: "info", message: "mirror me", serverID: nil, at: log)
+        try Log.flushMirroredLogs(at: log)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -1368,7 +1376,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: nil,
                 connectionReport: nil,
                 transcript: nil
-            )
+            ),
+            in: folder.appendingPathComponent("exports", isDirectory: true),
+            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
         )
         let mirroredLogURL = archiveURL.appendingPathComponent("app-log.txt")
 
@@ -1378,11 +1388,13 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testServerScopedDiagnosticsArchiveFiltersMirroredLogs() throws {
+        let folder = try makeFixtureDirectory()
+        let log = folder.appendingPathComponent("mirror.txt")
         let keepID = UUID()
         let dropID = UUID()
-        Log.sessionInfo("keep me", serverID: keepID)
-        Log.sessionInfo("drop me", serverID: dropID)
-        try Log.flushMirroredLogs()
+        Log.mirror(category: "Session", level: "info", message: "keep me", serverID: keepID, at: log)
+        Log.mirror(category: "Session", level: "info", message: "drop me", serverID: dropID, at: log)
+        try Log.flushMirroredLogs(at: log)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -1390,7 +1402,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: keepID,
                 connectionReport: nil,
                 transcript: nil
-            )
+            ),
+            in: folder.appendingPathComponent("exports", isDirectory: true),
+            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
         )
         let mirroredLogURL = archiveURL.appendingPathComponent("app-log.txt")
 
@@ -1410,8 +1424,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         super-secret-key-material
         -----END OPENSSH PRIVATE KEY-----
         """
-        Log.sessionInfo(sensitive)
-        try Log.flushMirroredLogs()
+        let folder = try makeFixtureDirectory()
+        let log = folder.appendingPathComponent("mirror.txt")
+        Log.mirror(category: "Session", level: "info", message: sensitive, serverID: nil, at: log)
+        try Log.flushMirroredLogs(at: log)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -1419,7 +1435,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: nil,
                 connectionReport: nil,
                 transcript: Data(sensitive.utf8)
-            )
+            ),
+            in: folder.appendingPathComponent("exports", isDirectory: true),
+            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
         )
 
         let transcript = try String(
@@ -1450,22 +1468,23 @@ final class RuntimeReliabilityTests: XCTestCase {
 
     func testDiagnosticsArchiveRedactsStructuredMessages() throws {
         let serverID = UUID()
-        SessionEventStore.shared.record(
-            serverID: serverID,
-            state: "failed",
-            message: "password=letmein"
-        )
-        DiagnosticsLogStore.shared.record(
-            category: "SSH",
-            level: "error",
-            message: "Authorization: Bearer abc123",
-            serverID: serverID
-        )
-        DiagnosticsLogStore.shared.record(
-            category: "HTTP",
-            level: "error",
-            message: "X-API-Key: key-123",
-            serverID: serverID
+        let inputs = DiagnosticsArchiveBuilder.Inputs(
+            sessionEvents: [
+                SessionEvent(
+                    timestamp: Date(), subsystem: "fixture", state: "failed",
+                    serverID: serverID, message: "password=letmein"
+                )
+            ],
+            diagnosticsEntries: [
+                DiagnosticsLogEntry(
+                    id: UUID(), date: Date(), serverID: serverID, category: "SSH",
+                    level: "error", message: "Authorization: Bearer abc123"
+                ),
+                DiagnosticsLogEntry(
+                    id: UUID(), date: Date(), serverID: serverID, category: "HTTP",
+                    level: "error", message: "X-API-Key: key-123"
+                ),
+            ]
         )
         let report = ConnectionReport(
             serverName: "Prod",
@@ -1485,7 +1504,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: serverID,
                 connectionReport: report,
                 transcript: nil
-            )
+            ),
+            in: try makeFixtureDirectory(),
+            inputs: inputs
         )
 
         let sessionEvents = try String(
@@ -1529,6 +1550,14 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(command.contains(ShellIntegrationSnippet.marker))
         XCTAssertTrue(command.contains(ShellIntegrationSnippet.endMarker))
         XCTAssertFalse(command.contains("skip && NF==0"))
+    }
+
+    private func makeFixtureDirectory() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RuntimeReliabilityTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        return folder
     }
 
     private func makeContainer() throws -> ModelContainer {

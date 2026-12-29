@@ -63,12 +63,12 @@ enum Log {
 
     /// Returns when every line that was logged before the call is in the file: the queue writes
     /// them one after the other.
-    static func flushMirroredLogs() throws {
+    static func flushMirroredLogs(at fileURL: URL = liveLogFileURL) throws {
         var flushError: Error?
         mirrorQueue.sync {
             do {
                 try FileManager.default.createDirectory(
-                    at: liveLogFileURL.deletingLastPathComponent(),
+                    at: fileURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
             } catch {
@@ -112,12 +112,13 @@ enum Log {
         }
     }
 
-    private static func mirror(category: String, level: String, message: String, serverID: UUID?) {
+    static func mirror(
+        category: String, level: String, message: String, serverID: UUID?, at fileURL: URL = liveLogFileURL
+    ) {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let serverFragment = serverID?.uuidString ?? "-"
         let line = "[\(timestamp)] [\(level.uppercased())] [\(category)] [server:\(serverFragment)] \(message)\n"
         let lineData = Data(line.utf8)
-        let fileURL = liveLogFileURL
 
         mirrorQueue.async {
             do {

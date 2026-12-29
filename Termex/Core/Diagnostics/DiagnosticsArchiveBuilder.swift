@@ -29,10 +29,12 @@ private struct DiagnosticsArchiveSnapshot: Sendable {
     let request: DiagnosticsArchiveRequest
     let sessionEvents: [SessionEvent]
     let diagnosticsEntries: [DiagnosticsLogEntry]
+    let readMirroredLog: @Sendable () -> Data?
+    let readCrashDiagnostics: @Sendable () -> [Data]
     let systemVersion: String
     let deviceModel: String
     /// How often the diagnostics had been deleted when this was copied.
-    let deletions: Int
+    let deletions: Int?
 }
 
 /// A redacted bundle that is still in memory only.
@@ -44,7 +46,7 @@ private struct PreparedDiagnosticsArchive: Sendable {
 
     let name: String
     let files: [File]
-    let deletions: Int
+    let deletions: Int?
 }
 
 /// The user deleted the diagnostics while a bundle with a copy of them was being made.
@@ -70,6 +72,27 @@ enum DiagnosticsArchiveBuilder {
     /// Goes up with every deletion, so that a bundle made from an older copy is not handed out.
     private static let deletions = OSAllocatedUnfairLock(initialState: 0)
 
+    /// Isolated inputs for bundles built from an independent diagnostic fixture.
+    struct Inputs: Sendable {
+        var sessionEvents: [SessionEvent] = []
+        var diagnosticsEntries: [DiagnosticsLogEntry] = []
+        var readMirroredLog: @Sendable () -> Data? = { nil }
+        var readCrashDiagnostics: @Sendable () -> [Data] = { [] }
+    }
+
+    @MainActor
+    private static var liveInputs: Inputs {
+        Inputs(
+            sessionEvents: SessionEventStore.shared.events,
+            diagnosticsEntries: DiagnosticsLogStore.shared.entries,
+            readMirroredLog: {
+                try? Log.flushMirroredLogs()
+                return try? Data(contentsOf: Log.liveLogFileURL)
+            },
+            readCrashDiagnostics: { CrashDiagnosticsStore.shared.storedPayloadJSON() }
+        )
+    }
+
     /// Where tests can hold a bundle that is made in the background.
     enum BuildStep: Sendable {
         case redacted
@@ -85,6 +108,16 @@ enum DiagnosticsArchiveBuilder {
         now: Date = Date()
     ) throws -> URL {
         try write(prepareArchive(from: snapshot(for: request), now: now), in: folder ?? archiveBaseURL())
+    }
+
+    @MainActor
+    static func buildArchive(
+        for request: DiagnosticsArchiveRequest,
+        in folder: URL,
+        inputs: Inputs,
+        now: Date = Date()
+    ) throws -> URL {
+        try write(prepareArchive(from: snapshot(for: request, inputs: inputs), now: now), in: folder)
     }
 
     /// Redacting a full transcript can take seconds, so only the copy is made on the main actor. No bundle is left
@@ -119,8 +152,7 @@ enum DiagnosticsArchiveBuilder {
     /// A deletion waits for a write that has begun, and removes its files. One that came first stops the write, so
     /// deleted diagnostics never reach the disk again, also when the app ends right after.
     private static func write(_ archive: PreparedDiagnosticsArchive, in base: URL) throws -> URL {
-        try deletions.withLock { count in
-            guard count == archive.deletions else { throw DiagnosticsDeletedMeanwhileError() }
+        func writeBundle() throws -> URL {
             try removeOldArchives(in: base)
             return try ExportFolder.write(in: base) { folder in
                 let bundle = folder.appendingPathComponent(archive.name, isDirectory: true)
@@ -131,42 +163,36 @@ enum DiagnosticsArchiveBuilder {
                 return bundle
             }
         }
+        guard let generation = archive.deletions else { return try writeBundle() }
+        return try deletions.withLock { count in
+            guard count == generation else { throw DiagnosticsDeletedMeanwhileError() }
+            return try writeBundle()
+        }
     }
 
     @MainActor
-    private static func snapshot(for request: DiagnosticsArchiveRequest) -> DiagnosticsArchiveSnapshot {
-        let sessionEvents: [SessionEvent]
-        if let serverID = request.serverID {
-            sessionEvents = SessionEventStore.shared.events.filter { $0.serverID == serverID }
-        } else {
-            sessionEvents = SessionEventStore.shared.events
-        }
-
-        let diagnosticsEntries: [DiagnosticsLogEntry]
-        if let serverID = request.serverID {
-            diagnosticsEntries = DiagnosticsLogStore.shared.entries.filter { $0.serverID == serverID }
-        } else {
-            diagnosticsEntries = DiagnosticsLogStore.shared.entries
-        }
+    private static func snapshot(for request: DiagnosticsArchiveRequest, inputs: Inputs? = nil) -> DiagnosticsArchiveSnapshot {
+        let sources = inputs ?? liveInputs
         return DiagnosticsArchiveSnapshot(
             request: request,
-            sessionEvents: sessionEvents,
-            diagnosticsEntries: diagnosticsEntries,
+            sessionEvents: request.serverID.map { id in sources.sessionEvents.filter { $0.serverID == id } } ?? sources.sessionEvents,
+            diagnosticsEntries: request.serverID.map { id in sources.diagnosticsEntries.filter { $0.serverID == id } } ?? sources.diagnosticsEntries,
+            readMirroredLog: sources.readMirroredLog,
+            readCrashDiagnostics: sources.readCrashDiagnostics,
             systemVersion: UIDevice.current.systemVersion,
             deviceModel: UIDevice.current.model,
-            deletions: deletions.withLock { $0 }
+            deletions: inputs == nil ? deletions.withLock { $0 } : nil
         )
     }
 
     private static func prepareArchive(from snapshot: DiagnosticsArchiveSnapshot, now: Date) throws -> PreparedDiagnosticsArchive {
         let request = snapshot.request
-        try? Log.flushMirroredLogs()
         let redactedSessionEvents = snapshot.sessionEvents.map(redacted)
         let redactedDiagnosticsEntries = snapshot.diagnosticsEntries.map(redacted)
-        let redactedMirroredLogData = redacted(filteredMirroredLogData(serverID: request.serverID))
+        let redactedMirroredLogData = redacted(filteredMirroredLogData(snapshot.readMirroredLog(), serverID: request.serverID))
         let redactedConnectionReport = request.connectionReport.map(redacted)
         let redactedTranscript = redacted(request.transcript)
-        let crashDiagnostics = CrashDiagnosticsStore.shared.storedPayloadJSON()
+        let crashDiagnostics = snapshot.readCrashDiagnostics()
             .compactMap { redactedJSON($0) }
         let manifest = DiagnosticsArchiveManifest(
             generatedAt: now,
@@ -352,9 +378,8 @@ enum DiagnosticsArchiveBuilder {
         DiagnosticsRedactor.redact(text)
     }
 
-    private static func filteredMirroredLogData(serverID: UUID?) -> Data? {
-        guard let rawData = try? Data(contentsOf: Log.liveLogFileURL),
-              !rawData.isEmpty else {
+    private static func filteredMirroredLogData(_ rawData: Data?, serverID: UUID?) -> Data? {
+        guard let rawData, !rawData.isEmpty else {
             return nil
         }
         guard let serverID else { return rawData }

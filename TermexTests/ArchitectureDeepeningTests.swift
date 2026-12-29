@@ -360,10 +360,14 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
         let sourceStore = RecordingSecureStore()
         sourceStore.seed(id: passwordID, value: "adapter-secret")
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ArchitectureArchiveTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
         let archiveURL = try TermexArchiveTransfer.exportArchive(
             from: sourceContext,
             password: "archive-secret",
-            secureStore: sourceStore.adapter
+            secureStore: sourceStore.adapter,
+            in: folder
         )
 
         let targetContainer = try makeContainer()
@@ -373,7 +377,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
             from: archiveURL,
             password: "archive-secret",
             into: targetContext,
-            secureStore: targetStore.adapter
+            secureStore: targetStore.adapter,
+            options: TermexArchiveImportOptions(configLookup: { _ in nil })
         )
 
         let importedServer = try XCTUnwrap(
