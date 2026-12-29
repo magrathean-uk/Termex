@@ -154,6 +154,28 @@ struct PinnedHostKeys: SSHHostKeyValidating, @unchecked Sendable {
     }
 }
 
+extension SSHClient {
+    /// For a connect whose login shows no banner, or whose banners do not matter.
+    func pooledConnection(
+        for key: ConnectionKey,
+        keepAliveInterval: TimeInterval?,
+        establish: @escaping @Sendable () async throws -> SSHConnection
+    ) async throws -> SSHConnection {
+        try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval, loginBanner: nil) { _ in
+            try await establish()
+        }
+    }
+}
+
+/// Keeps the banners that a caller got, in their order.
+final class ReceivedBanners: @unchecked Sendable {
+    private let lock = NSLock()
+    private var received: [SSHLoginBanner] = []
+
+    var all: [SSHLoginBanner] { lock.withLock { received } }
+    func add(_ banner: SSHLoginBanner) { lock.withLock { received.append(banner) } }
+}
+
 /// Polls `condition` until it holds or the time is up.
 func waitUntil(seconds: TimeInterval = 5, _ condition: () async -> Bool) async throws -> Bool {
     let end = Date().addingTimeInterval(seconds)

@@ -44,6 +44,72 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
+    func testEachWaiterGetsTheBannersOfASharedConnectOnceAndInOrder() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+        let login = HeldLogin()
+        let banners = (first: ReceivedBanners(), second: ReceivedBanners(), third: ReceivedBanners())
+        let connect = { @Sendable (received: ReceivedBanners) in
+            try await client.pooledConnection(for: key, keepAliveInterval: nil, loginBanner: { received.add($0) }) { report in
+                login.begin(report)
+                return try await factory.make()
+            }
+        }
+
+        let first = Task { try await connect(banners.first) }
+        try await factory.waitForAttempts(1)
+        login.show("one")
+        login.show("two")
+        let second = Task { try await connect(banners.second) }
+        let joined = try await eventually { await client.connectWaiterCount(for: key) == 2 }
+        XCTAssertTrue(joined)
+        XCTAssertEqual(banners.second.all.map(\.text), ["one", "two"], "a caller that joins gets the earlier banners")
+
+        first.cancel()
+        _ = await first.result
+        login.show("three")
+        let third = Task { try await connect(banners.third) }
+        let joinedToo = try await eventually { await client.connectWaiterCount(for: key) == 2 }
+        XCTAssertTrue(joinedToo)
+        await factory.openGate()
+        _ = try await second.value
+        _ = try await third.value
+        login.show("four")
+
+        XCTAssertEqual(banners.first.all.map(\.text), ["one", "two"], "nothing after the cancel")
+        XCTAssertEqual(banners.second.all.map(\.text), ["one", "two", "three"], "nothing after the connect ended")
+        XCTAssertEqual(banners.third.all.map(\.text), ["one", "two", "three"])
+        let attempts = await factory.attempts
+        XCTAssertEqual(attempts, 1)
+        try await client.shutdown()
+    }
+
+    /// Withdrawn trust makes a connect start over, and only the new login counts.
+    func testAConnectThatStartsOverReportsOnlyTheBannersOfTheNewLogin() async throws {
+        let client = SSHClient()
+        let factory = ConnectionFactory(host: host, gate: true)
+        let key = key()
+        let logins = (old: HeldLogin(), new: HeldLogin())
+        let received = ReceivedBanners()
+        let connecting = Task {
+            try await client.pooledConnection(for: key, keepAliveInterval: nil, loginBanner: { received.add($0) }) { report in
+                if !logins.old.begin(report) { logins.new.begin(report) }
+                return try await factory.make()
+            }
+        }
+        try await factory.waitForAttempts(1)
+        await client.retireConnections(hostname: host.hostname, port: host.port)
+        try await factory.waitForAttempts(2)
+        logins.old.show("old")
+        logins.new.show("new")
+        await factory.openGate()
+        _ = try await connecting.value
+
+        XCTAssertEqual(received.all.map(\.text), ["new"])
+        try await client.shutdown()
+    }
+
     func testFailedSharedConnectFailsAllJoinersThenRouteIsRetriable() async throws {
         struct Boom: Error {}
         let client = SSHClient()
@@ -534,6 +600,27 @@ private actor ConnectionFactory {
         connection.channel = channel
         made.append(connection)
         return connection
+    }
+}
+
+/// A login that shows a banner when the test says so.
+private final class HeldLogin: @unchecked Sendable {
+    private let lock = NSLock()
+    private var report: LoginBannerCallback?
+
+    /// False when it has begun already.
+    @discardableResult
+    func begin(_ report: @escaping LoginBannerCallback) -> Bool {
+        lock.withLock {
+            guard self.report == nil else { return false }
+            self.report = report
+            return true
+        }
+    }
+
+    func show(_ text: String) {
+        let report = lock.withLock { self.report }
+        report?(SSHLoginBanner(hostname: "pool.example", port: 22, text: text))
     }
 }
 
