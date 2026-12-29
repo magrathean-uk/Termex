@@ -95,6 +95,9 @@ final class ServerFormSupportTests: XCTestCase {
         tracker.complete(generation: token, status: .success("ok"))
         var edited = draft()
         edited.startupCommand = "uptime"
+        edited.startupSnippetIDs = [UUID()]
+        edited.startupSnippetCommands = ["printf synthetic"]
+        edited.environmentVariables = StartupCommandPlan.parseEnvironmentLines("TERMEX_TEST=synthetic")
         tracker.draftChanged(to: fingerprint(edited))
         XCTAssertEqual(tracker.visibleStatus(for: fingerprint(edited)), .success("ok"))
     }

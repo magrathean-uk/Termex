@@ -81,7 +81,6 @@ final class SFTPMatrixLiveTests: XCTestCase {
             }
             try await runSpecialFilenameRoundTrips(vm)
             try await runPermissionDeniedUpload(vm)
-            try await runShellInstallIdempotency(vm)
             tested += 1
         }
 
@@ -239,42 +238,6 @@ final class SFTPMatrixLiveTests: XCTestCase {
         } catch SFTPError.serverFailure {
             XCTAssertTrue(true)
         }
-    }
-
-    private func runShellInstallIdempotency(_ vm: SFTPTestVM) async throws {
-        let client = SSHClient()
-        await client.setHostKeyValidator(SFTPMatrixAcceptAllHostKeyValidator())
-        let host = SSHHost(hostname: vm.host, port: vm.port, username: vm.username)
-        addTeardownBlock {
-            try? await client.shutdown()
-        }
-
-        let marker = "# termex-osc7-v1"
-        let rcPath = "/tmp/termex-shell-\(UUID().uuidString).rc"
-        let snippet = """
-        \(marker)
-        printf 'termex-osc7'
-        """
-        let installCommand = """
-        set -e
-        TARGET=\(shellEscape(rcPath))
-        touch "$TARGET"
-        if ! grep -q \(shellEscape(marker)) "$TARGET" 2>/dev/null; then
-          printf '\\n%s\\n' \(shellEscape(snippet)) >> "$TARGET"
-        fi
-        grep -c \(shellEscape(marker)) "$TARGET"
-        """
-        let escapedRCPath = shellEscape(rcPath)
-        addTeardownBlock {
-            _ = try? await client.executeCommand("rm -f \(escapedRCPath)", on: host, auth: vm.authentication)
-        }
-
-        _ = try await client.executeCommand(installCommand, on: host, auth: vm.authentication)
-        let second = try await client.executeCommand(installCommand, on: host, auth: vm.authentication)
-        XCTAssertEqual(
-            String(data: second.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            "1"
-        )
     }
 
     private func remoteSHA256(

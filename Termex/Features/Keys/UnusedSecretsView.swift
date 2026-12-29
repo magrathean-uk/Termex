@@ -13,13 +13,22 @@ struct UnusedSecretsView: View {
     }
 
     @State private var rows: [Row] = []
-    @State private var isWaitingForRecords = false
+    @State private var isWaitingForRecords = true
+    @State private var loadError: String?
     @State private var pendingDeletion: Set<String>?
     @State private var errorMessage: String?
 
     var body: some View {
         List {
-            if isWaitingForRecords {
+            if let loadError {
+                ContentUnavailableView {
+                    Label("Could Not List Unused Secrets", systemImage: "exclamationmark.shield")
+                } description: {
+                    Text(loadError)
+                } actions: {
+                    Button("Try Again") { reload() }
+                }
+            } else if isWaitingForRecords {
                 Text("Some of your servers and keys may not have arrived here yet, from iCloud or from an earlier version of Termex. Unused secrets are listed when they have.")
                     .foregroundStyle(.secondary)
             } else if rows.isEmpty {
@@ -96,6 +105,7 @@ struct UnusedSecretsView: View {
     private func reload() {
         do {
             let found = try UnusedSecrets.find(in: modelContext)
+            loadError = nil
             isWaitingForRecords = found == nil
             rows = (found ?? []).map { secret in
                 let description = UnusedSecrets.describe(secret)
@@ -103,7 +113,7 @@ struct UnusedSecretsView: View {
             }
         } catch {
             rows = []
-            errorMessage = error.localizedDescription
+            loadError = error.localizedDescription
         }
     }
 

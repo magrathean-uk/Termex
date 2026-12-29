@@ -847,6 +847,15 @@ struct EditServerView: View {
 
     /// Nil while the host or the user name of a remote server is empty.
     private func serverDraft() -> OnboardingServerDraft? {
+        var builder = serverDraftBuilder
+        builder.startupCommand = startupCommand
+        builder.startupSnippetIDs = Array(startupSnippetIDs)
+        builder.startupSnippetCommands = startupSnippetSelection.commands(for: startupSnippetIDs)
+        builder.environmentVariables = StartupCommandPlan.parseEnvironmentLines(environmentText)
+        return builder.makeDraft()
+    }
+
+    private var serverDraftBuilder: ServerProfileDraftBuilder {
         let keyIDs = ServerKeySelection.ordered(
             selectedKeyIDs,
             stored: server?.preferredKeyIDs ?? [],
@@ -866,10 +875,6 @@ struct EditServerView: View {
             jumpHost: .existing(selectedJumpHostID),
             usePersistentTmux: usePersistentTmux && capabilities.showsPersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
-            startupCommand: startupCommand,
-            startupSnippetIDs: Array(startupSnippetIDs),
-            startupSnippetCommands: startupSnippetSelection.commands(for: startupSnippetIDs),
-            environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText),
             connectionTransport: connectionTransport,
             terminalTypeOverride: terminalTypeOverride,
             textEncoding: textEncoding,
@@ -882,15 +887,19 @@ struct EditServerView: View {
             keepAliveIntervalOverride: Int(keepAliveIntervalOverride.trimmingCharacters(in: .whitespacesAndNewlines)),
             sshfpCheckOverride: sshfpCheck,
             agentForwardingOverride: agentForwarding
-        ).makeDraft()
+        )
+    }
+
+    private var connectionTestDraft: OnboardingServerDraft? {
+        capabilities.showsRemoteEndpoint ? serverDraftBuilder.makeDraft() : nil
     }
 
     private var testFingerprint: OnboardingProbeFingerprint? {
-        capabilities.showsRemoteEndpoint ? serverDraft().map(OnboardingProbeFingerprint.init) : nil
+        connectionTestDraft.map(OnboardingProbeFingerprint.init)
     }
 
     private func testConnection() {
-        guard validateFields(), let draft = serverDraft() else { return }
+        guard validateFields(), let draft = connectionTestDraft else { return }
         dismissKeyboard()
         connectionTest.start(
             draft,

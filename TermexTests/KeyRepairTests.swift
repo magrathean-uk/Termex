@@ -233,6 +233,22 @@ final class UnusedSecretsTests: XCTestCase {
         DanglingReferenceLedger(defaults: defaults).hasUnfinishedImport = true
         XCTAssertNil(try UnusedSecrets.find(in: context, policy: policy(sync: false), storedItems: { items }))
     }
+
+    func testFindPropagatesLookupFailureAndAnEmptyRetrySucceeds() throws {
+        struct FailedLookup: Error {}
+        let context = try ArchiveImportFixture.makeContext()
+        let local = policy(sync: false)
+
+        XCTAssertThrowsError(try UnusedSecrets.find(
+            in: context, policy: local, earlierRecordsPending: false,
+            storedItems: { throw FailedLookup() }
+        )) { error in
+            XCTAssertTrue(error is FailedLookup)
+        }
+        XCTAssertEqual(try UnusedSecrets.find(
+            in: context, policy: local, earlierRecordsPending: false, storedItems: { [] }
+        ), [])
+    }
 }
 
 @MainActor
