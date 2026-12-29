@@ -1310,6 +1310,100 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertNil(harness.backend.downloadAttempts.first?.fingerprint)
     }
 
+    func testFreshDownloadsAskOnceForEachRemotePath() async throws {
+        let harness = try makeHarness()
+        harness.backend.directories = ["/remote/folder"]
+        harness.backend.remoteMetadata = [
+            "/remote/one.bin": RemoteFileMetadata(size: 10, modifiedTime: 100),
+            "/remote/two.bin": RemoteFileMetadata(size: 10, modifiedTime: 100),
+            "/remote/empty.bin": RemoteFileMetadata(size: 0, modifiedTime: 100),
+        ]
+        let names = ["one.bin", "two.bin", "empty.bin", "folder"]
+
+        harness.engine.enqueueDownloads(names.map { ("/remote/\($0)", harness.directory.appendingPathComponent($0)) })
+        try await harness.waitForRecentCount(names.count)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.pathRequests, names.map { "type /remote/\($0)" })
+        XCTAssertEqual(harness.backend.downloadAttempts.map(\.offset), [0, 0, 0, 0])
+        XCTAssertTrue(harness.engine.recent.allSatisfy { $0.state == .completedVerified || $0.remotePath == "/remote/folder" })
+    }
+
+    /// The first question tolerates an error, so the second one must still
+    /// stop a download whose path the server does not answer for.
+    func testFreshDownloadAsksAgainAfterAFirstQuestionWithoutAnswer() async throws {
+        for (metadataError, attempts) in [(TestTransferError.boom as Error?, 0), (nil, 1)] {
+            let harness = try makeHarness()
+            harness.backend.directoryCheckError = TestTransferError.boom
+            harness.backend.metadataError = metadataError
+
+            harness.engine.enqueueDownload(remotePath: "/remote/a.bin", to: harness.directory.appendingPathComponent("a.bin"))
+            try await harness.waitForRecentCount(1)
+            try await harness.waitForIdle()
+
+            XCTAssertEqual(harness.backend.pathRequests, ["type /remote/a.bin", "metadata /remote/a.bin"])
+            XCTAssertEqual(harness.backend.downloadAttempts.count, attempts)
+            XCTAssertEqual(harness.engine.recent.first?.state, attempts == 0 ? .failed : .completedVerified)
+        }
+    }
+
+    func testFreshDownloadCancelledDuringTheFirstQuestionAsksNothingElse() async throws {
+        let harness = try makeHarness()
+        harness.backend.hold("type:/remote/a.bin")
+        harness.engine.enqueueDownload(remotePath: "/remote/a.bin", to: harness.directory.appendingPathComponent("a.bin"))
+        try await harness.backend.waitUntilReached("type:/remote/a.bin")
+        let record = try XCTUnwrap(harness.engine.active.first)
+
+        harness.engine.cancel(recordID: record.id)
+        harness.backend.release("type:/remote/a.bin")
+        try await harness.waitUntil { !harness.engine.isWorkerRunning }
+
+        XCTAssertEqual(record.state, .cancelled)
+        XCTAssertEqual(harness.backend.pathRequests, ["type /remote/a.bin"])
+        XCTAssertTrue(harness.backend.downloadAttempts.isEmpty)
+    }
+
+    func testEmptyLeftoverIsReplacedWithoutAnotherQuestion() async throws {
+        let harness = try makeHarness()
+        let (failed, temporaryPath) = try await failedDownloadWithPartial(
+            harness, name: "leftover.bin", remoteAtStart: RemoteFileMetadata(size: 10, modifiedTime: 100)
+        )
+        // Tagged when the file was opened, but no byte arrived.
+        try FileHandle(forWritingTo: URL(fileURLWithPath: temporaryPath)).truncate(atOffset: 0)
+        harness.backend.pathRequests = []
+
+        harness.engine.retry(failed)
+        try await harness.waitForIdle()
+
+        XCTAssertEqual(harness.backend.pathRequests, ["type /remote/leftover.bin"])
+        let attempt = try XCTUnwrap(harness.backend.downloadAttempts.first)
+        XCTAssertEqual(attempt.offset, 0)
+        XCTAssertNil(attempt.partial, "the stale file must be gone")
+        XCTAssertNil(attempt.fingerprint)
+    }
+
+    /// Bytes that may not be resumed also start at 0, but they are on disk.
+    func testPartialThatMayNotBeResumedIsKeptWhenTheServerDoesNotAnswer() async throws {
+        let harness = try makeHarness()
+        let (failed, temporaryPath) = try await failedDownloadWithPartial(
+            harness, name: "kept.bin", remoteAtStart: RemoteFileMetadata(size: 10, modifiedTime: 100)
+        )
+        harness.backend.pathRequests = []
+        harness.backend.metadataError = SSHCoreError.connectionLost
+        harness.backend.hold("metadata:/remote/kept.bin")
+        failed.isResumable = false
+
+        harness.engine.retry(failed)
+        try await harness.backend.waitUntilReached("metadata:/remote/kept.bin")
+        harness.backend.release("metadata:/remote/kept.bin")
+        try await harness.waitForActiveRecord { $0.retryCount == 1 }
+
+        XCTAssertEqual(harness.backend.pathRequests, ["type /remote/kept.bin", "metadata /remote/kept.bin"])
+        XCTAssertTrue(harness.backend.downloadAttempts.isEmpty)
+        XCTAssertEqual(FileManager.default.contents(atPath: temporaryPath), Data("abc".utf8))
+        harness.engine.cancelAll()
+    }
+
     /// The tag the live backend writes from FSTAT of the opened handle.
     func testOpenedFileTagNeedsSizeAndModificationTime() throws {
         let harness = try makeHarness(autoStart: false)
@@ -3140,6 +3234,9 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var canVerifyFiles = true
     var remoteMetadata: [String: RemoteFileMetadata] = [:]
     var metadataError: Error?
+    var directoryCheckError: Error?
+    /// Questions about a remote path before a download, in order.
+    var pathRequests: [String] = []
     /// Offset, partial bytes and fingerprint seen at the start of each download.
     var downloadAttempts: [(offset: UInt64, partial: Data?, fingerprint: RemoteFileMetadata?)] = []
     /// Thrown instead of CancellationError when a stalled upload is cancelled,
@@ -3192,6 +3289,8 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func remoteFileMetadata(_ path: String) async throws -> RemoteFileMetadata? {
+        pathRequests.append("metadata \(path)")
+        await pass("metadata:\(path)")
         if let metadataError { throw metadataError }
         return remoteMetadata[path]
     }
@@ -3206,7 +3305,10 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func remoteIsDirectory(_ path: String) async throws -> Bool {
-        directories.contains(path)
+        pathRequests.append("type \(path)")
+        await pass("type:\(path)")
+        if let directoryCheckError { throw directoryCheckError }
+        return directories.contains(path)
     }
 
     func remoteFileSize(_ path: String) async throws -> UInt64? {

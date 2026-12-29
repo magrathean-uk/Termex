@@ -858,12 +858,12 @@ final class TransferEngine {
 
         do {
             record.remotePath = try await resolvedRemotePath(record.remotePath, backend: transferBackend)
-            let isDirectoryDownload: Bool
+            // Nil when the server gave no answer.
+            var remoteIsDirectory: Bool?
             if record.kind == .download {
-                isDirectoryDownload = (try? await transferBackend.remoteIsDirectory(record.remotePath)) == true
-            } else {
-                isDirectoryDownload = false
+                remoteIsDirectory = try? await transferBackend.remoteIsDirectory(record.remotePath)
             }
+            let isDirectoryDownload = remoteIsDirectory == true
             runMemory[record.id, default: RunMemory()].isFolder = isDirectoryDownload
 
             // Only an explicit Overwrite may replace an existing upload target;
@@ -922,6 +922,7 @@ final class TransferEngine {
                 for: record,
                 backend: transferBackend,
                 isDirectoryDownload: isDirectoryDownload,
+                remoteWasFound: remoteIsDirectory != nil,
                 overwrite: overwriteConsented,
                 keepsExisting: keepsExisting
             )
@@ -1213,18 +1214,26 @@ final class TransferEngine {
     /// restarts from 0. The fingerprint itself is written only by the backend
     /// from FSTAT of the opened file, which SSHCore checks again before
     /// resuming. A stat error propagates so the partial is kept.
+    ///
+    /// Without partial bytes there is nothing to compare, so a path that this
+    /// run has already found (`remoteWasFound`) is not asked for again.
     private func checkedDownloadResumeOffset(
         _ offset: UInt64,
         for record: TransferRecord,
         temporaryLocal: URL,
+        remoteWasFound: Bool,
         backend: any TransferBackend
     ) async throws -> UInt64 {
-        // Without a modification time a same-size change cannot be ruled
-        // out, so such a file is never resumed.
-        let remote = try await backend.remoteFileMetadata(record.remotePath)
-        let fingerprint = remote?.modifiedTime == nil ? nil : remote
-        if offset > 0, let fingerprint, PartialDownloadFingerprint.read(at: temporaryLocal) == fingerprint {
-            return offset
+        // Not `offset`: that is also 0 for bytes that may not be resumed, and
+        // those stay on disk when the server cannot be asked.
+        if !remoteWasFound || fileSize(temporaryLocal) > 0 {
+            // Without a modification time a same-size change cannot be ruled
+            // out, so such a file is never resumed.
+            let remote = try await backend.remoteFileMetadata(record.remotePath)
+            let fingerprint = remote?.modifiedTime == nil ? nil : remote
+            if offset > 0, let fingerprint, PartialDownloadFingerprint.read(at: temporaryLocal) == fingerprint {
+                return offset
+            }
         }
         try? FileManager.default.removeItem(at: temporaryLocal)
         record.resumeOffset = 0
@@ -1377,6 +1386,7 @@ final class TransferEngine {
         for record: TransferRecord,
         backend: any TransferBackend,
         isDirectoryDownload: Bool,
+        remoteWasFound: Bool,
         overwrite: Bool,
         keepsExisting: Bool
     ) async throws -> Task<TransferExecutionResult, Error> {
@@ -1444,6 +1454,7 @@ final class TransferEngine {
                     downloadResumeOffset(for: record, temporaryLocal: temporaryLocal),
                     for: record,
                     temporaryLocal: temporaryLocal,
+                    remoteWasFound: remoteWasFound,
                     backend: backend
                 )
             }
