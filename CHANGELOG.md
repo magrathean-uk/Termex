@@ -147,6 +147,8 @@ release metadata, not here.
   again. Before, it said that the snippet no longer exists.
 - In the demo shell, `touch` and the backup script say so when a file cannot be created, and `>>` no longer replaces a
   file that it could not read.
+- In a workspace, the keyboard no longer jumps to a pane that you have already left again, or away from one that you
+  tapped after a restart.
 
 ### Files
 

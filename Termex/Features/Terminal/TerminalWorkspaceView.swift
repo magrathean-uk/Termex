@@ -20,7 +20,9 @@ struct TerminalWorkspaceView: View {
     /// Named workplace only: listed members whose pane was closed in this window.
     @State private var closedPaneIDs: [UUID]
     @State private var lastFocusedPaneID: UUID?
+    /// The restored pane that still waits for the keyboard.
     @State private var pendingFocusPaneID: UUID?
+    @State private var focusRequest = WorkspaceFocusRequest()
     /// A member that must be among the shown panes when there are more members than panes.
     @State private var promotedPaneID: UUID?
     @State private var showingPicker = false
@@ -227,8 +229,23 @@ struct TerminalWorkspaceView: View {
         }
         .onChange(of: focusedPaneID()) { _, newValue in
             // Keyboard focus is the only thing that moves the target; hovering does not.
-            if let newValue { lastFocusedPaneID = newValue }
+            if let newValue {
+                lastFocusedPaneID = newValue
+                if newValue != focusRequest.holder { cancelFocusRequests() }
+            }
         }
+        .onChange(of: reachableServers.map(\.id)) { _, reachable in
+            if let target = focusRequest.target, !reachable.contains(target) { cancelFocusRequests() }
+        }
+        .onChange(of: terminalsAreInUse, initial: true) { _, inUse in
+            if inUse {
+                applyPendingFocus()
+            } else {
+                // A restored pane keeps its place and asks again once the window is active and unlocked.
+                focusRequest.cancel()
+            }
+        }
+        .onDisappear { cancelFocusRequests() }
         .navigationTitle(workspaceTitle)
         .navigationSubtitle(workspaceSubtitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -245,6 +262,7 @@ struct TerminalWorkspaceView: View {
                     Menu("Other Sessions", systemImage: "rectangle.stack") {
                         ForEach(hidden, id: \.self) { id in
                             Button(menuTitle(for: id)) {
+                                cancelFocusRequests()
                                 promotedPaneID = id
                                 lastFocusedPaneID = id
                             }
@@ -361,7 +379,6 @@ struct TerminalWorkspaceView: View {
             if !paneIDs.isEmpty || isWorkplaceBacked {
                 saveCurrentRoute(for: paneIDs)
             }
-            applyPendingFocus()
         }
     }
 
@@ -435,7 +452,10 @@ struct TerminalWorkspaceView: View {
             ctrlMode: input.state.ctrlMode,
             altMode: input.state.altMode,
             lineMode: input.lineModeStatus,
-            onHideKeyboard: { viewModel.terminalController.resignFirstResponder() }
+            onHideKeyboard: {
+                cancelFocusRequests()
+                viewModel.terminalController.resignFirstResponder()
+            }
         ) { key, lock in
             input.handleKey(key, lock: lock)
         }
@@ -445,7 +465,8 @@ struct TerminalWorkspaceView: View {
     /// Chooses the visible pane when the window is too small for side-by-side terminals.
     private var paneSwitcher: some View {
         Picker("Pane", selection: Binding<UUID?>(
-            get: { frontPaneID },
+            // A pane that waits for the keyboard counts as chosen, so that choosing the old one again is a change.
+            get: { focusRequest.target ?? frontPaneID },
             set: { newID in
                 if let newID { bringToFront(newID) }
             }
@@ -461,6 +482,7 @@ struct TerminalWorkspaceView: View {
     /// Chooses the pane in front. The keyboard goes with it, or goes down where the new pane has no use for it:
     /// the pane that has the keyboard always stays in front.
     private func bringToFront(_ id: UUID) {
+        cancelFocusRequests()
         let keyboardPaneID = focusedPaneID()
         lastFocusedPaneID = id
         guard let keyboardPaneID, keyboardPaneID != id else { return }
@@ -468,11 +490,35 @@ struct TerminalWorkspaceView: View {
             existingViewModel(for: keyboardPaneID)?.terminalController.resignFirstResponder()
             return
         }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            guard reachableServers.contains(where: { $0.id == id }) else { return }
-            existingViewModel(for: id)?.terminalController.becomeFirstResponder()
+        requestKeyboard(for: id, after: .milliseconds(200), from: keyboardPaneID)
+    }
+
+    /// Gives a pane the keyboard after a delay, unless the user does something else first.
+    private func requestKeyboard(for id: UUID, after delay: Duration, from holder: UUID?) {
+        focusRequest.schedule(id, after: delay, from: holder) {
+            WorkspaceFocusRequest.Conditions(
+                canReachTarget: SessionStore.shared.ownerScene(of: id) == sceneID
+                    && reachableServers.contains { $0.id == id },
+                isBlocked: modalActive || AppLockCoordinator.shared.isLocked,
+                focused: focusedPaneID()
+            )
+        } perform: { outcome in
+            pendingFocusPaneID = nil
+            switch outcome {
+            case .focusTarget:
+                existingViewModel(for: id)?.terminalController.becomeFirstResponder()
+            case .lowerKeyboard:
+                holder.flatMap { existingViewModel(for: $0) }?.terminalController.resignFirstResponder()
+            case .nothing:
+                break
+            }
         }
+    }
+
+    /// The user chose, touched or left something, so no earlier request may move the keyboard any more.
+    private func cancelFocusRequests() {
+        pendingFocusPaneID = nil
+        focusRequest.cancel()
     }
 
     private struct WorkspaceSlot: Identifiable {
@@ -562,12 +608,12 @@ struct TerminalWorkspaceView: View {
     /// Re-focuses the saved pane once its terminal exists. Focus is best effort.
     private func applyPendingFocus() {
         guard let id = pendingFocusPaneID else { return }
-        pendingFocusPaneID = nil
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard reachableServers.contains(where: { $0.id == id }) else { return }
-            existingViewModel(for: id)?.terminalController.becomeFirstResponder()
-        }
+        requestKeyboard(for: id, after: .milliseconds(500), from: nil)
+    }
+
+    /// The window is active and App Lock does not cover it.
+    private var terminalsAreInUse: Bool {
+        scenePhase == .active && !AppLockCoordinator.shared.isLocked
     }
 
     /// Commands for the pane that has keyboard focus. With no single focused pane, or a sheet or prompt up,
