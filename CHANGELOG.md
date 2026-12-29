@@ -64,8 +64,6 @@ release metadata, not here.
   files. A finished download stays, even when its name looks like that of a temporary file. Deleting a key asks first
   and names the servers that use it. An archive import leaves out, and names, servers with an impossible port and keys
   that do not match the ones on this device.
-  files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
-  with an impossible port and keys that do not match the ones on this device.
 - Records of Termex 2.x and 3.0 come back without a question only if neither store of this version was there before.
 - Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
   preparing them no longer freezes the app.
@@ -79,8 +77,6 @@ release metadata, not here.
   that still needs a value is not sent, and the app says which value is missing.
 - Leaving Demo Mode removes only samples that still have every value they came with. A changed forward, order, tmux or
   snippet setting now keeps the sample, and an edited sample workspace keeps its servers.
-- Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
-  startup snippet that still needs a value is not sent, and the app says which value is missing.
 - Demo mode keeps your edits and uploads when setting up its sample files was interrupted, and adds only what is missing.
   If that fails, the demo terminal, Files and transfers say so and try again.
 - When the samples cannot be removed, Demo Mode stays on and says so, and nothing is lost: samples, workspaces and the
@@ -175,12 +171,14 @@ release metadata, not here.
 - Downloads are saved in a Downloads folder that you can open in the Files app. Finished downloads can be opened with
   Quick Look, shared, saved elsewhere or deleted from Transfers.
 - Folder transfers copy several files at a time. One unreadable file no longer ends the transfer, and Transfers names what
-  is missing. A paused folder download keeps the files that have arrived.
+  is missing. A paused folder download keeps the files that have arrived, including when the server cannot say
+  whether the path is a folder.
 - An upload names a folder on your device whose contents cannot be read. Before, it was taken for an empty folder and the
   upload counted as complete.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
 - Cancel also stops a transfer at once while Termex reads a large file on your device again to check it.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
+  One that you chose while another address was set stops as well when you change the address back.
 - Files no longer deletes an item that has changed between file, folder and link since the saved list you see was made.
   It shows the new item and asks you to delete it again.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
@@ -188,13 +186,14 @@ release metadata, not here.
 - Retry on a failed transfer asks again before it replaces a file, also after Replace All. Only a transfer that stopped
   because Termex closed keeps its answer. A Replace All for downloads that cannot be checked no longer counts for files
   or folders that would really be replaced.
+- Cancelling one transfer also withdraws its question about an existing file, so the next transfer can start. An answer
+  that comes too late does not count for the other files.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background. When two windows edit the same file,
   the text that was changed last is kept, and saving or discarding the other text no longer removes it.
 - When transfers with two servers finish in the background, Termex gives the rest of its background time back to iOS after
   the last one.
 - In the local terminal and the demo, `cat` shows the files that it can read when another one fails. In the demo, nothing
   that follows `exit` in the same input runs.
-- Unsaved text in the remote editor survives when iOS ends Termex in the background.
 - Files opens only the entry that you chose last, also when the server answers slowly for an earlier link.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - A new folder is created only in the folder where you confirmed it. If you open another folder while Termex refreshes a
@@ -202,8 +201,9 @@ release metadata, not here.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane. Termex says when the chosen files cannot be read from their provider, and a new choice or leaving the
   terminal drops an earlier one that still waits for its folder.
-- Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
-  failed transfers of servers that are not connected.
+- Replacing a downloaded folder no longer mixes old and new files when it is interrupted or when a file cannot be
+  replaced. Transfers lists unfinished and failed transfers of servers that are not connected, and excludes demo
+  transfers whose removal could not be saved.
 
 ### Servers, forwards and first run
 

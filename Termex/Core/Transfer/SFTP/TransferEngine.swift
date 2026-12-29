@@ -141,15 +141,6 @@ struct EmptyFolderCopyError: Error, CustomStringConvertible {
     }
 }
 
-/// Replacing a folder would put a file where the other copy has a folder.
-private struct FolderMergeError: Error, CustomStringConvertible {
-    let name: String
-
-    var description: String {
-        "“\(name)” is a file in one copy and a folder in the other, so the existing folder was not changed. Retry and choose Rename."
-    }
-}
-
 struct RemoteFileChangedError: Error, CustomStringConvertible {
     var description: String { "The file changed on the server during the download. Try again." }
 }
@@ -300,8 +291,6 @@ final class TransferEngine {
     private var backend: (any TransferBackend)?
     /// A changed address or login that arrived during a transfer.
     private var pendingConnection: TransferConnectionContext?
-    /// Transfers that the user started while the connection to another server was waiting.
-    private var meantForPendingServer: Set<UUID> = []
     /// Whether the server can check downloads; nil until it was asked.
     private var canVerifyDownloads: Bool?
     /// Copies of chosen files that are still being made, by record. Such a
@@ -324,6 +313,9 @@ final class TransferEngine {
     private var stoppingWorker: Task<Void, Never>?
     private var activeTransferTask: Task<TransferExecutionResult, Error>?
     private var activeTransferRecordID: UUID?
+    /// The overwrite question that the worker waits for, on screen or behind
+    /// another one, so that cancelling its row can withdraw it.
+    private var overwriteWait: (recordID: UUID, task: Task<OverwritePolicy.Decision, Never>)?
     /// Retains ownership while an upload task unwinds after cancellation.
     private var currentUploadPath: String?
     /// The record `runOne` works on, also while a cancelled one unwinds.
@@ -337,6 +329,10 @@ final class TransferEngine {
     /// What the engine remembers about a record between its runs. In memory
     /// only, except for the consent to overwrite, which `memos` keeps as well.
     private struct RunMemory {
+        /// The server that the user chose it for; nil for a record from an
+        /// earlier launch that belongs to the server of the engine. `memos`
+        /// keeps it as well while the engine has another server.
+        var server: String?
         /// The user chose Overwrite for this record's target.
         var overwriteConsented = false
         /// The question said that the existing file stays, whatever a later check finds.
@@ -353,6 +349,9 @@ final class TransferEngine {
         var questionsBeforeRetry = 0
     }
     private var runMemory: [UUID: RunMemory] = [:]
+    /// Deleted records whose deletion is not saved yet. After a relaunch they
+    /// can be back, so what `memos` says about them stays until then.
+    private var unsavedDeletions: Set<UUID> = []
 
     nonisolated static let liveBackend: TransferBackendFactory = { LiveTransferBackend(context: $0) }
     /// Demo mode has no network; transfers run against the demo server sandbox.
@@ -445,9 +444,6 @@ final class TransferEngine {
         )
         // The running transfer keeps its connection; the next one gets this.
         guard currentRecordID == nil else {
-            if Self.serverKey(connection.host) != Self.serverKey(pendingConnection?.host ?? host) {
-                meantForPendingServer = []
-            }
             pendingConnection = connection
             return
         }
@@ -458,13 +454,12 @@ final class TransferEngine {
         guard let connection = pendingConnection else { return }
         pendingConnection = nil
         apply(connection)
-        meantForPendingServer = []
     }
 
     private func apply(_ connection: TransferConnectionContext) {
-        if Self.serverKey(connection.host) != Self.serverKey(host) {
-            stopTransfersForOldServer()
-        }
+        // Also when the server stays the same: a transfer can be meant for one
+        // that was chosen in between.
+        stopTransfers(notMeantFor: Self.serverKey(connection.host))
         if connection.host != host
             || connection.proxyHops.map(\.host) != proxyHops.map(\.host)
             || connection.forwardAgent != forwardAgent {
@@ -488,8 +483,9 @@ final class TransferEngine {
     /// A waiting transfer was meant for the server as it was, and part of it
     /// can be there already. It goes to another machine or account only after
     /// the user has pressed Retry.
-    private func stopTransfersForOldServer() {
-        let waiting = active.filter { !meantForPendingServer.contains($0.id) }
+    private func stopTransfers(notMeantFor newServer: String) {
+        let present = Self.serverKey(host)
+        let waiting = active.filter { (runMemory[$0.id]?.server ?? present) != newServer }
         guard !waiting.isEmpty else { return }
         for record in waiting {
             if record.kind == .upload, let path = record.temporaryPath {
@@ -505,6 +501,14 @@ final class TransferEngine {
 
     private static let serverChangedReason =
         "The address or user name of this server has changed. Retry to use the new one."
+
+    /// The user chose this transfer for the newest server, also while a
+    /// running transfer still holds the connection to an earlier one.
+    private func noteServer(of record: TransferRecord) {
+        let chosen = Self.serverKey(pendingConnection?.host ?? host)
+        runMemory[record.id, default: RunMemory()].server = chosen
+        memos.rememberChosenServer(chosen == Self.serverKey(host) ? nil : chosen, for: record.id)
+    }
 
     /// One account on one machine.
     private static func serverKey(_ host: SSHHost) -> String {
@@ -591,6 +595,9 @@ final class TransferEngine {
         if activeTransferRecordID == recordID {
             activeTransferTask?.cancel()
         }
+        if overwriteWait?.recordID == recordID {
+            overwriteWait?.task.cancel()
+        }
         save()
         updateLivenessCount()
     }
@@ -643,7 +650,7 @@ final class TransferEngine {
             record.state = .retrying
         }
         active.append(record)
-        if pendingConnection != nil { meantForPendingServer.insert(record.id) }
+        noteServer(of: record)
         save()
         startQueuedTransfers()
     }
@@ -759,7 +766,7 @@ final class TransferEngine {
         }
         modelContext.insert(record)
         active.append(record)
-        if pendingConnection != nil { meantForPendingServer.insert(record.id) }
+        noteServer(of: record)
     }
 
     private func runQueue(workerID id: UUID) async {
@@ -855,15 +862,18 @@ final class TransferEngine {
         record.state = record.retryCount > 0 ? .retrying : .running
         save()
         updateLivenessCount()
+        let hadPartial = record.isResumable
+        var hasReachedPartial = false
 
         do {
             record.remotePath = try await resolvedRemotePath(record.remotePath, backend: transferBackend)
-            // Nil when the server gave no answer.
-            var remoteIsDirectory: Bool?
+            let isDirectoryDownload: Bool
             if record.kind == .download {
-                remoteIsDirectory = try? await transferBackend.remoteIsDirectory(record.remotePath)
+                // A failed type lookup can leave a partially downloaded folder.
+                isDirectoryDownload = try await transferBackend.remoteIsDirectory(record.remotePath)
+            } else {
+                isDirectoryDownload = false
             }
-            let isDirectoryDownload = remoteIsDirectory == true
             runMemory[record.id, default: RunMemory()].isFolder = isDirectoryDownload
 
             // Only an explicit Overwrite may replace an existing upload target;
@@ -871,6 +881,8 @@ final class TransferEngine {
             var overwriteConsented = false
             var keepsExisting = false
             if try await shouldPromptForOverwrite(record, backend: transferBackend) {
+                // Its row can have been cancelled during that check.
+                try ensureStillWanted(record)
                 let memory = runMemory[record.id] ?? RunMemory()
                 var canReplace = true
                 if record.kind == .download, !isDirectoryDownload {
@@ -882,14 +894,7 @@ final class TransferEngine {
                     // Chosen before a reconnect or a pause; do not stop to ask again.
                     decision = .overwrite
                 } else {
-                    decision = await overwritePolicy.resolve(
-                        path: record.kind == .upload ? record.remotePath : record.localPath,
-                        batchID: record.batchID,
-                        batchSize: record.batchSize,
-                        reusesStickyRename: !memory.passedOverwriteCheck,
-                        questionsBeforeRetry: memory.questionsBeforeRetry,
-                        canReplace: canReplace
-                    )
+                    decision = try await askAboutOverwrite(record, memory: memory, canReplace: canReplace)
                 }
                 // The prompt can outlive the record: Cancel All, background
                 // expiry, or cancelling its row in Transfers while it waits.
@@ -918,11 +923,11 @@ final class TransferEngine {
 
             try ensureStillWanted(record)
             runMemory[record.id, default: RunMemory()].passedOverwriteCheck = true
+            hasReachedPartial = true
             let transferTask = try await makeTransferTask(
                 for: record,
                 backend: transferBackend,
                 isDirectoryDownload: isDirectoryDownload,
-                remoteWasFound: remoteIsDirectory != nil,
                 overwrite: overwriteConsented,
                 keepsExisting: keepsExisting
             )
@@ -1022,6 +1027,10 @@ final class TransferEngine {
                 reason: Self.failureReason(for: error),
                 resumable: connectionLost || record.kind == .download || record.bytesTransferred < record.bytesTotal
             )
+            // A folder can have files here while its byte count is still zero.
+            if record.kind == .download, hadPartial, !hasReachedPartial {
+                record.isResumable = true
+            }
         }
 
         // A transfer that finished but whose record could not be saved must not
@@ -1106,9 +1115,39 @@ final class TransferEngine {
         return Self.isFolder(URL(fileURLWithPath: temporaryPath))
     }
 
-    nonisolated private static func isFolder(_ url: URL) -> Bool {
+    nonisolated static func isFolder(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Waits for the overwrite policy in a task of its own, because cancelling
+    /// one row must not cancel the worker. Throws when the question was
+    /// withdrawn: the row can have been retried since, and the end of the old
+    /// question is no answer for the new attempt.
+    private func askAboutOverwrite(
+        _ record: TransferRecord,
+        memory: RunMemory,
+        canReplace: Bool
+    ) async throws -> OverwritePolicy.Decision {
+        let wait = Task {
+            await overwritePolicy.resolve(
+                path: record.kind == .upload ? record.remotePath : record.localPath,
+                batchID: record.batchID,
+                batchSize: record.batchSize,
+                reusesStickyRename: !memory.passedOverwriteCheck,
+                questionsBeforeRetry: memory.questionsBeforeRetry,
+                canReplace: canReplace
+            )
+        }
+        overwriteWait = (record.id, wait)
+        defer { overwriteWait = nil }
+        let decision = await withTaskCancellationHandler {
+            await wait.value
+        } onCancel: {
+            wait.cancel()
+        }
+        guard !wait.isCancelled else { throw CancellationError() }
+        return decision
     }
 
     /// Pause and Cancel All cancel the worker; cancelling a row marks it.
@@ -1216,17 +1255,16 @@ final class TransferEngine {
     /// resuming. A stat error propagates so the partial is kept.
     ///
     /// Without partial bytes there is nothing to compare, so a path that this
-    /// run has already found (`remoteWasFound`) is not asked for again.
+    /// run has already found is not asked for again.
     private func checkedDownloadResumeOffset(
         _ offset: UInt64,
         for record: TransferRecord,
         temporaryLocal: URL,
-        remoteWasFound: Bool,
         backend: any TransferBackend
     ) async throws -> UInt64 {
         // Not `offset`: that is also 0 for bytes that may not be resumed, and
         // those stay on disk when the server cannot be asked.
-        if !remoteWasFound || fileSize(temporaryLocal) > 0 {
+        if fileSize(temporaryLocal) > 0 {
             // Without a modification time a same-size change cannot be ruled
             // out, so such a file is never resumed.
             let remote = try await backend.remoteFileMetadata(record.remotePath)
@@ -1386,7 +1424,6 @@ final class TransferEngine {
         for record: TransferRecord,
         backend: any TransferBackend,
         isDirectoryDownload: Bool,
-        remoteWasFound: Bool,
         overwrite: Bool,
         keepsExisting: Bool
     ) async throws -> Task<TransferExecutionResult, Error> {
@@ -1454,7 +1491,6 @@ final class TransferEngine {
                     downloadResumeOffset(for: record, temporaryLocal: temporaryLocal),
                     for: record,
                     temporaryLocal: temporaryLocal,
-                    remoteWasFound: remoteWasFound,
                     backend: backend
                 )
             }
@@ -1559,40 +1595,15 @@ final class TransferEngine {
         guard overwrite, isFolder(destination) else {
             return try publish(staged, to: destination, overwrite: false)
         }
-        // Before the first file is moved: half a merge would be worse than none.
-        if let name = try mergeConflict(between: staged, and: destination) {
-            throw FolderMergeError(name: name)
-        }
-        try moveContents(of: staged, into: destination)
+        try FolderMerge.merge(staged, into: destination)
         try? FileManager.default.removeItem(at: staged)
         return destination
-    }
-
-    nonisolated private static func mergeConflict(between staged: URL, and destination: URL) throws -> String? {
-        for item in try FileManager.default.contentsOfDirectory(at: staged, includingPropertiesForKeys: nil) {
-            let target = destination.appendingPathComponent(item.lastPathComponent)
-            guard FileManager.default.fileExists(atPath: target.path) else { continue }
-            guard isFolder(item) == isFolder(target) else { return item.lastPathComponent }
-            if isFolder(item), let name = try mergeConflict(between: item, and: target) { return name }
-        }
-        return nil
-    }
-
-    nonisolated private static func moveContents(of staged: URL, into destination: URL) throws {
-        for item in try FileManager.default.contentsOfDirectory(at: staged, includingPropertiesForKeys: nil) {
-            let target = destination.appendingPathComponent(item.lastPathComponent)
-            if isFolder(item), isFolder(target) {
-                try moveContents(of: item, into: target)
-            } else {
-                try SFTPClient.publishStagedDownload(temporaryLocalURL: item, localURL: target, overwrite: true)
-            }
-        }
     }
 
     /// Moves a finished download into place and returns where it is now. A
     /// name that was taken meanwhile, for example by a download from another
     /// server, gives way to the next free one.
-    nonisolated private static func publish(_ staged: URL, to destination: URL, overwrite: Bool) throws -> URL {
+    nonisolated static func publish(_ staged: URL, to destination: URL, overwrite: Bool) throws -> URL {
         if overwrite {
             try SFTPClient.publishStagedDownload(temporaryLocalURL: staged, localURL: destination, overwrite: true)
             return destination
@@ -1676,6 +1687,9 @@ final class TransferEngine {
             if memos.hasOverwriteConsent(for: record.id) {
                 runMemory[record.id, default: RunMemory()].overwriteConsented = true
             }
+            if let server = memos.chosenServer(for: record.id) {
+                runMemory[record.id, default: RunMemory()].server = server
+            }
         }
         active = records
             .filter(\.state.isUnfinished)
@@ -1699,6 +1713,8 @@ final class TransferEngine {
         recent = records
             .filter { !$0.state.isUnfinished }
             .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
+        // The app closed before the engine changed to the server that these were chosen for.
+        stopTransfers(notMeantFor: Self.serverKey(host))
         pruneRecent()
         updateLivenessCount()
     }
@@ -1751,8 +1767,11 @@ final class TransferEngine {
         guard let records = try? modelContext.fetch(FetchDescriptor<TransferRecord>()) else { return }
         // Matched by the id in the file name: the path in a record can still
         // name the app container of an earlier installation.
-        let neededIDs = Set(records.filter(Self.mayNeedPartial).map(\.id))
-        memos.keepNotes(of: Set(records.map(\.id)))
+        // From the store as well: a record whose deletion could not be saved is
+        // missing in this context only.
+        guard let saved = try? ModelContext(modelContext.container).fetch(FetchDescriptor<TransferRecord>()) else { return }
+        let neededIDs = Set((records + saved).filter(Self.mayNeedPartial).map(\.id))
+        memos.keepNotes(of: Set((records + saved).map(\.id)))
         var abandoned: [URL] = []
         // Nothing is staged in the present downloads folder, so all of it is the user's.
         for root in downloadRoots.dropFirst() + [downloadStagingRoot] {
@@ -1797,6 +1816,11 @@ final class TransferEngine {
     private func save() -> Bool {
         do {
             try saveContext(modelContext)
+            for id in unsavedDeletions {
+                memos.forgetDemoTransfer(id)
+                memos.rememberChosenServer(nil, for: id)
+            }
+            unsavedDeletions = []
             return true
         } catch {
             Log.general.error("Failed to save transfer records: \(error.localizedDescription, privacy: .private)")
@@ -2021,7 +2045,7 @@ final class TransferEngine {
         removePartialDownload(record)
         runMemory[record.id] = nil
         memos.forgetOverwriteConsent(for: record.id)
-        memos.forgetDemoTransfer(record.id)
+        unsavedDeletions.insert(record.id)
         modelContext.delete(record)
     }
 
