@@ -17,7 +17,8 @@ crash symbols, in a new folder under TERMEX_RELEASE_DIR
 
 An upload needs a clean working folder and a commit that is on the remote main
 branch. Next to the IPA, PATH.source records the commit. --upload-ipa sends an IPA
-that this script built earlier, for example after a failed upload.
+that this script built earlier, for example after a failed upload. A retry that
+syncs metadata also needs a clean checkout of a commit on remote main.
 EOF
 }
 
@@ -105,6 +106,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Manual packaging changes directory while zipping the app.
+if [[ -n "$ipa_path" && "$ipa_path" != /* ]]; then
+  ipa_path="$(pwd -P)/$ipa_path"
+fi
+
 # Refuse caller-owned outputs before credential access or metadata changes. The
 # commit record next to the IPA is one of them, even when the IPA has been moved.
 for output_path in "$archive_path" "$export_path" "$ipa_path" "${ipa_path:+$ipa_path.source}"; do
@@ -134,6 +140,13 @@ working_folder_state() {
     print modified
   else
     print clean
+  fi
+}
+
+require_metadata_checkout() {
+  if [[ "$(working_folder_state)" != "clean" || "$(git -C "$repo_root" rev-parse HEAD)" != "$metadata_commit" ]]; then
+    echo "refusing to sync metadata from a changed checkout" >&2
+    return 1
   fi
 }
 
@@ -173,6 +186,15 @@ elif [[ "$source_state" != "clean" ]]; then
   echo "warning: the working folder has uncommitted changes, so this build cannot be uploaded" >&2
 fi
 echo "==> Source commit: $source_commit ($source_state)"
+
+metadata_commit=""
+if [[ -n "$upload_ipa" && $skip_metadata_sync -eq 0 ]]; then
+  metadata_commit="$(git -C "$repo_root" rev-parse HEAD)"
+  require_metadata_checkout
+  if [[ "$metadata_commit" != "$source_commit" ]]; then
+    require_commit_on_main "$metadata_commit"
+  fi
+fi
 
 if [[ -z "$api_key_path" ]]; then
   vault_item="${TERMEX_ASC_1PASSWORD_ITEM:?set it to the op://vault/item that holds the App Store Connect key, or set TERMEX_ASC_KEY_PATH}"
@@ -621,6 +643,9 @@ if [[ "$source_state" != "clean" ]]; then
   echo "refusing to upload: the working folder changed during the build" >&2
   exit 1
 fi
+if [[ -n "$metadata_commit" ]]; then
+  require_metadata_checkout
+fi
 
 export API_PRIVATE_KEYS_DIR="$(dirname "$api_key_path")"
 
@@ -637,6 +662,10 @@ xcrun altool \
 
 # Last, so that a failed build or upload leaves the store listing as it was.
 if [[ $skip_metadata_sync -eq 0 ]]; then
+  if [[ -n "$metadata_commit" ]] && ! require_metadata_checkout; then
+    echo "The build is uploaded. Store metadata was not sent." >&2
+    exit 1
+  fi
   echo "==> Syncing App Store metadata for ${marketing_version}"
   "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" || {
     echo "The build is uploaded, but the store text is not complete. Run scripts/sync_app_store_metadata.sh again." >&2

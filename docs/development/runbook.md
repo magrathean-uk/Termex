@@ -179,7 +179,7 @@ If releases are still made with an administrator's key, create that smaller key 
    asc builds upload --app "$APP_ID" --platform IOS --ipa "$IPA" --version "$VERSION" --build-number "$BUILD" --checksum
    ```
 
-   Without `--skip-metadata-sync`, the script sends the store text after the upload has succeeded, for every locale folder of the version, and it fails when App Store Connect refuses a text.
+   Without `--skip-metadata-sync`, the script sends the store text after the upload has succeeded, for every locale folder of the version, and it fails when App Store Connect refuses a text. A retry that sends metadata also requires the current checkout to be clean and its commit to be on the remote `main` branch.
 6. Create the store version if it does not exist, apply the text with `asc localizations update` and `asc review details-update`, and attach the build with `asc versions attach-build`.
 
    Before step 4, settle the export classification if `docs/legal` does not hold it yet, because the archive carries the setting with it. `ITSAppUsesNonExemptEncryption` in `Termex/Resources/Termex-Info.plist` is false and the repository gives no reason. Have the classification checked, record the answer and its reason in `docs/legal`, and change the setting only if the answer is not "exempt". A build that was archived before such a change has to be archived and uploaded again. Use this record:

@@ -35,6 +35,15 @@ set -eu
 if [[ " $* " == *' -showBuildSettings '* ]]; then
   printf '    MARKETING_VERSION = 1.0\n    CURRENT_PROJECT_VERSION = 1\n    PRODUCT_BUNDLE_IDENTIFIER = test.termex\n    DEVELOPMENT_TEAM = TESTTEAM\n'
 elif [[ " $* " == *' -exportArchive '* ]]; then
+  if [[ "${TEST_FAIL_EXPORT_COPY:-0}" == 1 ]]; then
+    # The fallback looks for a directory created after the export marker.
+    sleep 1
+    pipeline_root="$TMPDIR/XcodeDistPipeline.test/Root"
+    mkdir -p "$pipeline_root"
+    /usr/bin/unzip -qq "$TEST_ROOT/fixture.ipa" -d "$pipeline_root"
+    echo "error: exportArchive Copy failed" >&2
+    exit 42
+  fi
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == -exportPath ]]; then mkdir -p "$2"; cp "$TEST_ROOT/${TEST_FIXTURE_IPA:-fixture.ipa}" "$2/Termex.ipa"; break; fi
     shift
@@ -195,6 +204,54 @@ fi
 if [[ "$case_name" == all || "$case_name" == preserve ]]; then
 "$release" --skip-upload --skip-metadata-sync --archive-path "$test_root/new-archive" --export-path "$test_root/new-export" --ipa-path "$test_root/new.ipa"
 [[ -f "$test_root/new.ipa" && -d "$test_root/new-archive" && -d "$test_root/new-export" ]] || { echo "release failed to preserve supplied outputs" >&2; exit 1; }
+fi
+if [[ "$case_name" == all || "$case_name" == retry-metadata ]]; then
+  retry_ipa="$test_root/retry-metadata.ipa"
+  reset_calls
+  "$release" --skip-upload --archive-path "$test_root/retry-archive" \
+    --export-path "$test_root/retry-export" --ipa-path "$retry_ipa"
+
+  retry_listing="$test_root/repo/whats_new.txt"
+  print 'Unpublished listing text' > "$retry_listing"
+  if "$release" --upload-ipa "$retry_ipa" > "$test_root/output" 2>&1; then
+    echo "metadata retry accepted a dirty checkout" >&2
+    exit 1
+  fi
+  grep -qxF 'refusing to sync metadata from a changed checkout' "$test_root/output"
+  [[ ! -e "$test_root/upload-called" && ! -e "$test_root/sync-called" ]]
+
+  "$release" --upload-ipa "$retry_ipa" --skip-metadata-sync
+  [[ -f "$test_root/upload-called" && ! -e "$test_root/sync-called" ]]
+  reset_calls
+
+  repo_git add whats_new.txt
+  repo_git commit -q -m 'Unpublished listing'
+  if "$release" --upload-ipa "$retry_ipa" > "$test_root/output" 2>&1; then
+    echo "metadata retry accepted an unpublished commit" >&2
+    exit 1
+  fi
+  grep -qxF "commit $(repo_git rev-parse HEAD) is not on the remote main branch" "$test_root/output"
+  [[ ! -e "$test_root/upload-called" && ! -e "$test_root/sync-called" ]]
+
+  repo_git reset -q --hard HEAD~1
+  "$release" --upload-ipa "$retry_ipa"
+  [[ -f "$test_root/upload-called" && -f "$test_root/sync-called" ]]
+fi
+if [[ "$case_name" == all || "$case_name" == relative-ipa ]]; then
+  for filename in 'relative.ipa' 'relative name.ipa'; do
+    standard="$test_root/standard-export"
+    fallback="$test_root/fallback-export"
+    mkdir -p "$standard" "$fallback" "$fallback/temp"
+    (cd "$standard" && "$release" --skip-upload --archive-path "$standard/$filename.archive" \
+      --export-path "$standard/$filename.export" --ipa-path "$filename")
+    (cd "$fallback" && TMPDIR="$fallback/temp" TEST_FAIL_EXPORT_COPY=1 \
+      "$release" --skip-upload --archive-path "$fallback/$filename.archive" \
+      --export-path "$fallback/$filename.export" --ipa-path "$filename")
+    [[ -f "$standard/$filename" && -f "$fallback/$filename" ]]
+    [[ -f "$standard/$filename.source" && -f "$fallback/$filename.source" ]]
+    cmp <(/usr/bin/unzip -p "$standard/$filename" Payload/Termex.app/Info.plist) \
+      <(/usr/bin/unzip -p "$fallback/$filename" Payload/Termex.app/Info.plist)
+  done
 fi
 if [[ "$case_name" == all || "$case_name" == validation ]]; then
 # Each run removes only what its own checks unpacked, whatever their result.
