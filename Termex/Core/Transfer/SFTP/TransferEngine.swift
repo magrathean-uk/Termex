@@ -343,9 +343,9 @@ final class TransferEngine {
         var passedOverwriteCheck = false
         /// The furthest byte that any run reached.
         var furthestBytes: Int64 = 0
-        /// The user pressed Retry, so an earlier Skip All does not apply to
-        /// this record any more.
-        var retriedByUser = false
+        /// How many overwrite questions came before the user pressed Retry. A
+        /// choice for the whole batch from before then no longer applies here.
+        var questionsBeforeRetry = 0
     }
     private var runMemory: [UUID: RunMemory] = [:]
 
@@ -620,7 +620,7 @@ final class TransferEngine {
         guard !record.state.isUnfinished, record.canRetry else { return }
         guard !active.contains(where: { $0.id == record.id }) else { return }
         recent.removeAll { $0.id == record.id }
-        runMemory[record.id, default: RunMemory()].retriedByUser = true
+        runMemory[record.id, default: RunMemory()].questionsBeforeRetry = overwritePolicy.questionCount
         // Ask again: when Overwrite failed, the user may prefer to keep both.
         // A transfer that only ended with the app keeps its answer.
         if record.failureReason != "appTerminated" {
@@ -880,7 +880,7 @@ final class TransferEngine {
                         batchID: record.batchID,
                         batchSize: record.batchSize,
                         reusesStickyRename: !memory.passedOverwriteCheck,
-                        reusesStickySkip: !memory.retriedByUser,
+                        questionsBeforeRetry: memory.questionsBeforeRetry,
                         canReplace: canReplace
                     )
                 }
