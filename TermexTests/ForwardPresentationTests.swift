@@ -195,6 +195,10 @@ final class ForwardPresentationTests: XCTestCase {
     func testRunningForwardIsSavedToItsServerOnce() throws {
         let (server, context) = try savedServer()
         let running = session(local)
+        // Before the first save, when only the state can speak against it.
+        for status in [ForwardSession.Status.inactive, .error] {
+            XCTAssertFalse(SavedForwards.canSave(session(local, status: status), to: server), status.rawValue)
+        }
         XCTAssertTrue(SavedForwards.canSave(running, to: server))
 
         try SavedForwards.save(running.forward, to: server)
@@ -202,7 +206,6 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertFalse(context.hasChanges)
         XCTAssertEqual(server.portForwards.map(\.summary), ["L 127.0.0.1:8080 → db:5432"])
         XCTAssertFalse(SavedForwards.canSave(running, to: server))
-        XCTAssertFalse(SavedForwards.canSave(session(local, status: .inactive), to: server))
     }
 
     func testForwardIsNotListedAsSavedWhenTheSaveFails() throws {
