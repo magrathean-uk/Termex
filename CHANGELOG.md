@@ -59,6 +59,8 @@ release metadata, not here.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.
+- Files and folder transfers report a read failure in an incomplete remote directory listing, even when the server
+  sends its replies out of order.
 - Termex no longer opens the store of 3.0.0 when it could not copy it first, for example on a full disk. It says so and
   offers another try, because opening it would lose the trusted hosts.
 - A file or folder called `.partial` can be uploaded, and a copy of it that was cut off is not taken for the whole file.

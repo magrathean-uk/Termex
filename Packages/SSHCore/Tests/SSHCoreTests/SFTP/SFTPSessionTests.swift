@@ -120,19 +120,7 @@ final class SFTPSessionTests: XCTestCase {
     /// A large folder is read with several requests at once, and the handle is
     /// closed only after all of them were answered.
     func testListDirectoryKeepsRequestsOutstandingAndClosesAfterTheLastReply() async throws {
-        let writer = MockSFTPWriter()
-        let session = SFTPSession(writer: writer)
-        endWithTest(session)
-        let task = Task { try await session.listDirectory(path: "/big") }
-        try await answerOpenDirectory(session, writer: writer)
-
-        for name in ["a", "b"] {
-            let id = try await nextReadDirectory(writer)
-            await session.receive(.name(requestID: id, items: [SFTPNameItem(filename: name, longname: "", attrs: .empty)]))
-        }
-        // Two requests are on their way now. The end arrives before the last names.
-        let third = try await nextReadDirectory(writer)
-        let fourth = try await nextReadDirectory(writer)
+        let (session, writer, task, third, fourth) = try await startPipelinedListing()
         await session.receive(.status(requestID: fourth, code: .eof, message: "", language: ""))
         try await Task.sleep(nanoseconds: 50_000_000)
         let early = await writer.queuedPacketCount
@@ -145,6 +133,53 @@ final class SFTPSessionTests: XCTestCase {
         await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
         let names = try await task.value.map(\.filename)
         XCTAssertEqual(names, ["a", "b", "c"])
+    }
+
+    func testListDirectoryJudgesErrorsBeforeAndAfterEOFByRequestOrder() async throws {
+        let replyOrders = [
+            (failureRequestedFirst: true, eofAnsweredFirst: true),
+            (failureRequestedFirst: true, eofAnsweredFirst: false),
+            (failureRequestedFirst: false, eofAnsweredFirst: true),
+            (failureRequestedFirst: false, eofAnsweredFirst: false),
+        ]
+        for order in replyOrders {
+            let (session, writer, task, third, fourth) = try await startPipelinedListing()
+            let failureID = order.failureRequestedFirst ? third : fourth
+            let eofID = order.failureRequestedFirst ? fourth : third
+            let failure = SFTPPacket.status(requestID: failureID, code: .permissionDenied, message: "", language: "")
+            let eof = SFTPPacket.status(requestID: eofID, code: .eof, message: "", language: "")
+            for reply in order.eofAnsweredFirst ? [eof, failure] : [failure, eof] {
+                await session.receive(reply)
+            }
+
+            guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+                return XCTFail("Expected CLOSE after the outstanding reads")
+            }
+            XCTAssertEqual(handle, Data([9]))
+            await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+            let result = await task.result
+            if order.failureRequestedFirst {
+                XCTAssertThrowsError(try result.get(), "\(order)") {
+                    XCTAssertEqual($0 as? SFTPError, .permissionDenied(path: nil))
+                }
+            } else {
+                XCTAssertEqual(try result.get().map(\.filename), ["a", "b"], "\(order)")
+            }
+        }
+    }
+
+    func testCancellingAListingWhileDrainingAfterEOFClosesItsHandle() async throws {
+        let (session, writer, task, _, fourth) = try await startPipelinedListing()
+        await session.receive(.status(requestID: fourth, code: .eof, message: "", language: ""))
+        task.cancel()
+
+        guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE after cancellation with another read outstanding")
+        }
+        XCTAssertEqual(handle, Data([9]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        let result = await task.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
     }
 
     func testCancelledListingClosesItsHandle() async throws {
@@ -208,6 +243,27 @@ final class SFTPSessionTests: XCTestCase {
             throw CancellationError()
         }
         return id
+    }
+
+    private func startPipelinedListing() async throws -> (
+        session: SFTPSession,
+        writer: MockSFTPWriter,
+        task: Task<[SFTPNameItem], Error>,
+        third: UInt32,
+        fourth: UInt32
+    ) {
+        let writer = MockSFTPWriter()
+        let session = SFTPSession(writer: writer)
+        endWithTest(session)
+        let task = Task { try await session.listDirectory(path: "/big") }
+        try await answerOpenDirectory(session, writer: writer)
+        for name in ["a", "b"] {
+            let id = try await nextReadDirectory(writer)
+            await session.receive(.name(requestID: id, items: [SFTPNameItem(filename: name, longname: "", attrs: .empty)]))
+        }
+        let third = try await nextReadDirectory(writer)
+        let fourth = try await nextReadDirectory(writer)
+        return (session, writer, task, third, fourth)
     }
 
     func testCreateAndRemoveDirectorySendSFTPOps() async throws {
