@@ -148,11 +148,13 @@ release metadata, not here.
 - Downloads are saved in a Downloads folder that you can open in the Files app. Finished downloads can be opened with
   Quick Look, shared, saved elsewhere or deleted from Transfers.
 - Folder transfers copy several files at a time. One unreadable file no longer ends the transfer, and Transfers names what
-  is missing. A paused folder download keeps the files that have arrived.
+  is missing. A paused folder download keeps the files that have arrived, including when the server cannot say
+  whether the path is a folder.
 - An upload names a folder on your device whose contents cannot be read. Before, it was taken for an empty folder and the
   upload counted as complete.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
+  One that you chose while another address was set stops as well when you change the address back.
 - Files no longer deletes an item that has changed between file, folder and link since the saved list you see was made.
   It shows the new item and asks you to delete it again.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
@@ -171,8 +173,9 @@ release metadata, not here.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane. Termex says when the chosen files cannot be read from their provider, and a new choice or leaving the
   terminal drops an earlier one that still waits for its folder.
-- Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
-  failed transfers of servers that are not connected.
+- Replacing a downloaded folder no longer mixes old and new files when it is interrupted or when a file cannot be
+  replaced. Transfers lists unfinished and failed transfers of servers that are not connected, and excludes demo
+  transfers whose removal could not be saved.
 
 ### Servers, forwards and first run
 
