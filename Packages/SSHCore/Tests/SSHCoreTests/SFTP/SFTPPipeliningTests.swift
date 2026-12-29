@@ -11,7 +11,6 @@ final class SFTPPipeliningTests: XCTestCase {
     func testPipelinedDownloadReassemblesOutOfOrderReplies() async throws {
         let writer = ManualPipelineWriter()
         let session = SFTPSession(writer: writer)
-        await writer.attach(session)
         let sftp = SFTPClient(session: session)
 
         let directory = FileManager.default.temporaryDirectory
@@ -69,7 +68,6 @@ final class SFTPPipeliningTests: XCTestCase {
     func testDownloadStopsRequestingWhileOneReplyIsWithheld() async throws {
         let writer = ManualPipelineWriter()
         let session = SFTPSession(writer: writer)
-        await writer.attach(session)
         let sftp = SFTPClient(session: session)
 
         let directory = FileManager.default.temporaryDirectory
@@ -118,7 +116,6 @@ final class SFTPPipeliningTests: XCTestCase {
     func testPipelinedUploadKeepsMultipleWritesInFlight() async throws {
         let writer = ManualPipelineWriter()
         let session = SFTPSession(writer: writer)
-        await writer.attach(session)
         let sftp = SFTPClient(session: session)
 
         let directory = FileManager.default.temporaryDirectory
@@ -180,13 +177,8 @@ final class SFTPPipeliningTests: XCTestCase {
 }
 
 private actor ManualPipelineWriter: SFTPWriter {
-    private weak var session: SFTPSession?
     private var packets: [SFTPPacket] = []
     private var waiters: [CheckedContinuation<SFTPPacket, Error>] = []
-
-    func attach(_ session: SFTPSession) {
-        self.session = session
-    }
 
     func write(_ packet: SFTPPacket) async throws {
         if waiters.isEmpty {
