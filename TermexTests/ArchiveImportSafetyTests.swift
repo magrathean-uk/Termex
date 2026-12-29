@@ -292,9 +292,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
             secureStore: ArchiveImportMemoryStore().adapter
         )
 
-        _ = try AppDataMaintenance.repairDanglingReferences(
-            in: context, secureStore: ArchiveImportMemoryStore().adapter
-        )
+        _ = try MaintenanceRepairFixture.run(in: context)
         let copies = try context.fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
         XCTAssertEqual(copies.map(\.jumpHostID), [jumpID, jumpID])
     }

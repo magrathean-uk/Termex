@@ -535,17 +535,6 @@ final class Workplace {
         serverIDs = filtered
         return true
     }
-
-    @discardableResult
-    func retainOnlyServerIDs(_ validIDs: Set<UUID>) -> Int {
-        let existing = serverIDs
-        let filtered = existing.filter { validIDs.contains($0) }
-        let removed = existing.count - filtered.count
-        if removed > 0 {
-            serverIDs = filtered
-        }
-        return removed
-    }
 }
 
 @Model

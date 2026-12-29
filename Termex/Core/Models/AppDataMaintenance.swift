@@ -541,7 +541,7 @@ enum AppDataMaintenance {
         let validCertificateIDs = Set(certificates.map(\.id))
 
         // A dangling id the gate keeps for now joins the record's allowed set, so the
-        // existing retain-only helpers leave it in place.
+        // filters below leave it in place.
         func allowed<ID: Hashable>(_ ids: [ID], valid: Set<ID>, reference: (ID) -> String) -> Set<ID> {
             var allowed = valid
             for id in ids where !valid.contains(id) && !gate.mayRemove(reference(id)) {
@@ -589,8 +589,10 @@ enum AppDataMaintenance {
         }
 
         for workplace in workplaces {
-            result.removedWorkplaceServerReferences += workplace.retainOnlyServerIDs(
-                allowed(workplace.serverIDs, valid: validServerIDs) { "workplace:\(workplace.id)>\($0)" }
+            result.removedWorkplaceServerReferences += prune(
+                workplace.serverIDs, valid: validServerIDs,
+                reference: { "workplace:\(workplace.id)>\($0)" },
+                assign: { workplace.serverIDs = $0 }
             )
         }
         result.deferredDanglingReferences = gate.deferred

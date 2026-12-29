@@ -74,15 +74,11 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
     }
 
     private func repair(_ fixture: Fixture, _ policy: DanglingReferencePolicy) throws -> AppDataMaintenanceResult {
-        try AppDataMaintenance.repairDanglingReferences(
-            in: fixture.context, secureStore: ArchiveImportMemoryStore().adapter, policy: policy
-        )
+        try MaintenanceRepairFixture.run(in: fixture.context, policy: policy)
     }
 
     func testRepairPreservesOrderAndDuplicatesAcrossLargePreferenceLists() throws {
         let context = try ArchiveImportFixture.makeContext()
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MaintenancePreferences-\(UUID().uuidString)", isDirectory: true)
         let server = ServerProfile(name: "App", hostname: "app.example", username: "deploy")
         let certificates = [UUID(), UUID()]
         for name in ["first", "second"] {
@@ -96,28 +92,25 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         server.preferredKeyIDs = keys + ["missing-key"]
         server.preferredCertificateIDs = retainedCertificates + [UUID()]
         context.insert(server)
+        let other = ServerProfile(name: "Other", hostname: "other.example", username: "deploy")
+        context.insert(other)
+        let workplace = Workplace(name: "Work")
+        let listedServers = Array(repeating: [other.id, server.id, other.id], count: 256).flatMap { $0 }
+        workplace.serverIDs = listedServers + [UUID()]
+        context.insert(workplace)
         try context.save()
 
-        let store = ArchiveImportMemoryStore()
-        let startupPolicy = policy(sync: false, launch: UUID(), at: start)
-        func repair() throws -> AppDataMaintenanceResult {
-            try AppDataMaintenance.repairDanglingReferences(
-                in: context, secureStore: store.adapter, policy: startupPolicy,
-                protectedUploadPaths: { [] }, liveTransferIDs: { [] },
-                uploadStagingRoot: root.appendingPathComponent("Uploads"),
-                draftStore: RemoteEditorDraftStore(rootURL: root.appendingPathComponent("Drafts"))
-            )
-        }
-
-        let result = try repair()
+        let result = try MaintenanceRepairFixture.run(in: context)
         XCTAssertEqual(result.removedKeyReferences, 1)
         XCTAssertEqual(result.removedCertificateReferences, 1)
+        XCTAssertEqual(result.removedWorkplaceServerReferences, 1)
         let readContext = ModelContext(context.container)
-        let refreshed = try XCTUnwrap(readContext.fetch(FetchDescriptor<ServerProfile>()).first)
+        let refreshed = try XCTUnwrap(readContext.fetch(FetchDescriptor<ServerProfile>()).first { $0.name == "App" })
         XCTAssertEqual(refreshed.preferredKeyIDs, keys)
         XCTAssertEqual(refreshed.preferredCertificateIDs, retainedCertificates)
+        XCTAssertEqual(try readContext.fetch(FetchDescriptor<Workplace>()).first?.serverIDs, listedServers)
 
-        let repeated = try repair()
+        let repeated = try MaintenanceRepairFixture.run(in: context)
         XCTAssertFalse(repeated.didMutate)
     }
 
@@ -268,9 +261,7 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
             policy(sync: false, launch: UUID(), at: start + day + 2)
         ]
         for policy in policies {
-            let result = try AppDataMaintenance.repairDanglingReferences(
-                in: context, secureStore: ArchiveImportMemoryStore().adapter, policy: policy
-            )
+            let result = try MaintenanceRepairFixture.run(in: context, policy: policy)
             XCTAssertFalse(result.didMutate)
         }
 
@@ -398,14 +389,14 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
 
         XCTAssertEqual(try migrateStaleRunningTransfers(in: context), 2)
 
-        let suites = ["dup-sync-on-\(UUID())", "dup-sync-off-\(UUID())"]
-        defer { suites.forEach { UserDefaults.standard.removePersistentDomain(forName: $0) } }
+        let suite = "dup-sync-on-\(UUID())"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let store = ArchiveImportMemoryStore()
-        let deferred = try AppDataMaintenance.repairDanglingReferences(
+        let deferred = try MaintenanceRepairFixture.run(
             in: context, secureStore: store.adapter,
             policy: DanglingReferencePolicy(
                 syncEnabled: true,
-                ledger: DanglingReferenceLedger(defaults: try XCTUnwrap(UserDefaults(suiteName: suites[0])))
+                ledger: DanglingReferenceLedger(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
             )
         )
         XCTAssertFalse(deferred.didMutate)
@@ -413,13 +404,7 @@ final class AppDataMaintenanceDuplicateIDTests: XCTestCase {
         // (server-key, workplace, and each key copy's own missing certificate).
         XCTAssertEqual(deferred.deferredDanglingReferences, 4)
 
-        let result = try AppDataMaintenance.repairDanglingReferences(
-            in: context, secureStore: store.adapter,
-            policy: DanglingReferencePolicy(
-                syncEnabled: false,
-                ledger: DanglingReferenceLedger(defaults: try XCTUnwrap(UserDefaults(suiteName: suites[1])))
-            )
-        )
+        let result = try MaintenanceRepairFixture.run(in: context, secureStore: store.adapter)
         XCTAssertEqual(result.removedKeyReferences, 2)
         XCTAssertEqual(result.removedCertificateReferences, 0)
         XCTAssertEqual(result.removedKeyCertificateReferences, 2)
@@ -498,17 +483,8 @@ final class LiveTransferRepairTests: XCTestCase {
         server.preferredKeyIDs = ["missing-key"]
         context.insert(server)
         try context.save()
-        let suite = "LiveTransferRepairTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let liveID = records[0].id
 
-        let result = try AppDataMaintenance.repairDanglingReferences(
-            in: context,
-            secureStore: ArchiveImportMemoryStore().adapter,
-            policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
-            liveTransferIDs: { [liveID] }
-        )
+        let result = try MaintenanceRepairFixture.run(in: context, liveTransferIDs: [records[0].id])
 
         XCTAssertEqual(records[0].state, .running)
         XCTAssertEqual(records[1].state, .failed)
@@ -526,9 +502,8 @@ final class LiveTransferRepairTests: XCTestCase {
         let ledger = DanglingReferenceLedger(defaults: defaults)
 
         for (storeSyncs, unfinished) in [(false, false), (true, true)] {
-            _ = try AppDataMaintenance.repairDanglingReferences(
+            _ = try MaintenanceRepairFixture.run(
                 in: context,
-                secureStore: ArchiveImportMemoryStore().adapter,
                 policy: DanglingReferencePolicy(syncEnabled: true, ledger: ledger, storeSyncs: storeSyncs)
             )
             XCTAssertEqual(ledger.hasUnfinishedImport, unfinished)
@@ -560,13 +535,16 @@ final class UploadStagingRepairTests: XCTestCase {
         let suite = "UploadStagingRepairTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        // Only the staging folder has to be the app's own.
+        let drafts = fileManager.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
 
         _ = try AppDataMaintenance.repairDanglingReferences(
             in: context,
             secureStore: ArchiveImportMemoryStore().adapter,
             policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
             protectedUploadPaths: { [] },
-            liveTransferIDs: { [] }
+            liveTransferIDs: { [] },
+            draftStore: RemoteEditorDraftStore(rootURL: drafts)
         )
 
         XCTAssertTrue(fileManager.fileExists(atPath: file.path))
@@ -614,9 +592,8 @@ final class CertificateLinkTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         func repair() throws -> AppDataMaintenanceResult {
-            try AppDataMaintenance.repairDanglingReferences(
+            try MaintenanceRepairFixture.run(
                 in: context,
-                secureStore: ArchiveImportMemoryStore().adapter,
                 policy: DanglingReferencePolicy(syncEnabled: true, ledger: DanglingReferenceLedger(defaults: defaults))
             )
         }
