@@ -192,11 +192,7 @@ final class Phase0HardeningTests: XCTestCase {
             backend.letCancelledUploadsEnd()
             engine.testTearDown()
         }
-        engine.enqueueUpload(
-            localFiles: [try makeUploadFile("one.txt"), try makeUploadFile("two.txt")],
-            to: "/remote"
-        )
-        try await waitUntil { backend.startedPaths == ["/remote/one.txt"] }
+        try await startOneUploadAndQueueAnother(in: engine, backend: backend)
 
         var hasReturned = false
         let waiting = Task {
@@ -228,11 +224,7 @@ final class Phase0HardeningTests: XCTestCase {
             backend.letCancelledUploadsEnd()
             engine.testTearDown()
         }
-        engine.enqueueUpload(
-            localFiles: [try makeUploadFile("one.txt"), try makeUploadFile("two.txt")],
-            to: "/remote"
-        )
-        try await waitUntil { backend.startedPaths == ["/remote/one.txt"] }
+        try await startOneUploadAndQueueAnother(in: engine, backend: backend)
 
         let stoppedInTime = await engine.cancelAllAndWait(timeout: 0.2)
 
@@ -247,6 +239,16 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertTrue(stopped)
         XCTAssertEqual(backend.endedPaths, ["/remote/one.txt"])
         XCTAssertEqual(backend.startedPaths, ["/remote/one.txt"])
+    }
+
+    /// One after the other: two files queued together can become ready in either order.
+    @MainActor
+    private func startOneUploadAndQueueAnother(in engine: TransferEngine, backend: HeldUploadBackend) async throws {
+        engine.enqueueUpload(localFiles: [try makeUploadFile("one.txt")], to: "/remote")
+        try await waitUntil { backend.startedPaths == ["/remote/one.txt"] }
+        engine.enqueueUpload(localFiles: [try makeUploadFile("two.txt")], to: "/remote")
+        // The queued file is ready, so only the cancellation keeps it from starting.
+        try await waitUntil { engine.active.last.map { FileManager.default.fileExists(atPath: $0.localPath) } == true }
     }
 
     @MainActor
