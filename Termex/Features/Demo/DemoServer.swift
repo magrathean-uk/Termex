@@ -165,6 +165,7 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
         let url = try existingURL(path)
         let remoteBase = DemoServer.remotePath(for: url)
+        lazy var formatter = DemoShellCommands.listingDateFormatter()
         return try fileManager.contentsOfDirectory(atPath: url.path)
             .filter { !$0.hasPrefix(".termex-demo") }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -176,7 +177,7 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
                 return SFTPClient.DirectoryEntry(
                     filename: name,
                     path: childPath,
-                    longname: DemoShellCommands.longListingLine(name: name, attrs: attrs),
+                    longname: DemoShellCommands.longListingLine(name: name, attrs: attrs, formatter: formatter),
                     attrs: attrs,
                     kind: isDirectory ? .directory : .file
                 )
