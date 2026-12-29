@@ -17,24 +17,28 @@ final class TranscriptSearchTests: XCTestCase {
 
     func testTrimReleasesDiscardedPayloadBeforeArrayCompaction() {
         final class Owner: Sendable {}
-        var buffer = TranscriptBuffer(maxBytes: 4096, trimSlackBytes: 512)
-        weak var payload: Owner?
+        for appendedLength in [1, 3584] {
+            var buffer = TranscriptBuffer(maxBytes: 4096, trimSlackBytes: 512)
+            weak var payload: Owner?
 
-        func appendTrackedChunk() {
-            let owner = Owner()
-            payload = owner
-            let bytes = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 1)
-            bytes.initializeMemory(as: UInt8.self, repeating: 0x61, count: 4096)
-            buffer.append(Data(bytesNoCopy: bytes, count: 4096, deallocator: .custom { pointer, _ in
-                withExtendedLifetime(owner) { pointer.deallocate() }
-            }))
+            func appendTrackedChunk() {
+                let owner = Owner()
+                payload = owner
+                let bytes = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 1)
+                bytes.initializeMemory(as: UInt8.self, repeating: 0x61, count: 4096)
+                buffer.append(Data(bytesNoCopy: bytes, count: 4096, deallocator: .custom { pointer, _ in
+                    withExtendedLifetime(owner) { pointer.deallocate() }
+                }))
+            }
+
+            appendTrackedChunk()
+            XCTAssertNotNil(payload)
+            let newBytes = Data(repeating: 0x62, count: appendedLength)
+            buffer.append(newBytes)
+            let kept = Data(repeating: 0x61, count: 3584 - appendedLength)
+            XCTAssertEqual(buffer.flattenedData(), kept + newBytes)
+            withExtendedLifetime(buffer) { XCTAssertNil(payload) }
         }
-
-        appendTrackedChunk()
-        XCTAssertNotNil(payload)
-        buffer.append(Data([0x62]))
-        XCTAssertEqual(buffer.flattenedData(), Data([0x62]))
-        withExtendedLifetime(buffer) { XCTAssertNil(payload) }
     }
 
     func testEscapeSequencesAreNotSearchable() throws {
