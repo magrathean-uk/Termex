@@ -1,4 +1,5 @@
 import ConfigKit
+import Foundation
 import NIOCore
 import SSHCore
 import XCTest
@@ -96,6 +97,22 @@ final class ServerFormSupportTests: XCTestCase {
 
     func testKeyOrderDoesNotChangeFingerprint() {
         XCTAssertEqual(fingerprint(draft(keys: ["a", "b"])), fingerprint(draft(keys: ["b", "a"])))
+    }
+
+    // MARK: File import
+
+    func testServerFormFileRequiresUTF8AndPreservesWhitespace() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let text = " café \r\n"
+        try Data(text.utf8).write(to: url)
+        XCTAssertEqual(try ServerFormFile.readUTF8Text(from: url), text)
+
+        try Data([0xff]).write(to: url)
+        XCTAssertThrowsError(try ServerFormFile.readUTF8Text(from: url)) { error in
+            XCTAssertEqual((error as NSError).domain, "Termex.FileImport")
+            XCTAssertEqual((error as NSError).code, 1)
+        }
     }
 
     // MARK: Ports
