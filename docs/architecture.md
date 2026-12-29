@@ -38,6 +38,7 @@ text only after a tap on Show Text, because it can be a password. That request c
 | The keyboard goes down or comes back | No change: shown text stays shown and hidden text stays hidden. |
 | Return finds no connection, or a Tab or arrow key is dropped | No change, because the line is still held. |
 | Return, Esc, a control key or Backspace empties the line | Gone, with its button. The next line starts hidden. |
+| The app leaves the front | No change: shown text stays shown. With App Lock on, the lock cover hides the whole window. |
 | The user leaves the terminal or chooses another workspace pane | Hidden on return. The line itself is kept. |
 
 `TerminalInputSessionTests` covers the rule for each line, and `testHeldTerminalTextStaysPrivateUntilRevealed` the
