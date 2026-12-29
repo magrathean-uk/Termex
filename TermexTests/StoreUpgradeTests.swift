@@ -313,7 +313,7 @@ final class StoreUpgradeTests: XCTestCase {
         try writeEarlierStore(named: "default.store", in: directory, serverID: serverID)
         let earlier = EarlierStoreTakeover(directory: directory)
 
-        XCTAssertFalse(earlier.prepareToOpen())
+        XCTAssertFalse(try earlier.prepareToOpen())
         earlier.takeOverAtLaunch(into: container, isFirstOpen: false, syncMode: .localOnly)
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<KeyRecord>()), 0)
 
@@ -353,6 +353,71 @@ final class StoreUpgradeTests: XCTestCase {
         XCTAssertEqual(try only(ServerProfile.self, in: context).id, serverID)
         XCTAssertEqual(try only(KeyRecord.self, in: context).keychainID, "key-id")
         XCTAssertEqual(try only(KnownHostRecord.self, in: context).keyFingerprint, "SHA256:host")
+    }
+
+    /// The only copy of the trusted hosts must not be opened, and so lose them, before they are set aside.
+    func testStoreOfVersion3StaysUntouchedUntilItsCopyIsComplete() throws {
+        let store = "SyncedData.store"
+        for failure in [store, "\(store)-wal", "incoming"] {
+            let directory = try makeDirectory()
+            // Bytes of its own instead of a store: nothing may open them.
+            for name in [store, "\(store)-wal"] {
+                try Data(name.utf8).write(to: directory.appendingPathComponent(name))
+            }
+            var earlier = EarlierStoreTakeover(directory: directory)
+            earlier.files = FailingFiles(failingFor: failure)
+            let setAside = directory.appendingPathComponent("TermexEarlierStore/SyncedData", isDirectory: true)
+
+            XCTAssertThrowsError(try earlier.prepareToOpen(), failure) { error in
+                guard case EarlierStoreTakeover.TakeoverError.notSetAside = error else {
+                    return XCTFail("\(failure): \(error)")
+                }
+                XCTAssertTrue(error.localizedDescription.contains("try again"), error.localizedDescription)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: setAside.path), failure)
+
+            // The next try makes the whole copy, whatever the first one left.
+            earlier.files = .default
+            XCTAssertFalse(try earlier.prepareToOpen())
+            for name in [store, "\(store)-wal"] {
+                XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(name)), Data(name.utf8), failure)
+                XCTAssertEqual(try Data(contentsOf: setAside.appendingPathComponent(name)), Data(name.utf8), failure)
+            }
+        }
+    }
+
+    func testFailedCopyOfVersion3StopsTheLaunchAndARetryBringsTheTrustedHostsOnce() throws {
+        let directory = try makeDirectory()
+        let serverID = UUID()
+        try writeEarlierStore(named: "SyncedData.store", in: directory, serverID: serverID)
+        // A file where the folder for the copy has to be.
+        let blocker = directory.appendingPathComponent("TermexEarlierStore")
+        try Data().write(to: blocker)
+
+        for _ in 0..<3 {
+            XCTAssertThrowsError(try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory))
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: directory.appendingPathComponent("LocalData.store").path)
+            )
+        }
+
+        try FileManager.default.removeItem(at: blocker)
+        do {
+            let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+            let context = ModelContext(container)
+            XCTAssertEqual(try only(ServerProfile.self, in: context).id, serverID)
+            XCTAssertEqual(try only(KnownHostRecord.self, in: context).keyFingerprint, "SHA256:host")
+            context.insert(
+                KnownHostRecord(
+                    hostname: "new.example.com", port: 22, keyFingerprint: "SHA256:newer", keyType: "ssh-ed25519"
+                )
+            )
+            try context.save()
+        }
+
+        let reopened = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+        let hosts = try ModelContext(reopened).fetch(FetchDescriptor<KnownHostRecord>())
+        XCTAssertEqual(hosts.map(\.keyFingerprint).sorted(), ["SHA256:host", "SHA256:newer"])
     }
 
     func testDamagedEarlierStoreLeavesTheAppUsableAndIsNotTriedForEver() throws {
@@ -452,5 +517,29 @@ final class StoreUpgradeTests: XCTestCase {
             )
         )
         try context.save()
+    }
+}
+
+/// Refuses to copy or move the file or folder with one name, as a full disk does.
+private final class FailingFiles: FileManager, @unchecked Sendable {
+    private let name: String
+
+    init(failingFor name: String) {
+        self.name = name
+        super.init()
+    }
+
+    override func copyItem(at source: URL, to destination: URL) throws {
+        try check(source)
+        try super.copyItem(at: source, to: destination)
+    }
+
+    override func moveItem(at source: URL, to destination: URL) throws {
+        try check(source)
+        try super.moveItem(at: source, to: destination)
+    }
+
+    private func check(_ source: URL) throws {
+        if source.lastPathComponent == name { throw CocoaError(.fileWriteOutOfSpace) }
     }
 }

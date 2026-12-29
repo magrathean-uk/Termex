@@ -22,8 +22,20 @@ struct EarlierStoreTakeover {
         var isEmpty: Bool { self == Summary() }
     }
 
-    enum TakeoverError: Error {
+    enum TakeoverError: Error, LocalizedError {
         case triedTooOften
+        /// The present version must not open the store yet, because it would drop the only trusted hosts.
+        case notSetAside(any Error)
+
+        var errorDescription: String? {
+            switch self {
+            case .triedTooOften:
+                return nil
+            case let .notSetAside(error):
+                return "Termex could not copy the data of an earlier version, so it has not changed it. "
+                    + "Free some storage space and try again. (\(error.localizedDescription))"
+            }
+        }
     }
 
     private enum Source: String {
@@ -60,6 +72,8 @@ struct EarlierStoreTakeover {
     let directory: URL
     /// A new build may read what this one cannot, so it gets its own tries.
     var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    /// Replaced only in tests, to make a copy fail.
+    var files = FileManager.default
 
     private var defaultStore: URL { directory.appendingPathComponent("default.store") }
     private var syncedStore: URL { directory.appendingPathComponent("SyncedData.store") }
@@ -90,19 +104,22 @@ struct EarlierStoreTakeover {
 
     // MARK: - At launch
 
-    /// Call before the present stores are opened. Returns true when this version has not
-    /// opened them before.
-    func prepareToOpen() -> Bool {
+    /// Call before the present stores are opened, and do not open them when it throws. Returns true
+    /// when this version has not opened them before.
+    func prepareToOpen() throws -> Bool {
         guard exists(syncedStore) else { return true }
         // Without a local store, the synced one still has the 3.0.0 shape. Opening it
-        // drops the trusted hosts, so a copy is set aside first.
+        // drops the trusted hosts, so a complete copy is set aside first. Opening it also makes the
+        // local store, and then nothing would tell the next launch to try again.
         if !exists(localStore), !exists(setAsideFolder) {
+            let incoming = workFolder.appendingPathComponent("incoming", isDirectory: true)
             do {
-                let incoming = workFolder.appendingPathComponent("incoming", isDirectory: true)
                 _ = try copyStore(syncedStore, to: incoming)
-                try FileManager.default.moveItem(at: incoming, to: setAsideFolder)
+                try files.moveItem(at: incoming, to: setAsideFolder)
             } catch {
+                try? files.removeItem(at: incoming)
                 logFailure("set the trusted hosts of an earlier version aside", error)
+                throw TakeoverError.notSetAside(error)
             }
         }
         return false
@@ -119,7 +136,7 @@ struct EarlierStoreTakeover {
                     let context = ModelContext(container)
                     try insert(missing(from: records, in: context), into: context)
                 }
-                try FileManager.default.removeItem(at: setAsideFolder)
+                try files.removeItem(at: setAsideFolder)
             } catch {
                 logFailure("take over the trusted hosts of an earlier version", error)
             }
@@ -195,7 +212,7 @@ struct EarlierStoreTakeover {
     /// Opening a store can change it, so the old one is read from a copy.
     private func read(_ store: URL) throws -> Records {
         let folder = workFolder.appendingPathComponent("reading", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { try? files.removeItem(at: folder) }
         return try Self.records(in: copyStore(store, to: folder))
     }
 
@@ -329,32 +346,31 @@ struct EarlierStoreTakeover {
         try createFolder(workFolder)
         try "\(build)\n\(used + 1)".write(to: file, atomically: true, encoding: .utf8)
         let value = try work()
-        try? FileManager.default.removeItem(at: file)
+        try? files.removeItem(at: file)
         return value
     }
 
     /// Copies the store with its write-ahead log, which can hold the newest records.
     private func copyStore(_ store: URL, to folder: URL) throws -> URL {
-        let fileManager = FileManager.default
         if exists(folder) {
-            try fileManager.removeItem(at: folder)
+            try files.removeItem(at: folder)
         }
         try createFolder(folder)
         let copy = folder.appendingPathComponent(store.lastPathComponent)
-        try fileManager.copyItem(at: store, to: copy)
+        try files.copyItem(at: store, to: copy)
         let log = URL(fileURLWithPath: store.path + "-wal")
         if exists(log) {
-            try fileManager.copyItem(at: log, to: URL(fileURLWithPath: copy.path + "-wal"))
+            try files.copyItem(at: log, to: URL(fileURLWithPath: copy.path + "-wal"))
         }
         return copy
     }
 
     private func createFolder(_ url: URL) throws {
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try files.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
     private func exists(_ url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.path)
+        files.fileExists(atPath: url.path)
     }
 
     private func logFailure(_ action: String, _ error: Error) {

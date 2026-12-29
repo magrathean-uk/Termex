@@ -59,8 +59,9 @@ enum TermexModelContainerFactory {
         // Demo Mode opens the store without iCloud whatever the user chose. Records that iCloud
         // delivers later must not be copied by then, so they wait for the question in the app.
         let opensForDemo = directory == nil && AppModeManager.isDemoModeEnabled()
-        // Always called, because it sets the trusted hosts of 3.0.0 aside.
-        let isFirstOpen = earlier.prepareToOpen() && !opensForDemo
+        // Always called, because it sets the trusted hosts of 3.0.0 aside. When that fails the stores stay closed
+        // and unchanged, and the startup failure screen offers another try.
+        let isFirstOpen = try earlier.prepareToOpen() && !opensForDemo
         let container = try makeContainer(syncMode: syncMode, directory: directory)
         earlier.takeOverAtLaunch(into: container, isFirstOpen: isFirstOpen, syncMode: syncMode)
         return container
