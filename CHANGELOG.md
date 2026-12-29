@@ -252,6 +252,8 @@ release metadata, not here.
   a key or the jump host had been deleted, or offer a key without its certificate.
 - When a new Tailscale API token cannot be saved, the saved tailnet name stays with its old token, and Termex says so when
   a saved token cannot be deleted.
+- A trusted host key of an earlier version that you delete no longer comes back when Termex could not remove its old
+  copy of the data.
 
 ## 2027.1.1 (build 34), in App Review
 
