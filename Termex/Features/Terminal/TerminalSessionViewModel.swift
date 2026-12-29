@@ -65,6 +65,7 @@ final class TerminalSessionViewModel {
     /// Forwards with a confirmed listener; stopped and failed entries stay in `activeForwards`.
     var confirmedForwardCount: Int { ForwardSession.confirmedListenerCount(in: engine.activeForwards) }
     var isConnected: Bool { engine.isConnected }
+    var connectionGeneration: UInt64 { engine.connectionGeneration }
     var connectionReport: ConnectionReport { engine.connectionReport }
     var transferConnectionContext: TransferConnectionContext? { engine.transferConnectionContext }
     var viewState: TerminalSessionViewState {

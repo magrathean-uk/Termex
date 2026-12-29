@@ -35,6 +35,8 @@ struct TerminalWorkspaceView: View {
     @State private var snippetToConfirm: Snippet?
     @State private var snippetRecipients: [SnippetRecipient] = []
     @State private var selectionError: String?
+    /// The session that Close Pane was chosen for, while the user is asked. Focus may move meanwhile.
+    @State private var disconnectQuestion: DisconnectQuestion?
     /// Window size measured without the keyboard inset, so the keyboard never changes the arrangement.
     @State private var stableSize: CGSize = .zero
     @State private var hardwareKeyboardConnected = GCKeyboard.coalesced != nil
@@ -345,6 +347,11 @@ struct TerminalWorkspaceView: View {
         } message: {
             Text(selectionError ?? "Unknown error.")
         }
+        .disconnectConfirmation(for: $disconnectQuestion) { question in
+            SessionStore.shared.confirmDisconnect(question) {
+                if let server = resolveServer(question.serverID) { remove(server) }
+            }
+        }
         .onChange(of: servers.map { $0.id }) { _, _ in
             // A named workplace keeps a placeholder for a missing member so the layout
             // survives; only the ad hoc workspace drops profiles that were deleted.
@@ -621,7 +628,7 @@ struct TerminalWorkspaceView: View {
     /// full-screen terminal.
     private var commandActions: TerminalCommandActions {
         TerminalCommandActions.offered(
-            closeTitle: "Close Pane",
+            closeTitle: "Disconnect and Close Pane",
             isBlocked: modalActive,
             isLocked: AppLockCoordinator.shared.isLocked,
             handlers: commandHandlers
@@ -631,6 +638,7 @@ struct TerminalWorkspaceView: View {
     /// Any sheet or alert this window has up, those of its panes included.
     private var modalActive: Bool {
         showingPicker || showingAddServer || showingSnippets || snippetToConfirm != nil || selectionError != nil
+            || disconnectQuestion != nil
             || reachableServers.contains { existingViewModel(for: $0.id)?.hasOpenPrompt == true }
     }
 
@@ -638,17 +646,13 @@ struct TerminalWorkspaceView: View {
         guard let id = focusedPaneID(),
               let server = activeServers.first(where: { $0.id == id }),
               let model = existingViewModel(for: id) else { return [:] }
-        let controller = model.terminalController
-        var handlers: [TerminalCommand: () -> Void] = [
-            .closeTerminal: { remove(server) },
-            .clearScreen: { controller.clearScreen() },
-            .clearScrollback: { controller.clearScrollback() },
-            .resetTerminal: { controller.resetTerminal() }
-        ]
-        if !model.isConnected {
-            handlers[.reconnect] = { model.recoveryActions(using: modelContext).reconnect() }
-        }
-        return handlers
+        return WorkspacePaneCommands.handlers(
+            for: model,
+            in: .shared,
+            using: modelContext,
+            ask: { disconnectQuestion = $0 },
+            close: { remove(server) }
+        )
     }
 
     /// The pane whose terminal has keyboard focus in this window, if exactly one does.
@@ -894,6 +898,32 @@ func workspaceSnippetTargets(
             target = ClosedSnippetTarget()
         }
         return SnippetDeliveryTarget(id: recipient.id, label: recipient.label, target: target)
+    }
+}
+
+/// What the Terminal menu and hardware shortcuts do in the focused pane.
+@MainActor
+enum WorkspacePaneCommands {
+    /// `ask` gets the question to show before `close` may run, or nil when the pane has closed at once.
+    static func handlers(
+        for model: TerminalSessionViewModel,
+        in store: SessionStore,
+        using modelContext: ModelContext,
+        ask: @escaping (DisconnectQuestion?) -> Void,
+        close: @escaping () -> Void
+    ) -> [TerminalCommand: () -> Void] {
+        let controller = model.terminalController
+        let serverID = model.server.id
+        var handlers: [TerminalCommand: () -> Void] = [
+            .closeTerminal: { ask(store.requestDisconnect(of: serverID, disconnect: close)) },
+            .clearScreen: { controller.clearScreen() },
+            .clearScrollback: { controller.clearScrollback() },
+            .resetTerminal: { controller.resetTerminal() }
+        ]
+        if !model.isConnected {
+            handlers[.reconnect] = { model.recoveryActions(using: modelContext).reconnect() }
+        }
+        return handlers
     }
 }
 

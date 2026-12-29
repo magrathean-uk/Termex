@@ -55,6 +55,12 @@ final class TerminalCommandsTests: XCTestCase {
         XCTAssertEqual(runs, 1)
     }
 
+    func testKeyboardHelpSaysThatClosingAPaneDisconnects() {
+        let detail = TerminalCommand.closeTerminal.settingsDetail
+        XCTAssertTrue(detail.contains("Disconnect and Close Pane"), detail)
+        XCTAssertTrue(detail.contains("Leave Terminal in full screen (the session keeps running)"), detail)
+    }
+
     func testEscapeGoesToAModalBeforeTheTerminal() {
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: true), .dismissModal)
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: false), .passToTerminal)

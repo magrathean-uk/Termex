@@ -70,8 +70,9 @@ release metadata, not here.
 - An archive export that would be too large to import again is refused, and the app says what to shorten. Before, it was
   offered as a finished backup.
 - Device Conditions in the connection details also counts an expensive Wi-Fi network, such as a personal hotspot.
-- Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
-  startup snippet that still needs a value is not sent, and the app says which value is missing.
+- Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list.
+  Cmd-W in a workspace and Disconnect in the list at the session limit ask too, and name the server. A startup snippet
+  that still needs a value is not sent, and the app says which value is missing.
 - Leaving Demo Mode removes only samples that still have every value they came with. A changed forward, order, tmux or
   snippet setting now keeps the sample, and an edited sample workspace keeps its servers.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range

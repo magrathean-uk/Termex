@@ -5,6 +5,17 @@ import SwiftUI
 import TerminalKit
 import os
 
+/// A disconnect that waits for the user's answer. It names the running shell, not only its server: the shell can
+/// end, and another one can start, while the question is on screen.
+struct DisconnectQuestion: Equatable {
+    let serverID: UUID
+    let serverName: String
+    /// The store's end count of the server when the question was asked. It rises when the session is removed.
+    let endCount: Int
+    /// Rises when the same session connects again.
+    let connectionGeneration: UInt64
+}
+
 /// Manages long-lived terminal sessions so they survive navigation stack pushes/pops.
 /// Session objects stay in memory only, but persistent tmux resume targets are remembered across launches.
 @MainActor @Observable
@@ -159,6 +170,28 @@ final class SessionStore {
 
     func disconnectStopsCommands(for serverID: UUID) -> Bool {
         viewModels[serverID]?.disconnectStopsCommands ?? false
+    }
+
+    /// Runs `disconnect` at once when no command would stop. Otherwise returns the question to ask first.
+    func requestDisconnect(of serverID: UUID, disconnect: () -> Void) -> DisconnectQuestion? {
+        guard let viewModel = viewModels[serverID], viewModel.disconnectStopsCommands else {
+            disconnect()
+            return nil
+        }
+        return DisconnectQuestion(
+            serverID: serverID,
+            serverName: viewModel.server.displayName,
+            endCount: sessionEndCount(for: serverID),
+            connectionGeneration: viewModel.connectionGeneration
+        )
+    }
+
+    /// Runs `disconnect` after a yes, unless the shell in question has ended or was replaced by another one.
+    func confirmDisconnect(_ question: DisconnectQuestion, disconnect: () -> Void) {
+        guard let viewModel = viewModels[question.serverID], viewModel.disconnectStopsCommands,
+              sessionEndCount(for: question.serverID) == question.endCount,
+              viewModel.connectionGeneration == question.connectionGeneration else { return }
+        disconnect()
     }
 
     /// Disconnects and removes the session for the given server.
