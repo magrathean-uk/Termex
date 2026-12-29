@@ -160,6 +160,8 @@ release metadata, not here.
 - Retry on a failed transfer asks again before it replaces a file, also after Replace All. Only a transfer that stopped
   because Termex closed keeps its answer. A Replace All for downloads that cannot be checked no longer counts for files
   or folders that would really be replaced.
+- Cancelling one transfer also withdraws its question about an existing file, so the next transfer can start. An answer
+  that comes too late does not count for the other files.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
 - When transfers with two servers finish in the background, Termex gives the rest of its background time back to iOS after
   the last one.

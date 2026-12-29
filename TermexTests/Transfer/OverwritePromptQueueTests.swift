@@ -171,6 +171,197 @@ final class OverwritePromptQueueTests: XCTestCase {
         XCTAssertTrue(engines[1].active.isEmpty)
     }
 
+    // MARK: - Cancelling one row
+
+    func testCancellingARowWithdrawsItsQuestionFromTheQueue() async throws {
+        let fixture = try makeTwoServers()
+        let registry = fixture.registry
+        try fixture.downloadOntoExisting(["shown.md"], with: fixture.first)
+        try await waitUntil { registry.overwritePrompt != nil }
+        let shown = try XCTUnwrap(registry.overwritePrompt)
+        try fixture.downloadOntoExisting(["waiting.md", "next.md"], with: fixture.second)
+        try await waitUntil { fixture.second.active.first?.state == .running }
+        // Nothing shows a question that waits behind another one.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let waiting = try XCTUnwrap(fixture.second.active.first)
+        fixture.second.cancel(recordID: waiting.id)
+
+        try await waitUntil { fixture.second.active.first?.state == .running }
+        XCTAssertEqual(waiting.state, .cancelled)
+        XCTAssertEqual(registry.overwritePrompt?.id, shown.id, "the question of the other server stays")
+        // A swipe ends a question as Cancel.
+        registry.resolveOverwritePrompt(id: shown.id, with: .cancel)
+        try await waitUntil { registry.overwritePrompt != nil }
+        let next = try XCTUnwrap(registry.overwritePrompt)
+        XCTAssertEqual(next.path, fixture.path("next.md"), "the question of the cancelled row must not appear")
+        registry.resolveOverwritePrompt(id: next.id, with: .rename(applyToAll: false))
+
+        try await waitUntil { fixture.first.active.isEmpty && fixture.second.active.isEmpty }
+        XCTAssertNil(registry.overwritePrompt)
+        XCTAssertEqual(fixture.first.recent.map(\.state), [.cancelled])
+        XCTAssertEqual(fixture.second.recent.map(\.state), [.completedVerified, .cancelled])
+        for name in ["shown.md", "waiting.md", "next.md"] {
+            XCTAssertEqual(try String(contentsOfFile: fixture.path(name), encoding: .utf8), "keep")
+        }
+    }
+
+    func testCancellingTheRowOfTheShownQuestionMovesOn() async throws {
+        let fixture = try makeTwoServers()
+        let registry = fixture.registry
+        try fixture.downloadOntoExisting(["shown.md", "free.md"], existing: ["shown.md"], with: fixture.first)
+        try await waitUntil { registry.overwritePrompt != nil }
+        let shown = try XCTUnwrap(registry.overwritePrompt)
+        try fixture.downloadOntoExisting(["other.md"], with: fixture.second)
+        try await waitUntil { fixture.second.active.first?.state == .running }
+
+        fixture.first.cancel(recordID: try XCTUnwrap(fixture.first.active.first).id)
+
+        try await waitUntil { fixture.first.active.isEmpty }
+        XCTAssertEqual(fixture.first.recent.map(\.state), [.completedVerified, .cancelled])
+        try await waitUntil { registry.overwritePrompt?.path == fixture.path("other.md") }
+        // The closing sheet still reports its end.
+        registry.resolveOverwritePrompt(id: shown.id, with: .skipAll)
+        let other = try XCTUnwrap(registry.overwritePrompt)
+        XCTAssertEqual(other.path, fixture.path("other.md"))
+        registry.resolveOverwritePrompt(id: other.id, with: .rename(applyToAll: false))
+        try await waitUntil { fixture.second.active.isEmpty }
+        XCTAssertEqual(fixture.second.recent.map(\.state), [.completedVerified])
+        XCTAssertEqual(try String(contentsOfFile: fixture.path("shown.md"), encoding: .utf8), "keep")
+    }
+
+    func testAnswerThatCrossesACancelledRowDoesNotCountForItsBatch() async throws {
+        for late in [OverwritePolicy.UIDecision.overwrite(applyToAll: true), .rename(applyToAll: true), .skipAll] {
+            let fixture = try makeTwoServers()
+            let registry = fixture.registry
+            try fixture.downloadOntoExisting(["cancelled.md", "sibling.md"], with: fixture.first)
+            try await waitUntil { registry.overwritePrompt != nil }
+            let prompt = try XCTUnwrap(registry.overwritePrompt)
+
+            // Both reach the main actor before the withdrawal does.
+            fixture.first.cancel(recordID: try XCTUnwrap(fixture.first.active.first).id)
+            registry.resolveOverwritePrompt(id: prompt.id, with: late)
+
+            try await waitUntil { registry.overwritePrompt != nil || fixture.first.active.isEmpty }
+            let sibling = try XCTUnwrap(registry.overwritePrompt, "\(late) reached the next row")
+            XCTAssertEqual(sibling.path, fixture.path("sibling.md"))
+            registry.resolveOverwritePrompt(id: sibling.id, with: .cancel)
+            try await waitUntil { fixture.first.active.isEmpty }
+            XCTAssertEqual(fixture.first.recent.map(\.state), [.cancelled, .cancelled])
+            XCTAssertEqual(try String(contentsOfFile: fixture.path("sibling.md"), encoding: .utf8), "keep")
+        }
+    }
+
+    func testRetryRightAfterCancelAsksAgain() async throws {
+        let fixture = try makeTwoServers()
+        let registry = fixture.registry
+        try fixture.downloadOntoExisting(["again.md"], with: fixture.first)
+        try await waitUntil { registry.overwritePrompt != nil }
+        let withdrawn = try XCTUnwrap(registry.overwritePrompt)
+        let record = try XCTUnwrap(fixture.first.active.first)
+
+        fixture.first.cancel(recordID: record.id)
+        fixture.first.retry(record)
+
+        try await waitUntil {
+            fixture.first.active.isEmpty
+                || registry.overwritePrompt.map { $0.id != withdrawn.id } == true
+        }
+        let asked = try XCTUnwrap(registry.overwritePrompt, "the end of the old question must not cancel the retry")
+        registry.resolveOverwritePrompt(id: asked.id, with: .rename(applyToAll: false))
+        try await waitUntil { fixture.first.active.isEmpty }
+        XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
+    }
+
+    func testPauseAndCancelAllWithdrawOnlyTheQuestionsOfTheirServer() async throws {
+        let fixture = try makeTwoServers()
+        let registry = fixture.registry
+        try fixture.downloadOntoExisting(["paused.md"], with: fixture.first)
+        try await waitUntil { registry.overwritePrompt != nil }
+        let paused = try XCTUnwrap(registry.overwritePrompt)
+        try fixture.downloadOntoExisting(["other.md"], with: fixture.second)
+        try await waitUntil { fixture.second.active.first?.state == .running }
+
+        fixture.first.pauseForBackgroundExpiration()
+
+        try await waitUntil { registry.overwritePrompt?.path == fixture.path("other.md") }
+        XCTAssertEqual(fixture.first.active.map(\.state), [.queued], "a pause is no cancellation")
+        fixture.first.startQueuedTransfers()
+        try await waitUntil { fixture.first.active.first?.state == .running }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        fixture.second.cancelAll()
+
+        try await waitUntil { registry.overwritePrompt?.path == fixture.path("paused.md") }
+        XCTAssertNotEqual(registry.overwritePrompt?.id, paused.id)
+        XCTAssertEqual(fixture.second.recent.map(\.state), [.cancelled])
+        fixture.first.cancelAll()
+        try await waitUntil { registry.overwritePrompt == nil }
+        XCTAssertEqual(fixture.first.recent.map(\.state), [.cancelled])
+    }
+
+    /// Two servers of one registry in demo mode, so that nothing needs a network.
+    @MainActor
+    private struct TwoServers {
+        let registry: TransferEngineRegistry
+        let directory: URL
+        let container: ModelContainer
+        let first: TransferEngine
+        let second: TransferEngine
+
+        func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
+
+        /// Queues one batch, in this order. Every name in `existing`, or all of
+        /// them, is taken by a file that says "keep".
+        func downloadOntoExisting(_ names: [String], existing: [String]? = nil, with engine: TransferEngine) throws {
+            for name in existing ?? names {
+                try Data("keep".utf8).write(to: directory.appendingPathComponent(name))
+            }
+            for name in names {
+                try Data("new".utf8).write(to: DemoServer.homeURL.appendingPathComponent("prompts-\(directory.lastPathComponent)/\(name)"))
+            }
+            engine.enqueueDownloads(names.map {
+                (remotePath: "\(DemoServer.remoteHome)/prompts-\(directory.lastPathComponent)/\($0)",
+                 localFinal: directory.appendingPathComponent($0))
+            })
+        }
+    }
+
+    private func makeTwoServers() throws -> TwoServers {
+        let previous = UserDefaults.standard.object(forKey: AppModeManager.demoModeDefaultsKey) as? Bool
+        UserDefaults.standard.set(true, forKey: AppModeManager.demoModeDefaultsKey)
+        let container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        DemoServer.prepareSandbox()
+        let remote = DemoServer.homeURL.appendingPathComponent("prompts-\(directory.lastPathComponent)", isDirectory: true)
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        let registry = TransferEngineRegistry()
+        registry.downloadRoots = [directory]
+        let engines = ["first", "second"].map { name in
+            registry.engine(
+                forServerID: "\(name)-\(directory.lastPathComponent)",
+                host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
+                auth: .none,
+                modelContext: container.mainContext
+            )
+        }
+        addTeardownBlock {
+            MainActor.assumeIsolated {
+                engines.forEach { $0.testTearDown() }
+                UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey)
+                try? FileManager.default.removeItem(at: directory)
+                try? FileManager.default.removeItem(at: remote)
+            }
+        }
+        return TwoServers(
+            registry: registry, directory: directory, container: container, first: engines[0], second: engines[1]
+        )
+    }
+
     private func waitUntil(
         timeout: TimeInterval = 10,
         _ condition: () -> Bool,
