@@ -309,6 +309,48 @@ final class ServerFormSupportTests: XCTestCase {
         XCTAssertEqual(current.username, "bob")
     }
 
+    /// D37: an entry without a jump host means a direct connection, whatever the form had before.
+    func testConfigEntryWithoutJumpHostMeansDirect() {
+        let jump = ServerProfile(name: "jump", hostname: "jump.example", username: "ops")
+        let earlier = ServerProfile(name: "earlier", hostname: "earlier.example", username: "ops")
+        let servers = [earlier, jump]
+        let direct = ResolvedHostConfig(hostAlias: "direct", hostName: "direct.example")
+        let unmatched = ResolvedHostConfig(hostAlias: "a", hostName: "a.example", proxyJump: ["unknown.example"])
+        let matched = ResolvedHostConfig(hostAlias: "b", hostName: "b.example", proxyJump: ["jump.example"])
+
+        for selected in [nil, earlier.id] {
+            for entries in [[direct], [unmatched, direct], [matched, direct], [matched, unmatched, direct]] {
+                var fields = emptyFields
+                fields.username = "bob"
+                fields.jumpHostID = selected
+                var configImport = SSHConfigFormImport()
+                var message: String?
+                for entry in entries {
+                    (fields, message) = configImport.apply(entry, to: fields, availableServers: servers, keys: [])
+                }
+                XCTAssertNil(fields.jumpHostID, "\(entries.map(\.hostAlias)), selected before: \(selected != nil)")
+                XCTAssertNil(message)
+                XCTAssertEqual(fields.username, "bob")
+            }
+
+            // The entry after a direct one still selects its own jump host, or asks for one.
+            var fields = emptyFields
+            fields.jumpHostID = selected
+            var configImport = SSHConfigFormImport()
+            fields = configImport.apply(direct, to: fields, availableServers: servers, keys: []).fields
+            fields = configImport.apply(matched, to: fields, availableServers: servers, keys: []).fields
+            XCTAssertEqual(fields.jumpHostID, jump.id)
+            let last = configImport.apply(unmatched, to: fields, availableServers: servers, keys: [])
+            XCTAssertNil(last.fields.jumpHostID)
+            XCTAssertNotNil(last.jumpHostMessage)
+        }
+    }
+
+    func testOnboardingJumpHostModeFollowsTheConfigEntry() {
+        XCTAssertEqual(JumpHostMode(configJumpHostID: nil), .direct)
+        XCTAssertEqual(JumpHostMode(configJumpHostID: UUID()), .existing)
+    }
+
     func testConfigEntryWithoutIdentityFileTicksNoDefaultKey() {
         let key = KeyRecord(name: "id_ed25519", keyType: "ed25519", keychainID: "id_ed25519")
         var configImport = SSHConfigFormImport()

@@ -21,6 +21,8 @@ release metadata, not here.
 - A server's own login method, keys and jump hosts win over the imported `ssh_config`. A `ProxyCommand` or a jump
   host in a `Match` block that Termex cannot follow is refused instead of ignored. Revoked host
   keys are not imported.
+- Filling a server form from an SSH config entry without a jump host always gives a direct connection. Before, a jump
+  host that was chosen earlier could come back.
 - `ForwardAgent No` and `ForwardAgent false` in an imported `ssh_config` now keep agent forwarding off. Before, only
   `no` in small letters did. Yes and no are read in any letter case for `IdentitiesOnly`, `PasswordAuthentication` and
   `PubkeyAuthentication` too. A `ForwardAgent` with the path of an agent socket is off, because Termex cannot use that

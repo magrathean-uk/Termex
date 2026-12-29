@@ -174,7 +174,8 @@ struct SSHConfigFormFields: Equatable {
     var portForwards: [PortForwardConfig]
     var jumpHostID: UUID?
 
-    /// Puts back each field that still holds the value which the last entry gave it.
+    /// Puts back each field that still holds the value which the last entry gave it. Not the jump host,
+    /// because every entry sets that one.
     fileprivate func undoing(before: SSHConfigFormFields, after: SSHConfigFormFields) -> SSHConfigFormFields {
         var fields = self
         func restore<Value: Equatable>(_ field: WritableKeyPath<SSHConfigFormFields, Value>) {
@@ -189,7 +190,6 @@ struct SSHConfigFormFields: Equatable {
         restore(\.authMode)
         restore(\.identitiesOnly)
         restore(\.portForwards)
-        restore(\.jumpHostID)
         fields.keyIDs.subtract(after.keyIDs.subtracting(before.keyIDs))
         return fields
     }
@@ -237,11 +237,9 @@ struct SSHConfigFormImport {
         switch jumpResolution {
         case .resolved(let jumpID):
             fields.jumpHostID = jumpID
-        case .unresolved:
-            // Never keep the previous jump host for a config that names another one.
+        case .unresolved, .noProxyJump:
+            // Never keep the previous jump host: the entry names another one, or means a direct connection.
             fields.jumpHostID = nil
-        case .noProxyJump:
-            break
         }
 
         // Only for an explicit IdentityFile: the default names would tick a key that nobody chose.
