@@ -1722,14 +1722,26 @@ final class TransferEngine {
     private func rejectIfNeverStaged(_ record: TransferRecord) -> Bool {
         guard record.kind == .upload,
               record.localPath.hasPrefix(uploadStagingRoot.path + "/"),
-              !FileManager.default.fileExists(atPath: record.localPath)
+              !FileManager.default.fileExists(atPath: record.localPath) || wasCutOffByEarlierVersion(record)
         else { return false }
+        // What is left of the copy is of no use, and Retry must not send it.
+        cleanupStagedUploadStorage(record)
         finish(
             record,
             state: .failed,
             reason: "Termex closed before the file was ready to upload. Choose the file again."
         )
         return true
+    }
+
+    /// Earlier versions copied a file called `.partial` straight to its final
+    /// name. One that was cut off is shorter than the size saved before the copy.
+    /// For a folder there is no such size.
+    private func wasCutOffByEarlierVersion(_ record: TransferRecord) -> Bool {
+        let staged = URL(fileURLWithPath: record.localPath)
+        return staged.lastPathComponent.caseInsensitiveCompare(".partial") == .orderedSame
+            && !Self.isFolder(staged)
+            && fileSize(staged) < record.bytesTotal
     }
 
     /// Deletes partial downloads and folder stagings that nothing can continue

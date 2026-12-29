@@ -16,11 +16,17 @@ enum UploadStaging {
     /// `destination` appears only once the copy is complete. A copy that fails
     /// or is cancelled takes the folder of `destination` with it. The source
     /// can be slow or still in the cloud, so call this away from the main actor.
-    static func copy(_ source: URL, to destination: URL) async throws {
+    /// Tests use `beforeCompletion` to look at a copy that has not got its name yet.
+    static func copy(
+        _ source: URL,
+        to destination: URL,
+        beforeCompletion: @Sendable () async throws -> Void = {}
+    ) async throws {
         let folder = destination.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let partial = folder.appendingPathComponent(".partial")
+            // The user's file can have any name, so no fixed name is safe here.
+            let partial = folder.appendingPathComponent(".partial-\(UUID().uuidString)")
             // Safe to share: `cancel()` may be called from any thread.
             nonisolated(unsafe) let coordinator = NSFileCoordinator(filePresenter: nil)
             try await withTaskCancellationHandler {
@@ -28,6 +34,7 @@ enum UploadStaging {
             } onCancel: {
                 coordinator.cancel()
             }
+            try await beforeCompletion()
             try Task.checkCancellation()
             try FileManager.default.moveItem(at: partial, to: destination)
         } catch {
