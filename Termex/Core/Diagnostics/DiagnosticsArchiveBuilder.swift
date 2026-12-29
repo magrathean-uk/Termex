@@ -121,15 +121,17 @@ enum DiagnosticsArchiveBuilder {
     }
 
     /// Redacting a full transcript can take seconds, so only the copy is made on the main actor. No bundle is left
-    /// behind when the calling task is cancelled or the diagnostics are deleted meanwhile.
+    /// behind when the calling task is cancelled or the diagnostics are deleted meanwhile. A deletion does not
+    /// concern a bundle from `inputs`, which only tests pass.
     @MainActor
     static func buildArchiveInBackground(
         for request: DiagnosticsArchiveRequest,
         in folder: URL? = nil,
+        inputs: Inputs? = nil,
         now: Date = Date(),
         after: @escaping @Sendable (BuildStep) async -> Void = { _ in }
     ) async throws -> URL {
-        let copied = snapshot(for: request)
+        let copied = snapshot(for: request, inputs: inputs)
         let url = try await Task.detached(priority: .userInitiated) {
             let prepared = try Self.prepareArchive(from: copied, now: now)
             await after(.redacted)
@@ -141,7 +143,9 @@ enum DiagnosticsArchiveBuilder {
             try Task.checkCancellation()
             // Diagnostics are deleted on the main actor, so nothing can come between this and the caller.
             // A deletion after the write has removed the files already.
-            guard deletions.withLock({ $0 }) == copied.deletions else { throw DiagnosticsDeletedMeanwhileError() }
+            if let generation = copied.deletions, deletions.withLock({ $0 }) != generation {
+                throw DiagnosticsDeletedMeanwhileError()
+            }
         } catch {
             ExportFolder.remove(url)
             throw error
@@ -268,19 +272,22 @@ enum DiagnosticsArchiveBuilder {
         return PreparedDiagnosticsArchive(name: name, files: files, deletions: snapshot.deletions)
     }
 
-    /// Deletes everything it can and then throws when something is left. Tests pass their own `clearLog` and
-    /// `removeItem`.
+    /// Deletes everything it can and then throws when something is left. Tests pass their own values, so that they
+    /// leave the diagnostics of the app alone.
     @MainActor
     static func clearStoredDiagnostics(
         in folder: URL? = nil,
+        clearStores: @MainActor () -> Void = {
+            SessionEventStore.shared.clearAll()
+            DiagnosticsLogStore.shared.clearAll()
+            CrashDiagnosticsStore.shared.clear()
+        },
         clearLog: () throws -> Void = { try Log.clearMirroredLogs() },
         removeItem: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
     ) throws {
         // First, so that a bundle that is being made now is not handed out later.
         deletions.withLock { $0 += 1 }
-        SessionEventStore.shared.clearAll()
-        DiagnosticsLogStore.shared.clearAll()
-        CrashDiagnosticsStore.shared.clear()
+        clearStores()
         var reasons: [String] = []
         do {
             try clearLog()
