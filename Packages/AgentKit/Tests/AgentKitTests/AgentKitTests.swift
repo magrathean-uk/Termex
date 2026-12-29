@@ -75,8 +75,8 @@ final class AgentKitTests: XCTestCase {
         let provider = GatedSigningProvider()
         defer { provider.open() }
         let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
-        let limit = AgentServerHandler.maximumPendingRequests
-        let requests = (0..<(limit * 2 + 1)).map { Data([UInt8($0)]) }
+        let limit = 8
+        let requests = (0..<17).map { Data([UInt8($0)]) }
 
         var burst = channel.allocator.buffer(capacity: 0)
         for request in requests {
