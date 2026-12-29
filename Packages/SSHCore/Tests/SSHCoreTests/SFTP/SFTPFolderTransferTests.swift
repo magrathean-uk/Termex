@@ -379,7 +379,7 @@ final class SFTPFolderTransferTests: XCTestCase {
         XCTAssertTrue(created)
     }
 
-    /// Cancelling at the last item leaves no later item whose check could notice it.
+    /// At the last item no later item is left to notice it, so the first request has to.
     func testCancellingTheWalkOverALocalFolderStopsBeforeAnyRemoteWork() async throws {
         let source = try scratchFolder()
         try FileManager.default.createDirectory(

@@ -770,8 +770,6 @@ public struct SFTPClient: Sendable {
         var skipped: [SFTPFolderTransferResult.SkippedItem] = []
         var failed: [SFTPFolderTransferResult.FailedItem] = []
         var missingFolders: [String] = []
-        // Nothing is created on the server for a transfer cancelled during the walk.
-        try Task.checkCancellation()
         try await ensureRemoteDirectory(remotePath)
 
         // Folders first and in order, because the files need them.

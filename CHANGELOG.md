@@ -65,7 +65,6 @@ release metadata, not here.
   staged item leaves the existing destination intact.
 - Large resumable uploads bound the data queued beyond an unanswered write. Folder uploads compute the folder
   manifest without hashing each file.
-- A folder upload that is cancelled while Termex still lists the local folder creates nothing on the server.
 - Termex no longer opens the store of 3.0.0 when it could not copy it first, for example on a full disk. It says so and
   offers another try, because opening it would lose the trusted hosts.
 - A file or folder called `.partial` can be uploaded, and a copy of it that was cut off is not taken for the whole file.
