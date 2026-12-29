@@ -57,9 +57,38 @@ final class TransferProgressEmissionGateTests: XCTestCase {
             if decision.checkpoint { checkpointed += 1 }
         }
 
+        XCTAssertGreaterThanOrEqual(emitted, seconds * 4, "an update for every quarter of a second")
         XCTAssertLessThanOrEqual(emitted, seconds * 4 + 2)
+        XCTAssertGreaterThanOrEqual(checkpointed, seconds / 2, "a save for every two seconds")
         XCTAssertLessThanOrEqual(checkpointed, seconds / 2 + 2, "one save every two seconds, plus first and last")
         XCTAssertEqual(lastTransferred, total)
+    }
+
+    func testUpdatesAndCheckpointsComeAtTheirOwnIntervals() {
+        let gate = TransferProgressEmissionGate(now: 0)
+        // At 4 s only a checkpoint is due, because the update at 3.875 s was the last one.
+        let steps: [(now: TimeInterval, bytes: UInt64, emit: Bool, checkpoint: Bool)] = [
+            (0, 100, true, true),
+            (0.249, 200, false, false),
+            (0.25, 300, true, false),
+            (0.499, 400, false, false),
+            (0.5, 500, true, false),
+            (1.75, 600, true, false),
+            (1.999, 700, false, false),
+            (2, 800, true, true),
+            (3.875, 900, true, false),
+            (3.999, 1_000, false, false),
+            (4, 1_100, false, true),
+            (4.125, 1_200, true, false),
+        ]
+        for step in steps {
+            XCTAssertEqual(
+                gate.decision(transferred: step.bytes, total: 10_000, now: step.now),
+                .init(emit: step.emit, checkpoint: step.checkpoint),
+                "at \(step.now) s"
+            )
+            XCTAssertEqual(gate.latest, .init(transferred: step.bytes, total: 10_000), "at \(step.now) s")
+        }
     }
 
     func testByteVolumeAloneDoesNotEmit() {
