@@ -24,6 +24,9 @@ release metadata, not here.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.
+- A session that shares a connection being opened by another one, such as a file transfer, shows the login message of
+  the server too. A shorter keepalive interval starts with a fresh count, so an older keepalive that was not answered
+  no longer closes the connection early.
 - A server's own login method, keys and jump hosts win over the imported `ssh_config`. A `ProxyCommand` or a jump
   host in a `Match` block that Termex cannot follow is refused instead of ignored. Revoked host
   keys are not imported.
@@ -166,7 +169,8 @@ release metadata, not here.
 - An extra-key tap works immediately after scrolling cancels a held key.
 - When a server copies text to the clipboard, Termex shows what was copied and lets you clear it.
 - Force Line Mode: Tab no longer clears the line, Backspace removes a whole emoji or accented letter, also when one part
-  was typed and the other pasted, and the key tray shows the held lines.
+  was typed and the other pasted, and the key tray shows the held lines. Show Text counts for the line on screen only,
+  so the next one, which can be a password, starts hidden.
 - Transcript search keeps your query when you close it and finds matches in text that remains after the start of a line
   has been trimmed.
 - One very large piece of output, such as a big local file, no longer empties the transcript. Its newest part stays.

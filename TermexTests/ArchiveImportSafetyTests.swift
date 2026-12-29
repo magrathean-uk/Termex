@@ -292,9 +292,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
             secureStore: ArchiveImportMemoryStore().adapter
         )
 
-        _ = try AppDataMaintenance.repairDanglingReferences(
-            in: context, secureStore: ArchiveImportMemoryStore().adapter
-        )
+        _ = try MaintenanceRepairFixture.run(in: context)
         let copies = try context.fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
         XCTAssertEqual(copies.map(\.jumpHostID), [jumpID, jumpID])
     }
@@ -387,9 +385,8 @@ final class ArchiveImportSafetyTests: XCTestCase {
         sourceStore.seed("key-b", "PRIVATE")
 
         let url = try TermexArchiveTransfer.exportArchive(
-            from: source, password: "archive-password", secureStore: sourceStore.adapter
+            from: source, password: "archive-password", secureStore: sourceStore.adapter, in: try makeOwnedFolder()
         )
-        defer { try? FileManager.default.removeItem(at: url) }
 
         let target = try ArchiveImportFixture.makeContext()
         let targetStore = ArchiveImportMemoryStore()
@@ -536,9 +533,8 @@ final class ArchiveImportSafetyTests: XCTestCase {
         sourceStore.seed("key-b", "PRIVATE B")
 
         let url = try TermexArchiveTransfer.exportArchive(
-            from: source, password: "archive-password", secureStore: sourceStore.adapter
+            from: source, password: "archive-password", secureStore: sourceStore.adapter, in: try makeOwnedFolder()
         )
-        defer { try? FileManager.default.removeItem(at: url) }
 
         let target = try ArchiveImportFixture.makeContext()
         let targetStore = ArchiveImportMemoryStore()

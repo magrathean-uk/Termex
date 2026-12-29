@@ -42,7 +42,7 @@ final class TerminalClipboardWriteTests: XCTestCase {
     /// The returned coordinator must be kept: the view holds its delegate weakly.
     private func attachView(
         to harness: Harness, reportsEvents: Bool = true, allowed: Bool = true
-    ) -> TerminalEmulatorView.Coordinator {
+    ) -> (view: TerminalEmulatorView.UIViewType, coordinator: TerminalEmulatorView.Coordinator) {
         let events = harness.events
         let report: (TerminalClipboardEvent) -> Void = { events.received.append($0) }
         let emulator = TerminalEmulatorView(
@@ -54,7 +54,7 @@ final class TerminalClipboardWriteTests: XCTestCase {
         )
         let coordinator = emulator.makeCoordinator()
         controllers.append(harness.controller)
-        _ = harness.controller.makeOrReuseView(
+        let view = harness.controller.makeOrReuseView(
             delegate: coordinator,
             fontName: "Menlo",
             fontSize: 14,
@@ -65,7 +65,7 @@ final class TerminalClipboardWriteTests: XCTestCase {
             optionAsMetaKey: true,
             allowClipboardWriting: allowed
         )
-        return coordinator
+        return (view, coordinator)
     }
 
     private func request(_ text: String) -> Data {
@@ -74,9 +74,9 @@ final class TerminalClipboardWriteTests: XCTestCase {
 
     func testWriteIsReportedAndCanBeRemoved() throws {
         let harness = try makeHarness()
-        let coordinator = attachView(to: harness)
+        let attachment = attachView(to: harness)
         harness.controller.feed(request("from the server"))
-        withExtendedLifetime(coordinator) {}
+        withExtendedLifetime(attachment) {}
 
         XCTAssertEqual(harness.board.string, "from the server")
         guard case .wrote(let write) = harness.events.received.first else { return XCTFail("the write was silent") }
@@ -93,37 +93,50 @@ final class TerminalClipboardWriteTests: XCTestCase {
 
     func testNothingIsWrittenWithoutSomeoneToTellTheUser() throws {
         let harness = try makeHarness()
-        let coordinator = attachView(to: harness, reportsEvents: false)
+        let attachment = attachView(to: harness, reportsEvents: false)
         harness.controller.feed(request("silent"))
-        withExtendedLifetime(coordinator) {}
+        withExtendedLifetime(attachment) {}
         XCTAssertEqual(harness.board.string, "kept")
     }
 
     func testNothingIsWrittenWhenSwitchedOff() throws {
         let harness = try makeHarness()
-        let coordinator = attachView(to: harness, allowed: false)
+        let attachment = attachView(to: harness, allowed: false)
         harness.controller.feed(request("not allowed"))
-        withExtendedLifetime(coordinator) {}
+        withExtendedLifetime(attachment) {}
         XCTAssertEqual(harness.board.string, "kept")
         XCTAssertTrue(harness.events.received.isEmpty)
     }
 
     func testHiddenTerminalCannotWrite() throws {
         let harness = try makeHarness()
-        let coordinator = attachView(to: harness)
+        let attachment = attachView(to: harness)
         harness.controller.setSurfacePresented(false)
         harness.controller.feed(request("hidden"))
-        withExtendedLifetime(coordinator) {}
+        withExtendedLifetime(attachment) {}
         XCTAssertEqual(harness.board.string, "kept")
         XCTAssertTrue(harness.events.received.isEmpty)
     }
 
     func testReplayedOutputIsNotANewRequest() throws {
         let harness = try makeHarness()
+        harness.controller.feed(Data("before".utf8))
         harness.controller.feed(request("old"))
-        let coordinator = attachView(to: harness)
-        withExtendedLifetime(coordinator) {}
+        harness.controller.feed(Data("after".utf8))
+        let attachment = attachView(to: harness)
+        defer { withExtendedLifetime(attachment) {} }
+
+        let buffer = attachment.view.getTerminal().getBufferAsData()
+        XCTAssertTrue(String(decoding: buffer, as: UTF8.self).contains("beforeafter"))
         XCTAssertEqual(harness.board.string, "kept")
         XCTAssertTrue(harness.events.received.isEmpty)
+
+        harness.controller.feed(request("fresh"))
+        XCTAssertEqual(harness.board.string, "fresh")
+        XCTAssertEqual(harness.events.received.count, 1)
+        guard case .wrote(let write) = harness.events.received.first else {
+            return XCTFail("The attached terminal did not report the new write")
+        }
+        XCTAssertEqual(write.text, "fresh")
     }
 }

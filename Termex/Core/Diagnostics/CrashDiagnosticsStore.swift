@@ -15,7 +15,10 @@ final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber, @uncheck
     private let queue = DispatchQueue(label: "com.magrathean.Termex.CrashDiagnosticsStore", qos: .utility)
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "CrashDiagnostics")
 
-    private override init() {
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         super.init()
     }
 
@@ -27,13 +30,13 @@ final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber, @uncheck
     /// archive redacts them when it takes them in.
     func storedPayloadJSON() -> [Data] {
         queue.sync {
-            (UserDefaults.standard.array(forKey: Self.storageKey) as? [Data]) ?? []
+            (self.defaults.array(forKey: Self.storageKey) as? [Data]) ?? []
         }
     }
 
     func clear() {
         queue.sync {
-            UserDefaults.standard.removeObject(forKey: Self.storageKey)
+            self.defaults.removeObject(forKey: Self.storageKey)
         }
     }
 
@@ -46,12 +49,12 @@ final class CrashDiagnosticsStore: NSObject, MXMetricManagerSubscriber, @uncheck
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         let blobs = payloads.map { $0.jsonRepresentation() }
         queue.async {
-            var stored = (UserDefaults.standard.array(forKey: Self.storageKey) as? [Data]) ?? []
+            var stored = (self.defaults.array(forKey: Self.storageKey) as? [Data]) ?? []
             stored.append(contentsOf: blobs)
             if stored.count > Self.maxPayloads {
                 stored.removeFirst(stored.count - Self.maxPayloads)
             }
-            UserDefaults.standard.set(stored, forKey: Self.storageKey)
+            self.defaults.set(stored, forKey: Self.storageKey)
             self.logger.notice("Stored \(blobs.count) MetricKit diagnostic payload(s)")
         }
     }

@@ -222,13 +222,19 @@ enum StartupMaintenance {
     static func run(
         in context: ModelContext,
         transfers: TransferEngineRegistry = .shared,
-        secureStore: SecureStoreAdapter = .live
+        secureStore: SecureStoreAdapter = .live,
+        policy: DanglingReferencePolicy = .live,
+        uploadStagingRoot: URL = TransferEngine.defaultUploadStagingRoot,
+        draftStore: RemoteEditorDraftStore = .live
     ) throws -> AppDataMaintenanceResult {
         try AppDataMaintenance.repairDanglingReferences(
             in: context,
             secureStore: secureStore,
+            policy: policy,
             protectedUploadPaths: { transfers.protectedUploadPaths },
-            liveTransferIDs: { Set(transfers.runningTransfers.map(\.id)) }
+            liveTransferIDs: { Set(transfers.runningTransfers.map(\.id)) },
+            uploadStagingRoot: uploadStagingRoot,
+            draftStore: draftStore
         )
     }
 }

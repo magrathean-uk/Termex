@@ -379,6 +379,65 @@ final class SFTPFolderTransferTests: XCTestCase {
         XCTAssertTrue(created)
     }
 
+    /// At the last item no later item is left to notice it, so the first request has to.
+    func testCancellingTheWalkOverALocalFolderStopsBeforeAnyRemoteWork() async throws {
+        let source = try scratchFolder()
+        try FileManager.default.createDirectory(
+            at: source.appendingPathComponent("sub/deep", isDirectory: true), withIntermediateDirectories: true
+        )
+        for name in ["a", "sub/b", "sub/deep/c"] {
+            try Data("one".utf8).write(to: source.appendingPathComponent(name))
+        }
+        for last in [1, 3, 5] {
+            let server = FolderServer(files: [:], folders: [:])
+            let listed = ReadCounter()
+            var sftp = await server.client()
+            sftp.onLocalFolderItem = { _ in listed.count(cancellingAt: last) }
+
+            await assertCancelled { [sftp] in _ = try await sftp.uploadFolder(localURL: source, remotePath: "/up") }
+
+            XCTAssertEqual(listed.total, last)
+            let created = await server.exists("/up")
+            XCTAssertFalse(created, "Cancelled at item \(last)")
+        }
+    }
+
+    /// The total comes from the walk itself; what arrives is counted from the file as it is then.
+    func testUploadTakesSizesDuringTheWalkAndCountsAChangedFileAsCopied() async throws {
+        let source = try scratchFolder()
+        try FileManager.default.createDirectory(
+            at: source.appendingPathComponent("sub/empty", isDirectory: true), withIntermediateDirectories: true
+        )
+        for (name, text) in ["a": "one", "none": "", "sub/grows": "four"] {
+            try Data(text.utf8).write(to: source.appendingPathComponent(name))
+        }
+        // Longer than every file together, so its size would show in the total.
+        let outside = try scratchFolder().appendingPathComponent("outside")
+        try Data(repeating: 1, count: 100).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: source.appendingPathComponent("link"), withDestinationURL: outside
+        )
+        let server = FolderServer(files: [:], folders: ["/up": []])
+        var sftp = await server.client()
+        sftp.onLocalFolderItem = { url in
+            if url.lastPathComponent == "grows" { try? Data("four and more".utf8).write(to: url) }
+        }
+        let progress = FolderProgressLog()
+
+        let result = try await sftp.uploadFolder(localURL: source, remotePath: "/up") { progress.append($0) }
+
+        XCTAssertEqual(progress.events.last, .init(bytesTransferred: 16, bytesTotal: 7, filesTransferred: 3))
+        XCTAssertEqual(result.bytesTransferred, 16)
+        XCTAssertEqual(result.skipped, [.init(path: "link", reason: .symbolicLink)])
+        XCTAssertEqual(result.failed, [])
+        let stored = await server.files
+        XCTAssertEqual(stored, [
+            "/up/a": Data("one".utf8), "/up/none": Data(), "/up/sub/grows": Data("four and more".utf8)
+        ])
+        let created = await server.exists("/up/sub/empty")
+        XCTAssertTrue(created)
+    }
+
     // MARK: Checking a file on this device again
 
     /// Ten reads of the chunk size and a short one.

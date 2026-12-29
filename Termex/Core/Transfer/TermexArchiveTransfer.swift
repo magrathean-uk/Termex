@@ -1125,8 +1125,8 @@ enum TermexArchiveTransfer {
         in base: URL?,
         now: Date
     ) throws -> URL {
-        let base = base ?? archiveBaseURL()
         try cleanupGeneratedArchives(in: base, removeAll: false)
+        let base = base ?? archiveBaseURL()
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1803,8 +1803,12 @@ enum TermexArchiveTransfer {
         return try Data(contentsOf: url)
     }
 
+    /// Let a test exercise launch cleanup without sharing either directory with the host.
+    @TaskLocal nonisolated static var archiveRoots: (support: URL, caches: URL)?
+
     private nonisolated static func archiveBaseURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let baseURL = archiveRoots?.support
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
@@ -1812,7 +1816,8 @@ enum TermexArchiveTransfer {
     /// Archives were written to Caches (purgeable, unprotected) before v3.2;
     /// sweep any that remain there.
     private nonisolated static func legacyArchiveBaseURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let baseURL = archiveRoots?.caches
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
@@ -1824,18 +1829,20 @@ enum TermexArchiveTransfer {
     }
 
     /// Removes archives left behind when the app ended while the share sheet was open. For the app
-    /// launch, when no share sheet can be using one.
-    static func removeLeftoverArchives() {
+    /// launch, when no share sheet can be using one. Tests pass their own `folder`.
+    static func removeLeftoverArchives(in folder: URL? = nil) {
         do {
-            try cleanupGeneratedArchives(in: archiveBaseURL(), removeAll: true)
+            try cleanupGeneratedArchives(in: folder, removeAll: true)
         } catch {
             Log.diagnosticsError("Failed to remove leftover archives: \(error.localizedDescription)")
         }
     }
 
-    private nonisolated static func cleanupGeneratedArchives(in baseURL: URL, removeAll: Bool) throws {
+    /// Without a `folder` this cleans the app's own one, and only then the place that earlier versions used.
+    private nonisolated static func cleanupGeneratedArchives(in folder: URL?, removeAll: Bool) throws {
         let fileManager = FileManager.default
-        try? fileManager.removeItem(at: legacyArchiveBaseURL())
+        if folder == nil { try? fileManager.removeItem(at: legacyArchiveBaseURL()) }
+        let baseURL = folder ?? archiveBaseURL()
 
         guard fileManager.fileExists(atPath: baseURL.path) else { return }
         if removeAll {

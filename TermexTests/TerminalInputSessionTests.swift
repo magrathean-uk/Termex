@@ -111,6 +111,61 @@ final class TerminalInputSessionTests: XCTestCase {
         XCTAssertNil(input.lineModeStatus.heldText)
     }
 
+    // MARK: Showing the held text
+
+    func testShownHeldTextStaysForItsOwnLineOnly() {
+        let (input, around) = makeSession(forceLineMode: true)
+        var reveal = HeldTextReveal()
+        reveal.toggle(for: input.lineModeStatus)
+        type("first", input)
+        XCTAssertFalse(reveal.shows(input.lineModeStatus), "a request without held text counted for the next line")
+
+        reveal.toggle(for: input.lineModeStatus)
+        XCTAssertTrue(reveal.shows(input.lineModeStatus))
+        reveal.toggle(for: input.lineModeStatus)
+        XCTAssertFalse(reveal.shows(input.lineModeStatus))
+        reveal.toggle(for: input.lineModeStatus)
+
+        // More input, a dropped key and a Return without a connection all keep the line.
+        type(" more", input)
+        input.handleKey(.up, lock: false)
+        _ = input.handlePaste(TerminalPaste(text: "one\ntwo", bracketed: false))
+        type("\u{7F}", input)
+        XCTAssertTrue(reveal.shows(input.lineModeStatus))
+        around.isConnected = false
+        type("\r", input)
+        XCTAssertTrue(reveal.shows(input.lineModeStatus))
+
+        around.isConnected = true
+        type("\r", input)
+        XCTAssertFalse(reveal.shows(input.lineModeStatus))
+        type("second", input)
+        XCTAssertEqual(input.lineModeStatus.heldText, "second")
+        XCTAssertFalse(reveal.shows(input.lineModeStatus), "the next line was shown without a request")
+    }
+
+    func testEveryEndOfTheHeldLineHidesTheNextOne() {
+        let endings: [(name: String, end: (TerminalInputSession) -> Void)] = [
+            ("Return with more text in one chunk", { $0.handleInput(Array("\rsecret".utf8)[...]) }),
+            ("Escape", { $0.handleKey(.esc, lock: false) }),
+            ("Control-C", { $0.handleInput([0x03]) }),
+            ("Backspace", { $0.handleInput([0x7F]) }),
+            ("a new session", { $0.reset() }),
+        ]
+        for ending in endings {
+            let (input, _) = makeSession(forceLineMode: true)
+            var reveal = HeldTextReveal()
+            type("a", input)
+            reveal.toggle(for: input.lineModeStatus)
+            XCTAssertTrue(reveal.shows(input.lineModeStatus), ending.name)
+            ending.end(input)
+            XCTAssertFalse(reveal.shows(input.lineModeStatus), ending.name)
+            type("secret", input)
+            XCTAssertNotNil(input.lineModeStatus.heldText, ending.name)
+            XCTAssertFalse(reveal.shows(input.lineModeStatus), ending.name)
+        }
+    }
+
     func testLineLeftBySwitchingForceLineModeOffIsSentOrDiscardedOnlyOnRequest() {
         for sends in [true, false] {
             let (input, around) = makeSession(forceLineMode: true)

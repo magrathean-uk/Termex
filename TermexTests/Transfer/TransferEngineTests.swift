@@ -32,6 +32,20 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         return file
     }
 
+    func testStartupUsesTheSuppliedStagingFolder() throws {
+        let context = try makeContext()
+        let orphan = try makeStagedFile(serverID: UUID())
+        let suite = "StartupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        _ = try StartupMaintenance.run(
+            in: context, transfers: TransferEngineRegistry(), secureStore: ArchiveImportMemoryStore().adapter,
+            policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
+            uploadStagingRoot: stagingRoot, draftStore: draftStore
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+    }
+
     func testStartupReclaimsOnlyUnreferencedUploadsAndIsIdempotent() throws {
         let context = try makeContext()
         let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")
@@ -52,7 +66,7 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults, protectedUploadPaths: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore))
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
         let store = ArchiveImportMemoryStore()
         for _ in 0..<2 {
             try AppDataMaintenance.repairDanglingReferences(
@@ -125,7 +139,7 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults, protectedUploadPaths: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore))
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
         let store = ArchiveImportMemoryStore()
 
         try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy, protectedUploadPaths: { [] }, liveTransferIDs: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore)
@@ -148,7 +162,7 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults, protectedUploadPaths: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore))
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
         let store = ArchiveImportMemoryStore()
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
 
@@ -210,7 +224,7 @@ final class UploadStagingMaintenanceTests: XCTestCase {
             XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults, protectedUploadPaths: { engine.protectedUploadPaths }, uploadStagingRoot: stagingRoot, draftStore: draftStore))
             XCTAssertTrue(FileManager.default.fileExists(atPath: staged))
             if cancel { engine.cancel(recordID: recordID) }
-            let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults, protectedUploadPaths: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore))
+            let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
             try AppDataMaintenance.repairDanglingReferences(in: ModelContext(context.container), secureStore: store.adapter, policy: policy, protectedUploadPaths: { engine.protectedUploadPaths }, liveTransferIDs: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore)
             XCTAssertTrue(FileManager.default.fileExists(atPath: staged))
             backend.release("upload:/remote/held.txt")
@@ -236,7 +250,7 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         let suite = "UploadStagingMaintenanceTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults, protectedUploadPaths: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore))
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults))
         let store = ArchiveImportMemoryStore()
 
         try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: policy, protectedUploadPaths: { [] }, liveTransferIDs: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore)

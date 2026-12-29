@@ -240,7 +240,7 @@ final class SSHClientRouteTests: XCTestCase {
     func testTheBannerArrivesBeforeARefusalAndComesWithIt() async throws {
         let server = try await LoopbackSSHServer.start(banner: "Account \u{1B}[31mlocked\r\n")
         let client = await makeClient(PinnedHostKeys(server))
-        let banners = Banners()
+        let banners = ReceivedBanners()
 
         do {
             _ = try await client.openShell(
@@ -263,7 +263,7 @@ final class SSHClientRouteTests: XCTestCase {
         let jump = try await LoopbackSSHServer.start(banner: "Jump notice")
         let target = try await LoopbackSSHServer.start(banner: "Target notice")
         let client = await makeClient(PinnedHostKeys(jump, target))
-        let banners = Banners()
+        let banners = ReceivedBanners()
 
         let shell = try await client.openShell(
             on: target.host,
@@ -278,6 +278,66 @@ final class SSHClientRouteTests: XCTestCase {
         XCTAssertEqual(shell.bannerMessage, "Target notice")
         await shell.close()
         try await end(client, jump, target)
+    }
+
+    func testAShellThatJoinsAnSFTPLoginGetsItsBannerOnce() async throws {
+        let server = try await LoopbackSSHServer.start(banner: "Notice")
+        let keys = HeldHostKeys()
+        let client = await makeClient(keys)
+        let auth = password
+        let timeouts = timeouts
+        let key = ConnectionKey(host: server.host, auth: auth, proxyHops: [], forwardAgent: false, agentProvider: nil)
+
+        // The server has no SFTP, but that shows only after the login.
+        let sftp = Task { _ = try await client.openSFTP(on: server.host, auth: auth, timeouts: timeouts) }
+        let started = try await waitUntil { keys.isAsked }
+        XCTAssertTrue(started)
+        let banners = ReceivedBanners()
+        let joining = Task {
+            try await client.openShell(on: server.host, auth: auth, timeouts: timeouts, loginBanner: { banners.add($0) })
+        }
+        let joined = try await waitUntil { await client.connectWaiterCount(for: key) == 2 }
+        XCTAssertTrue(joined)
+        keys.accept()
+
+        let shell = try await joining.value
+        XCTAssertEqual(banners.all.map(\.text), ["Notice"])
+        XCTAssertEqual(server.connections, 1)
+        _ = await sftp.result
+        await shell.close()
+        try await end(client, server)
+    }
+
+    func testTheBannerReachesTheOtherShellAfterTheFirstOneWasCancelled() async throws {
+        let server = try await LoopbackSSHServer.start(banner: "Notice")
+        let keys = HeldHostKeys()
+        let client = await makeClient(keys)
+        let auth = password
+        let timeouts = timeouts
+        let key = ConnectionKey(host: server.host, auth: auth, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        let cancelled = ReceivedBanners()
+        let banners = ReceivedBanners()
+
+        let first = Task {
+            try await client.openShell(on: server.host, auth: auth, timeouts: timeouts, loginBanner: { cancelled.add($0) })
+        }
+        let started = try await waitUntil { keys.isAsked }
+        XCTAssertTrue(started)
+        let second = Task {
+            try await client.openShell(on: server.host, auth: auth, timeouts: timeouts, loginBanner: { banners.add($0) })
+        }
+        let joined = try await waitUntil { await client.connectWaiterCount(for: key) == 2 }
+        XCTAssertTrue(joined)
+        first.cancel()
+        _ = await first.result
+        keys.accept()
+
+        let shell = try await second.value
+        XCTAssertEqual(banners.all.map(\.text), ["Notice"])
+        XCTAssertEqual(cancelled.all, [], "a cancelled shell has no use for the banner")
+        XCTAssertEqual(server.connections, 1)
+        await shell.close()
+        try await end(client, server)
     }
 
     func testFurtherBannersAreAddedUpToALimit() {
@@ -526,10 +586,17 @@ private final class RecordedChecks: SSHHostKeyValidating, @unchecked Sendable {
     func trustedKeyTypes(for host: SSHHost) async -> [String] { trusted }
 }
 
-private final class Banners: @unchecked Sendable {
+/// Trusts every server, but answers only after `accept`.
+private final class HeldHostKeys: SSHHostKeyValidating, @unchecked Sendable {
     private let lock = NSLock()
-    private var received: [SSHLoginBanner] = []
+    private var asked = false
+    private var accepted = false
+    var isAsked: Bool { lock.withLock { asked } }
 
-    var all: [SSHLoginBanner] { lock.withLock { received } }
-    func add(_ banner: SSHLoginBanner) { lock.withLock { received.append(banner) } }
+    func accept() { lock.withLock { accepted = true } }
+
+    func validate(host: SSHHost, key: NIOSSHPublicKey) async throws {
+        lock.withLock { asked = true }
+        guard try await waitUntil(seconds: 10, { self.lock.withLock { self.accepted } }) else { throw WrongHostKey() }
+    }
 }

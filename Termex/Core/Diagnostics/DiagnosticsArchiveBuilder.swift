@@ -34,7 +34,8 @@ private struct DiagnosticsArchiveSnapshot: Sendable {
     let systemVersion: String
     let deviceModel: String
     /// How often the diagnostics had been deleted when this was copied.
-    let deletions: Int?
+    let deletionCount: Int
+    let deletions: OSAllocatedUnfairLock<Int>
 }
 
 /// A redacted bundle that is still in memory only.
@@ -46,7 +47,8 @@ private struct PreparedDiagnosticsArchive: Sendable {
 
     let name: String
     let files: [File]
-    let deletions: Int?
+    let deletionCount: Int
+    let deletions: OSAllocatedUnfairLock<Int>
 }
 
 /// The user deleted the diagnostics while a bundle with a copy of them was being made.
@@ -70,7 +72,7 @@ enum DiagnosticsArchiveBuilder {
     private static let bundleExtension = "termexdiag"
     private static let bundleRetention: TimeInterval = 7 * 24 * 60 * 60
     /// Goes up with every deletion, so that a bundle made from an older copy is not handed out.
-    private static let deletions = OSAllocatedUnfairLock(initialState: 0)
+    private static let liveDeletions = OSAllocatedUnfairLock(initialState: 0)
 
     /// Isolated inputs for bundles built from an independent diagnostic fixture.
     struct Inputs: Sendable {
@@ -78,19 +80,32 @@ enum DiagnosticsArchiveBuilder {
         var diagnosticsEntries: [DiagnosticsLogEntry] = []
         var readMirroredLog: @Sendable () -> Data? = { nil }
         var readCrashDiagnostics: @Sendable () -> [Data] = { [] }
+
+        /// Copies of the same inputs share a deletion history. Independent stores do not.
+        var deletions = OSAllocatedUnfairLock(initialState: 0)
+
+        /// Use the same readers for the app and for a private log and crash store.
+        static func stored(
+            logURL: URL = Log.liveLogFileURL,
+            crashes: CrashDiagnosticsStore = .shared
+        ) -> Self {
+            Self(
+                readMirroredLog: {
+                    try? Log.flushMirroredLogs(at: logURL)
+                    return try? Data(contentsOf: logURL)
+                },
+                readCrashDiagnostics: { crashes.storedPayloadJSON() }
+            )
+        }
     }
 
     @MainActor
     private static var liveInputs: Inputs {
-        Inputs(
-            sessionEvents: SessionEventStore.shared.events,
-            diagnosticsEntries: DiagnosticsLogStore.shared.entries,
-            readMirroredLog: {
-                try? Log.flushMirroredLogs()
-                return try? Data(contentsOf: Log.liveLogFileURL)
-            },
-            readCrashDiagnostics: { CrashDiagnosticsStore.shared.storedPayloadJSON() }
-        )
+        var inputs = Inputs.stored()
+        inputs.deletions = liveDeletions
+        inputs.sessionEvents = SessionEventStore.shared.events
+        inputs.diagnosticsEntries = DiagnosticsLogStore.shared.entries
+        return inputs
     }
 
     /// Where tests can hold a bundle that is made in the background.
@@ -121,15 +136,17 @@ enum DiagnosticsArchiveBuilder {
     }
 
     /// Redacting a full transcript can take seconds, so only the copy is made on the main actor. No bundle is left
-    /// behind when the calling task is cancelled or the diagnostics are deleted meanwhile.
+    /// behind when the calling task is cancelled or the diagnostics are deleted meanwhile. Each deletion applies only
+    /// to the inputs whose stores were cleared.
     @MainActor
     static func buildArchiveInBackground(
         for request: DiagnosticsArchiveRequest,
         in folder: URL? = nil,
+        inputs: Inputs? = nil,
         now: Date = Date(),
         after: @escaping @Sendable (BuildStep) async -> Void = { _ in }
     ) async throws -> URL {
-        let copied = snapshot(for: request)
+        let copied = snapshot(for: request, inputs: inputs)
         let url = try await Task.detached(priority: .userInitiated) {
             let prepared = try Self.prepareArchive(from: copied, now: now)
             await after(.redacted)
@@ -141,7 +158,9 @@ enum DiagnosticsArchiveBuilder {
             try Task.checkCancellation()
             // Diagnostics are deleted on the main actor, so nothing can come between this and the caller.
             // A deletion after the write has removed the files already.
-            guard deletions.withLock({ $0 }) == copied.deletions else { throw DiagnosticsDeletedMeanwhileError() }
+            if copied.deletions.withLock({ $0 }) != copied.deletionCount {
+                throw DiagnosticsDeletedMeanwhileError()
+            }
         } catch {
             ExportFolder.remove(url)
             throw error
@@ -152,7 +171,7 @@ enum DiagnosticsArchiveBuilder {
     /// A deletion waits for a write that has begun, and removes its files. One that came first stops the write, so
     /// deleted diagnostics never reach the disk again, also when the app ends right after.
     private static func write(_ archive: PreparedDiagnosticsArchive, in base: URL) throws -> URL {
-        func writeBundle() throws -> URL {
+        @Sendable func writeBundle() throws -> URL {
             try removeOldArchives(in: base)
             return try ExportFolder.write(in: base) { folder in
                 let bundle = folder.appendingPathComponent(archive.name, isDirectory: true)
@@ -163,9 +182,8 @@ enum DiagnosticsArchiveBuilder {
                 return bundle
             }
         }
-        guard let generation = archive.deletions else { return try writeBundle() }
-        return try deletions.withLock { count in
-            guard count == generation else { throw DiagnosticsDeletedMeanwhileError() }
+        return try archive.deletions.withLock { count in
+            guard count == archive.deletionCount else { throw DiagnosticsDeletedMeanwhileError() }
             return try writeBundle()
         }
     }
@@ -181,7 +199,8 @@ enum DiagnosticsArchiveBuilder {
             readCrashDiagnostics: sources.readCrashDiagnostics,
             systemVersion: UIDevice.current.systemVersion,
             deviceModel: UIDevice.current.model,
-            deletions: inputs == nil ? deletions.withLock { $0 } : nil
+            deletionCount: sources.deletions.withLock { $0 },
+            deletions: sources.deletions
         )
     }
 
@@ -265,22 +284,28 @@ enum DiagnosticsArchiveBuilder {
             """
         files.append(.init(name: "README.txt", data: Data(readme.utf8)))
 
-        return PreparedDiagnosticsArchive(name: name, files: files, deletions: snapshot.deletions)
+        return PreparedDiagnosticsArchive(
+            name: name, files: files, deletionCount: snapshot.deletionCount, deletions: snapshot.deletions
+        )
     }
 
-    /// Deletes everything it can and then throws when something is left. Tests pass their own `clearLog` and
-    /// `removeItem`.
+    /// Deletes everything it can and then throws when something is left. Tests pass their own values, so that they
+    /// leave the diagnostics of the app alone.
     @MainActor
     static func clearStoredDiagnostics(
         in folder: URL? = nil,
+        inputs: Inputs? = nil,
+        clearStores: @MainActor () -> Void = {
+            SessionEventStore.shared.clearAll()
+            DiagnosticsLogStore.shared.clearAll()
+            CrashDiagnosticsStore.shared.clear()
+        },
         clearLog: () throws -> Void = { try Log.clearMirroredLogs() },
         removeItem: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
     ) throws {
         // First, so that a bundle that is being made now is not handed out later.
-        deletions.withLock { $0 += 1 }
-        SessionEventStore.shared.clearAll()
-        DiagnosticsLogStore.shared.clearAll()
-        CrashDiagnosticsStore.shared.clear()
+        (inputs?.deletions ?? liveDeletions).withLock { $0 += 1 }
+        clearStores()
         var reasons: [String] = []
         do {
             try clearLog()

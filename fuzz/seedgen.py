@@ -236,7 +236,7 @@ put("ssh-packet", "gcm-bad-tag", mode(False, 2) + b"\x00" + bytes([gcm_record(IG
 put("ssh-packet", "gcm-raw", mode(False, 3) + b"\x00" + u32(32) + bytes(range(32)) + bytes(range(16)))
 put("ssh-packet", "gcm-raw-short", mode(True, 3) + b"\x00" + u32(16) + bytes(8))
 
-# ssh-kex seeds with real keys come from the seedgen Swift tool (it writes seeds/ssh-kex/*); add three classical ones here
+# The seedgen Swift tool writes ssh-kex seeds too, so a name here must not be one of its names (test_seedgen.py checks)
 def kex_frame(flags, first, second): return bytes([flags]) + struct.pack(">H", len(first)) + first + second
 
 
@@ -247,7 +247,7 @@ put("ssh-kex", "client-p521-reply", kex_frame(0, kexinit(["ecdh-sha2-nistp521"],
 put("ssh-kex", "client-rsa-reply", kex_frame(0, kexinit(["curve25519-sha256"], ["rsa-sha2-256", "ssh-ed25519"], ["aes128-gcm@openssh.com"], ["hmac-sha2-256"]), ECDH_REPLY_RSA))
 put("ssh-kex", "client-guess", kex_frame(0, GUESS_KEX, ECDH_REPLY_ED))
 put("ssh-kex", "client-openssh-hybrid", kex_frame(2, OPENSSH_KEX, HYBRID_REPLY_SHAPE))
-put("ssh-kex", "server-curve-init", kex_frame(1, kexinit(["curve25519-sha256"], ["ssh-ed25519"], ["aes128-gcm@openssh.com"], ["hmac-sha2-256"]), ECDH_INIT))
+put("ssh-kex", "server-curve-init-aes128", kex_frame(1, kexinit(["curve25519-sha256"], ["ssh-ed25519"], ["aes128-gcm@openssh.com"], ["hmac-sha2-256"]), ECDH_INIT))
 put("ssh-kex", "server-p256-init", kex_frame(1, kexinit(["ecdh-sha2-nistp256"], ["ecdsa-sha2-nistp256"], ["aes128-gcm@openssh.com"], ["hmac-sha2-256"]), b"\x1e" + s(b"\x04" + bytes(range(64)))))
 put("ssh-kex", "server-hybrid-shape", kex_frame(3, OPENSSH_KEX, HYBRID_INIT_SHAPE))
 

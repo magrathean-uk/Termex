@@ -23,12 +23,16 @@ final class ServerConnectionTestModel {
         tracker.visibleStatus(for: current)
     }
 
+    /// Returns the running test, or nil when it ended at once.
+    @discardableResult
     func start(
         _ draft: OnboardingServerDraft,
         serverID: UUID? = nil,
         savedPasswordID: String? = nil,
-        container: ModelContainer
-    ) {
+        container: ModelContainer,
+        configStorage: ConfigStorage = .standard,
+        login: @escaping ServerConnectionTest.Login = ServerConnectionTest.liveLogin
+    ) -> Task<Void, Never>? {
         task?.cancel()
         let token = tracker.begin(for: OnboardingProbeFingerprint(draft))
         if Self.usesFastUITestFailure {
@@ -36,9 +40,9 @@ final class ServerConnectionTestModel {
                 generation: token,
                 status: .failure("Connection test failed. UI test simulated failure.")
             )
-            return
+            return nil
         }
-        task = Task { [weak self] in
+        let task = Task { [weak self] in
             let status: OnboardingSSHProbeStatus
             do {
                 let host = try await ServerConnectionTest.run(
@@ -46,6 +50,8 @@ final class ServerConnectionTestModel {
                     serverID: serverID,
                     savedPasswordID: savedPasswordID,
                     container: container,
+                    configStorage: configStorage,
+                    login: login,
                     requestPassphrase: { await self?.requestPassphrase(for: $0) }
                 )
                 status = .success("Connected to \(host.username)@\(host.hostname):\(host.port).")
@@ -57,6 +63,8 @@ final class ServerConnectionTestModel {
             // Ignored when the form changed or a newer test started while this one ran.
             self?.tracker.complete(generation: token, status: status)
         }
+        self.task = task
+        return task
     }
 
     /// Call when the form changes: a result counts only for the details that were tested.

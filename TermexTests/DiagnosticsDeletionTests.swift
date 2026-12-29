@@ -10,6 +10,9 @@ final class DiagnosticsDeletionTests: XCTestCase {
 
     private let defaults = MemoryDefaults().adapter
 
+    private lazy var events = SessionEventStore(defaults: defaults)
+
+    private let inputs = DiagnosticsArchiveBuilder.Inputs()
     private var folder: URL!
 
     override func setUp() async throws {
@@ -66,14 +69,14 @@ final class DiagnosticsDeletionTests: XCTestCase {
         for held in [DiagnosticsArchiveBuilder.BuildStep.redacted, .written] {
             let gate = Gate()
             let build = Task {
-                try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder) { step in
+                try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder, inputs: inputs) { step in
                     if step == held { await gate.wait() }
                 }
             }
             await gate.waitUntilReached()
             XCTAssertEqual(try bundles().count, held == .written ? 1 : 0)
 
-            try DiagnosticsArchiveBuilder.clearStoredDiagnostics(in: folder, clearLog: {})
+            try deleteDiagnostics()
             XCTAssertEqual(try bundles(), [])
             await gate.open()
 
@@ -84,7 +87,7 @@ final class DiagnosticsDeletionTests: XCTestCase {
             XCTAssertEqual(try bundles(), [])
         }
 
-        let fresh = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder)
+        let fresh = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder, inputs: inputs)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
     }
 
@@ -93,7 +96,7 @@ final class DiagnosticsDeletionTests: XCTestCase {
         let redacted = Gate()
         let written = Gate()
         let build = Task {
-            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder) { step in
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder, inputs: inputs) { step in
                 switch step {
                 case .redacted: await redacted.wait()
                 case .written: await written.open()
@@ -101,7 +104,7 @@ final class DiagnosticsDeletionTests: XCTestCase {
             }
         }
         await redacted.waitUntilReached()
-        try DiagnosticsArchiveBuilder.clearStoredDiagnostics(in: folder, clearLog: {})
+        try deleteDiagnostics()
 
         await redacted.open()
 
@@ -110,10 +113,33 @@ final class DiagnosticsDeletionTests: XCTestCase {
         XCTAssertFalse(reachedTheDisk)
     }
 
+    func testDeletingOneStoreDoesNotCancelAnotherStoresExport() async throws {
+        let otherFolder = try makeOwnedFolder()
+        let otherInputs = DiagnosticsArchiveBuilder.Inputs()
+        let gate = Gate()
+        let build = Task {
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                for: Self.request, in: otherFolder, inputs: otherInputs
+            ) { step in
+                if step == .redacted { await gate.wait() }
+            }
+        }
+        await gate.waitUntilReached()
+        do {
+            try deleteDiagnostics()
+        } catch {
+            await gate.open()
+            throw error
+        }
+        await gate.open()
+        let exported = try await build.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exported.path))
+    }
+
     func testCancelledBundleLeavesNoFile() async throws {
         let gate = Gate()
         let build = Task {
-            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder) { step in
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request, in: folder, inputs: inputs) { step in
                 if step == .written { await gate.wait() }
             }
         }
@@ -130,22 +156,24 @@ final class DiagnosticsDeletionTests: XCTestCase {
     }
 
     func testDeletionReportsALogThatStaysAndDeletesTheRest() throws {
-        _ = try DiagnosticsArchiveBuilder.buildArchive(for: Self.request, in: folder)
+        _ = try DiagnosticsArchiveBuilder.buildArchive(for: Self.request, in: folder, inputs: inputs)
+        events.record(serverID: UUID(), kind: "old", message: "deleted too")
 
-        XCTAssertThrowsError(try DiagnosticsArchiveBuilder.clearStoredDiagnostics(in: folder, clearLog: { throw Failure() })) {
+        XCTAssertThrowsError(try deleteDiagnostics(clearLog: { throw Failure() })) {
             XCTAssertEqual(($0 as? DiagnosticsDeletionError)?.reasons, ["The app log: Not permitted."])
         }
 
+        XCTAssertEqual(events.events.map(\.kind), [])
         XCTAssertEqual(try bundles(), [])
-        XCTAssertNoThrow(try DiagnosticsArchiveBuilder.clearStoredDiagnostics(in: folder, clearLog: {}))
+        XCTAssertNoThrow(try deleteDiagnostics())
     }
 
     func testDeletionReportsABundleThatStaysAndDeletesTheRest() throws {
-        let stuck = try DiagnosticsArchiveBuilder.buildArchive(for: Self.request(scope: "stuck"), in: folder)
-        _ = try DiagnosticsArchiveBuilder.buildArchive(for: Self.request(scope: "other"), in: folder)
+        let stuck = try DiagnosticsArchiveBuilder.buildArchive(for: Self.request(scope: "stuck"), in: folder, inputs: inputs)
+        _ = try DiagnosticsArchiveBuilder.buildArchive(for: Self.request(scope: "other"), in: folder, inputs: inputs)
 
         XCTAssertThrowsError(
-            try DiagnosticsArchiveBuilder.clearStoredDiagnostics(in: folder, clearLog: {}, removeItem: { item in
+            try deleteDiagnostics(removeItem: { item in
                 if item == stuck.deletingLastPathComponent() { throw Failure() }
                 try FileManager.default.removeItem(at: item)
             })
@@ -154,8 +182,18 @@ final class DiagnosticsDeletionTests: XCTestCase {
         }
 
         XCTAssertEqual(try bundles(), [stuck.lastPathComponent])
-        XCTAssertNoThrow(try DiagnosticsArchiveBuilder.clearStoredDiagnostics(in: folder, clearLog: {}))
+        XCTAssertNoThrow(try deleteDiagnostics())
         XCTAssertEqual(try bundles(), [])
+    }
+
+    /// Deletes what this test made. The events, log and bundles of the app that runs the tests stay.
+    private func deleteDiagnostics(
+        clearLog: () throws -> Void = {},
+        removeItem: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+    ) throws {
+        try DiagnosticsArchiveBuilder.clearStoredDiagnostics(
+            in: folder, inputs: inputs, clearStores: { events.clearAll() }, clearLog: clearLog, removeItem: removeItem
+        )
     }
 
     private static let request = request(scope: "app")
