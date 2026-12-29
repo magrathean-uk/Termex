@@ -46,6 +46,8 @@ enum SnippetPlaceholders {
     }
 
     private static func parts(of command: String) -> [Part] {
+        // Both ordinary and escaped placeholders need an opening brace.
+        guard command.utf8.contains(0x7B) else { return command.isEmpty ? [] : [.text(command)] }
         let characters = Array(command)
         var parts: [Part] = []
         var text = ""
