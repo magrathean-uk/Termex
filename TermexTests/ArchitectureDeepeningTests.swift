@@ -177,7 +177,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 snapshot: ServerSnapshot(server: server),
                 context: context,
                 keyResolver: resolver,
-                secureStore: store.adapter
+                secureStore: store.adapter,
+                configStorage: makeSSHConfigFixture().storage
             )
             XCTFail("An unreadable key must fail the connection")
         } catch let AuthResolutionError.keyUnreadable(failures) {
@@ -235,7 +236,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
             snapshot: snapshot,
             context: context,
             keyResolver: resolver,
-            secureStore: store.adapter
+            secureStore: store.adapter,
+            configStorage: makeSSHConfigFixture().storage
         )
 
         guard case .keys(let materials) = plan.auth else { return XCTFail("Expected key authentication.") }
@@ -258,7 +260,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 snapshot: snapshot,
                 context: context,
                 keyResolver: resolver,
-                secureStore: store.adapter
+                secureStore: store.adapter,
+                configStorage: makeSSHConfigFixture().storage
             )
             XCTFail("Expected failure")
         } catch let AuthResolutionError.keyUnreadable(failures) {
@@ -281,7 +284,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 snapshot: snapshot,
                 context: context,
                 keyResolver: dismissing,
-                secureStore: store.adapter
+                secureStore: store.adapter,
+                configStorage: makeSSHConfigFixture().storage
             )
             XCTFail("Expected failure")
         } catch let AuthResolutionError.keyUnreadable(failures) {
@@ -294,7 +298,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
             snapshot: snapshot,
             context: context,
             keyResolver: answering,
-            secureStore: store.adapter
+            secureStore: store.adapter,
+            configStorage: makeSSHConfigFixture().storage
         )
         guard case .keys(let materials) = plan.auth else { return XCTFail("Expected key authentication.") }
         XCTAssertFalse(materials.isEmpty)
@@ -312,7 +317,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
             snapshot: snapshot,
             context: context,
             keyResolver: resolver,
-            secureStore: store.adapter
+            secureStore: store.adapter,
+            configStorage: makeSSHConfigFixture().storage
         )
 
         guard case .password(let password) = plan.auth else { return XCTFail("Expected the configured password.") }
@@ -331,7 +337,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 snapshot: snapshot,
                 context: context,
                 keyResolver: resolver,
-                secureStore: store.adapter
+                secureStore: store.adapter,
+                configStorage: makeSSHConfigFixture().storage
             )
             XCTFail("Expected failure")
         } catch AuthResolutionError.keyUnreadable {

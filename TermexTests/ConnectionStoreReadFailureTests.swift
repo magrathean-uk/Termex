@@ -57,6 +57,12 @@ final class ConnectionStoreReadFailureTests: XCTestCase {
     }
 
     private let store = SecretStore()
+    private var sshConfig: SSHConfigFixture!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        sshConfig = try makeSSHConfigFixture()
+    }
 
     private func makeContext() throws -> ModelContext {
         let schema = Schema([
@@ -87,7 +93,8 @@ final class ConnectionStoreReadFailureTests: XCTestCase {
             context: source,
             keyResolver: KeyMaterialResolver(secureStore: store.adapter) { _ in nil },
             secureStore: store.adapter,
-            agentForwardingDefault: agentForwarding
+            agentForwardingDefault: agentForwarding,
+            configStorage: sshConfig.storage
         )
     }
 
@@ -163,17 +170,9 @@ final class ConnectionStoreReadFailureTests: XCTestCase {
     }
 
     func testAutoStillOffersAKeyFileOfTheConfigWhenStoredKeysCannotBeRead() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: folder)
-        }
-        let keyURL = folder.appendingPathComponent("deploy_key")
+        let keyURL = sshConfig.folder.appendingPathComponent("deploy_key")
         try KeyGenerator.generateEd25519(name: "deploy").privateKey.write(to: keyURL)
-        let configURL = folder.appendingPathComponent("config")
-        try "Host keys.example\n  IdentityFile \(keyURL.path)\n".write(to: configURL, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: configURL)
+        try sshConfig.importConfig("Host keys.example\n  IdentityFile \(keyURL.path)\n")
         let context = try makeContext()
         let server = keyServer(.auto)
         server.passwordKeychainID = "password"
@@ -205,18 +204,12 @@ final class ConnectionStoreReadFailureTests: XCTestCase {
     }
 
     func testFailedReadsForAProxyJumpHostAreReported() async throws {
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try """
+        try sshConfig.importConfig("""
         Host target.example
           ProxyJump bastion.example
         Host bastion.example
           IdentityFile ~/.ssh/bastion_key
-        """.write(to: configURL, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: configURL)
+        """)
         let context = try makeContext()
         let server = ServerProfile(name: "target", hostname: "target.example", username: "deploy", passwordKeychainID: "password")
         server.authModeRaw = AuthMode.password.rawValue

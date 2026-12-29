@@ -81,9 +81,9 @@ final class SSHConfigHostsViewModel {
         }
     }
 
-    func clear(in context: ModelContext) {
+    func clear(in context: ModelContext, storage: ConfigStorage = .standard) {
         do {
-            changeMessage = try ConfigStore.clearConfig(in: context)
+            changeMessage = try ConfigStore.clearConfig(in: context, storage: storage)
         } catch {
             errorMessage = UserFacingMessage.config(error)
             return

@@ -663,11 +663,14 @@ func resolveSavedConfig(
 /// new config never sends a saved password to another host. The config fills in what is left open:
 /// the address behind an alias that is saved as the host name, and the port while the saved one is
 /// 22, which is also what a server has whose port nobody entered.
-func resolveConfig(for server: ServerSnapshot) throws -> ResolvedHostConfig? {
+func resolveConfig(
+    for server: ServerSnapshot,
+    configStorage: ConfigStorage = .standard
+) throws -> ResolvedHostConfig? {
     do {
         return try resolveConfig(
             name: server.name, hostname: server.hostname, port: server.port, username: server.username
-        ) { try ConfigStore.resolveHost($0, savedPort: server.port) }
+        ) { try ConfigStore.resolveHost($0, savedPort: server.port, storage: configStorage) }
     } catch ConfigStoreError.missingBookmark {
         return nil
     }
@@ -966,10 +969,11 @@ private struct ConfiguredJumpHost {
 private func resolveConfiguredJumpHost(
     _ token: String,
     profiles: [ServerProfile],
-    fallbackUsername: String
+    fallbackUsername: String,
+    configStorage: ConfigStorage
 ) throws -> ConfiguredJumpHost {
     let parsed = parseProxyJumpToken(token)
-    let configHost = try ConfigStore.resolveHost(parsed.host)
+    let configHost = try ConfigStore.resolveHost(parsed.host, storage: configStorage)
     let username = parsed.user ?? configHost?.user
     var host = SSHHost(
         hostname: configHost?.hostName ?? parsed.host,
@@ -986,12 +990,15 @@ private func resolveConfiguredJumpHost(
     }
     if let profile {
         host.username = profile.username
-    } else if let id = SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: profiles),
-              let named = profiles.first(where: { $0.id == id }) {
+    } else if let id = SSHConfigImportSupport.resolveJumpHostID(
+        from: [token],
+        availableServers: profiles,
+        configLookup: { try? ConfigStore.resolveHost($0, storage: configStorage) }
+    ), let named = profiles.first(where: { $0.id == id }) {
         // Linked as the import links it. It is reached where a login to that server goes, so its
         // credentials are not offered to another host.
         let server = ServerSnapshot(server: named)
-        let config = try resolveConfig(for: server)
+        let config = try resolveConfig(for: server, configStorage: configStorage)
         return ConfiguredJumpHost(
             host: resolvedEndpoint(of: server, config: config),
             config: config,
@@ -1046,6 +1053,7 @@ func resolveProxyHops(
     keyResolver: KeyMaterialResolver,
     secureStore: SecureStoreAdapter = .live,
     typedPasswords: [JumpHostLogin: String] = [:],
+    configStorage: ConfigStorage = .standard,
     visited: Set<UUID> = [],
     visitedEndpoints: [SSHHost] = []
 ) async throws -> ProxyHopsOutcome {
@@ -1071,7 +1079,9 @@ func resolveProxyHops(
     }
     let profiles = tokens.isEmpty ? [] : try context.savedServers()
     var jumpHosts = try tokens.map {
-        try resolveConfiguredJumpHost($0, profiles: profiles, fallbackUsername: server.username)
+        try resolveConfiguredJumpHost(
+            $0, profiles: profiles, fallbackUsername: server.username, configStorage: configStorage
+        )
     }
     // `Host *` with `ProxyJump bastion` also names the bastion for itself: the list ends there.
     if let own = jumpHosts.firstIndex(where: { isSameEndpoint($0.host, ownEndpoint) }) {
@@ -1088,7 +1098,7 @@ func resolveProxyHops(
         }
 
         let jumpSnapshot = ServerSnapshot(server: jumpServer)
-        let jumpConfig = try resolveConfig(for: jumpSnapshot)
+        let jumpConfig = try resolveConfig(for: jumpSnapshot, configStorage: configStorage)
         let jumpProxyOutcome = try await resolveProxyHops(
             from: jumpConfig,
             server: jumpSnapshot,
@@ -1096,6 +1106,7 @@ func resolveProxyHops(
             keyResolver: keyResolver,
             secureStore: secureStore,
             typedPasswords: typedPasswords,
+            configStorage: configStorage,
             visited: visited,
             visitedEndpoints: visitedEndpoints
         )
@@ -1155,6 +1166,7 @@ func resolveProxyHops(
                 keyResolver: keyResolver,
                 secureStore: secureStore,
                 typedPasswords: typedPasswords,
+                configStorage: configStorage,
                 visited: visited,
                 visitedEndpoints: visitedEndpoints
             )

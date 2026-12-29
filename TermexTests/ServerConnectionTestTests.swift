@@ -73,6 +73,7 @@ final class ServerConnectionTestTests: XCTestCase {
             savedPasswordID: "saved",
             container: container,
             secureStore: storeWithSavedPassword,
+            configStorage: makeSSHConfigFixture().storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { _ in nil }
         )
@@ -94,6 +95,7 @@ final class ServerConnectionTestTests: XCTestCase {
             savedPasswordID: "saved",
             container: try makeContainer(),
             secureStore: storeWithSavedPassword,
+            configStorage: makeSSHConfigFixture().storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { _ in nil }
         )
@@ -121,6 +123,7 @@ final class ServerConnectionTestTests: XCTestCase {
                 draft: draft(password: "typed"),
                 container: try makeContainer(),
                 secureStore: storeWithSavedPassword,
+                configStorage: makeSSHConfigFixture().storage,
                 login: { _, _, _, _, _, progress in
                     progress(.authenticating)
                     throw SSHCoreError.connectionLost
@@ -176,6 +179,7 @@ final class ServerConnectionTestTests: XCTestCase {
                 presenceStatus: { ["server-key", "jump-key"].contains($0) ? .present : .missing },
                 save: { _, _ in }, delete: { _ in }
             ),
+            configStorage: makeSSHConfigFixture().storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { prompt in
                 await prompts.record(prompt.keychainID)
@@ -196,19 +200,14 @@ final class ServerConnectionTestTests: XCTestCase {
 
     /// The saved server uses its own jump host and not the one of the SSH config.
     func testJumpHostOfTheFormReplacesTheRouteOfTheConfig() async throws {
-        let config = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try """
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("""
         Host prod.example.com
           ProxyJump other
         Host other
           HostName other.example.com
           User ops
-        """.write(to: config, atomically: true, encoding: .utf8)
-        defer {
-            try? FileManager.default.removeItem(at: config)
-            ConfigStore.clearBookmark()
-        }
-        try ConfigStore.saveBookmark(for: config)
+        """)
         let recorder = LoginRecorder()
 
         _ = try await ServerConnectionTest.run(
@@ -218,6 +217,7 @@ final class ServerConnectionTestTests: XCTestCase {
             )),
             container: try makeContainer(),
             secureStore: storeWithSavedPassword,
+            configStorage: sshConfig.storage,
             login: { host, authentication, hops, _, _, _ in await recorder.record(host, authentication, hops) },
             requestPassphrase: { _ in nil }
         )

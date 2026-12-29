@@ -62,6 +62,7 @@ enum ServerConnectionTest {
         savedPasswordID: String? = nil,
         container: ModelContainer,
         secureStore: SecureStoreAdapter = .live,
+        configStorage: ConfigStorage = .standard,
         login: Login = Self.liveLogin,
         requestPassphrase: @escaping (KeyPrompt) async -> String?
     ) async throws -> SSHHost {
@@ -125,7 +126,8 @@ enum ServerConnectionTest {
                 snapshot: snapshot,
                 context: context,
                 keyResolver: KeyMaterialResolver(requestPassphrase),
-                secureStore: store
+                secureStore: store,
+                configStorage: configStorage
             )
             let (defaults, timeouts) = await MainActor.run {
                 let settings = AppSettings.shared

@@ -657,42 +657,27 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
     }
 
     func testRejectedImportKeepsTheCurrentConfigAndLeavesNoCopy() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let config = directory.appendingPathComponent("config")
-        try "Host prod\n  HostName prod.internal\n".write(to: config, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: config)
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("Host prod\n  HostName prod.internal\n")
 
         let marker = "synthetic-file-body"
         let label = "OPENSSH PRIVATE KEY"
         for text in ["-----BEGIN \(label)-----\n\(marker)\n-----END \(label)-----\n", "# \(marker)\n", "User \(marker)\n"] {
-            let rejected = directory.appendingPathComponent("rejected")
-            try text.write(to: rejected, atomically: true, encoding: .utf8)
-            XCTAssertThrowsError(try ConfigStore.saveBookmark(for: rejected), text)
+            let rejected = try sshConfig.writeSource(text)
+            XCTAssertThrowsError(try ConfigStore.saveBookmark(for: rejected, storage: sshConfig.storage), text)
         }
 
-        XCTAssertEqual(try ConfigStore.resolveHost("prod")?.hostName, "prod.internal")
-        let stored = try XCTUnwrap(
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ).appendingPathComponent("SSHConfig", isDirectory: true)
+        XCTAssertEqual(try ConfigStore.resolveHost("prod", storage: sshConfig.storage)?.hostName, "prod.internal")
+        let stored = sshConfig.storage.directory
         for file in try FileManager.default.contentsOfDirectory(at: stored, includingPropertiesForKeys: nil) {
             XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(marker), file.lastPathComponent)
         }
     }
 
     func testSSHConfigImportSurvivesOriginalFolderRemoval() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let sshConfig = try makeSSHConfigFixture()
+        let directory = sshConfig.folder.appendingPathComponent("picked", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: directory)
-        }
 
         let included = directory.appendingPathComponent("hosts.conf")
         try """
@@ -707,10 +692,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         Include hosts.conf
         """.write(to: config, atomically: true, encoding: .utf8)
 
-        try ConfigStore.saveBookmark(for: directory)
-        try? FileManager.default.removeItem(at: directory)
+        try ConfigStore.saveBookmark(for: directory, storage: sshConfig.storage)
+        try FileManager.default.removeItem(at: directory)
 
-        let host = try XCTUnwrap(ConfigStore.resolveHost("prod"))
+        let host = try XCTUnwrap(ConfigStore.resolveHost("prod", storage: sshConfig.storage))
         XCTAssertEqual(host.hostName, "prod.internal")
         XCTAssertEqual(host.user, "deploy")
         XCTAssertEqual(host.port, 2201)
@@ -788,20 +773,15 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
     }
 
     func testJumpHostKnownOnlyToTheConfigIsOfferedTheKeyCertificate() async throws {
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try """
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyJump bastion
         Host bastion
           HostName bastion.example
           IdentityFile ~/.ssh/bastion_key
-        """.write(to: configURL, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: configURL)
+        """)
 
         let context = ModelContext(try makeContainer())
         let certificate = try makeCertificateRecord(serial: 1, hours: -1 ..< 1, signer: "ca")
@@ -815,10 +795,11 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             server: ServerProfile(name: "target", hostname: "target.example", username: "deploy")
         )
         let outcome = try await resolveProxyHops(
-            from: resolveConfig(for: server),
+            from: resolveConfig(for: server, configStorage: sshConfig.storage),
             server: server,
             context: context,
-            keyResolver: KeyMaterialResolver(secureStore: makeKeyStore()) { _ in nil }
+            keyResolver: KeyMaterialResolver(secureStore: makeKeyStore()) { _ in nil },
+            configStorage: sshConfig.storage
         )
 
         guard case .keys(let materials)? = outcome.hops.first?.authentication else {
@@ -848,7 +829,8 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(
             SSHConfigImportSupport.resolveJumpHostID(
                 from: ["deploy@jump.example.com:2200"],
-                availableServers: servers
+                availableServers: servers,
+                configLookup: { _ in nil }
             ),
             targetID
         )
@@ -867,7 +849,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         ]
 
         func resolve(_ token: String, _ candidates: [ServerProfile] = servers) -> UUID? {
-            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates)
+            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates, configLookup: { _ in nil })
         }
 
         // Same hostname, user and port pick the matching profile (case-insensitive host, exact user).
@@ -908,19 +890,19 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             ServerProfile(id: lowerID, name: "Lower", hostname: "bastion.example.com", port: 2222, username: "deploy"),
         ]
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts, configLookup: { _ in nil }),
             lowerID
         )
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts, configLookup: { _ in nil }),
             upperID
         )
 
         let nameless = [ServerProfile(name: "", hostname: "db.example.com", port: 22, username: "bob")]
-        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless))
-        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless, configLookup: { _ in nil }))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless, configLookup: { _ in nil }))
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless, configLookup: { _ in nil }),
             nameless[0].id
         )
     }
@@ -931,15 +913,16 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         let jumpID = UUID(uuidString: "66666666-6666-6666-6666-666666666661")!
         let servers = [ServerProfile(id: jumpID, name: "Jump", hostname: "jump.example.com", port: 22, username: "ops")]
 
-        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers), .noProxyJump)
-        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers, configLookup: { _ in nil }), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers, configLookup: { _ in nil }), .noProxyJump)
         XCTAssertEqual(
-            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers),
+            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers, configLookup: { _ in nil }),
             .resolved(jumpID)
         )
         let unresolved = SSHConfigImportSupport.jumpHostResolution(
             from: ["root@other.example.com:2200"],
-            availableServers: servers
+            availableServers: servers,
+            configLookup: { _ in nil }
         )
         XCTAssertEqual(unresolved, .unresolved("root@other.example.com:2200"))
         XCTAssertEqual(unresolved.unresolvedMessage?.contains("root@other.example.com:2200"), true)
