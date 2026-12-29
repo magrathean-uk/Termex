@@ -82,6 +82,8 @@ release metadata, not here.
   startup snippet that still needs a value is not sent, and the app says which value is missing.
 - Demo mode keeps your edits and uploads when setting up its sample files was interrupted, and adds only what is missing.
   If that fails, the demo terminal, Files and transfers say so and try again.
+- When the samples cannot be removed, Demo Mode stays on and says so, and nothing is lost: samples, workspaces and the
+  last opened screen stay as they were until Exit Demo Mode works.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
 
