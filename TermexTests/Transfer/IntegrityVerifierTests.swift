@@ -66,14 +66,21 @@ final class IntegrityVerifierTests: XCTestCase {
     }
 
     func testCanVerifyNeedsAHashToolAndAVisiblePath() async throws {
-        for (exitStatus, expected) in [(Int32(0), true), (Int32(127), false)] {
-            let executor = MockRemoteCommandExecutor(stdout: Data(), exitStatus: exitStatus)
+        let sha256sum = "test -r '/srv/a'\"'\"'b' && sha256sum /dev/null"
+        // macOS has shasum only.
+        let shasum = "test -r '/srv/a'\"'\"'b' && shasum -a 256 /dev/null"
+        let cases: [(exitStatuses: [Int32], expected: Bool, commands: [String])] = [
+            ([0], true, [sha256sum]),
+            ([127, 0], true, [sha256sum, shasum]),
+            ([127, 127], false, [sha256sum, shasum]),
+        ]
+        for (exitStatuses, expected, commands) in cases {
+            let executor = MockRemoteCommandExecutor(stdout: Data(), exitStatuses: exitStatuses)
 
             let canVerify = try await IntegrityVerifier(commandExecutor: executor).canVerify(remotePath: "/srv/a'b")
 
-            XCTAssertEqual(canVerify, expected)
-            XCTAssertEqual(executor.commands.first, "test -r '/srv/a'\"'\"'b' && sha256sum /dev/null")
-            XCTAssertEqual(executor.commands.count, expected ? 1 : 2, "macOS has shasum only")
+            XCTAssertEqual(canVerify, expected, "Exit statuses \(exitStatuses)")
+            XCTAssertEqual(executor.commands, commands, "Exit statuses \(exitStatuses)")
         }
     }
 
@@ -134,14 +141,20 @@ private struct ThrowingExecutor: RemoteCommandExecuting {
 private final class MockRemoteCommandExecutor: RemoteCommandExecuting, @unchecked Sendable {
     var commands: [String] = []
     let stdout: Data
-    let exitStatus: Int32
+    /// One for each call in order. The last one also answers every later call.
+    let exitStatuses: [Int32]
 
-    init(stdout: Data, exitStatus: Int32 = 0) {
+    init(stdout: Data, exitStatuses: [Int32]) {
         self.stdout = stdout
-        self.exitStatus = exitStatus
+        self.exitStatuses = exitStatuses
+    }
+
+    convenience init(stdout: Data, exitStatus: Int32 = 0) {
+        self.init(stdout: stdout, exitStatuses: [exitStatus])
     }
 
     func execute(_ command: String) async throws -> RemoteCommandResult {
+        let exitStatus = exitStatuses[min(commands.count, exitStatuses.count - 1)]
         commands.append(command)
         return RemoteCommandResult(stdout: stdout, stderr: Data(), exitStatus: exitStatus)
     }
