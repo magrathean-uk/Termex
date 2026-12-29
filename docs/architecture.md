@@ -23,6 +23,27 @@
 5. `KnownHostsPromptCoordinator` serializes host-key trust prompts while `KnownHostsStore` enforces trust at the SSH layer.
 6. `DiagnosticsArchiveBuilder` and `TermexArchiveTransfer` package support and migration data.
 
+## Held text in Force Line Mode
+
+Force Line Mode holds typed and pasted text until Return. The key tray always says that it holds text, but shows the
+text only after a tap on Show Text, because it can be a password. That request counts for one held line
+(`HeldTextReveal` in `ExtraKeysView.swift`).
+
+| What happens | The held text on screen |
+| --- | --- |
+| Text is typed or pasted | Hidden, with a Show Text button. A line that is already shown stays shown. |
+| Show Text is held down | No change until the finger lifts. |
+| The finger lifts on the button | Shown, or hidden again with Hide Text. |
+| The finger leaves the button before it lifts | No change. |
+| The keyboard goes down or comes back | No change: shown text stays shown and hidden text stays hidden. |
+| Return finds no connection, or a Tab or arrow key is dropped | No change, because the line is still held. |
+| Return, Esc, a control key or Backspace empties the line | Gone, with its button. The next line starts hidden. |
+| The app leaves the front | No change: shown text stays shown. With App Lock on, the lock cover hides the whole window. |
+| The user leaves the terminal or chooses another workspace pane | Hidden on return. The line itself is kept. |
+
+`TerminalInputSessionTests` covers the rule for each line, and `testHeldTerminalTextStaysPrivateUntilRevealed` the
+button, the keyboard and the next line in Demo Mode.
+
 ## Local builds
 
 The everyday commands are in [AGENTS.md](../AGENTS.md#build-and-test). The [runbook](development/runbook.md)

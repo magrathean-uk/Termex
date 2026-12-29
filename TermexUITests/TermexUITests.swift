@@ -950,14 +950,28 @@ final class TermexUITests: XCTestCase {
         XCTAssertFalse(preview.exists)
         XCTAssertEqual(status.label, "Line mode: holding input, sent on Return")
 
-        // Return releases the line and removes both its preview and its reveal control.
-        reveal.tap()
+        // A press that is held and lifted on the button counts once. Text that is shown stays through a focus change.
+        reveal.press(forDuration: 1)
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         XCTAssertEqual(preview.label, message)
+        hideKeyboard.tap()
+        XCTAssertTrue(waitForKeyboard(false, in: app))
+        XCTAssertEqual(preview.label, message)
+        terminal.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+        XCTAssertEqual(preview.label, message)
+
+        // Return releases the line and removes both its preview and its reveal control.
         app.typeText("\n")
         XCTAssertTrue(waitForVisibility(of: reveal, visible: false))
         XCTAssertFalse(preview.exists)
         XCTAssertEqual(status.label, "Line mode: input sent on Return")
+
+        // The next line starts private, although the one before it was shown.
+        app.typeText("fixture-next")
+        XCTAssertTrue(waitForVisibility(of: reveal, visible: true))
+        XCTAssertEqual(reveal.label, "Show Text")
+        XCTAssertFalse(preview.exists)
     }
 
     @MainActor

@@ -169,7 +169,8 @@ release metadata, not here.
 - An extra-key tap works immediately after scrolling cancels a held key.
 - When a server copies text to the clipboard, Termex shows what was copied and lets you clear it.
 - Force Line Mode: Tab no longer clears the line, Backspace removes a whole emoji or accented letter, also when one part
-  was typed and the other pasted, and the key tray shows the held lines.
+  was typed and the other pasted, and the key tray shows the held lines. Show Text counts for the line on screen only,
+  so the next one, which can be a password, starts hidden.
 - Transcript search keeps your query when you close it and finds matches in text that remains after the start of a line
   has been trimmed.
 - One very large piece of output, such as a big local file, no longer empties the transcript. Its newest part stays.
