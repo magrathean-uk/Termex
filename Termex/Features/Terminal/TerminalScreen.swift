@@ -89,8 +89,8 @@ struct TerminalSessionScreen: View {
     @State private var showingKeyDeployment = false
     @State private var showingShellIntegrationOffer = false
     @State private var uploadCoordinator = UploadPickerCoordinator()
-    @State private var exportURL: URL?
-    @State private var isPreparingDiagnostics = false
+    /// The transcript or the diagnostics bundle that is shared or being prepared.
+    @State private var export = ShareExport()
     @State private var webPreviewRequest: WebPreviewRequest?
     @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
@@ -458,12 +458,12 @@ struct TerminalSessionScreen: View {
         .overlay(alignment: .top) { diagnosticsProgress }
         .sheet(
             isPresented: Binding(
-                get: { exportURL != nil },
-                set: { if !$0 { cleanupExportURL() } }
+                get: { export.url != nil },
+                set: { if !$0 { export.finishSharing() } }
             )
         ) {
-            if let exportURL {
-                ActivityView(activityItems: [exportURL])
+            if let url = export.url {
+                ActivityView(activityItems: [url])
                     .ignoresSafeArea()
             }
         }
@@ -483,7 +483,7 @@ struct TerminalSessionScreen: View {
 
     @ViewBuilder
     private var diagnosticsProgress: some View {
-        if isPreparingDiagnostics {
+        if export.isPreparing {
             ProgressView("Preparing diagnostics…")
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -523,7 +523,7 @@ struct TerminalSessionScreen: View {
         viewModel.hasOpenPrompt || showingForwards || showingSnippets || snippetToFill != nil || showingConnectionReport
             || showingSearch || showingActions || showingPalette || paletteDestination != nil
             || showingTransfersSheet || showingUploadImporter || showingRemoteFiles
-            || showingKeyDeployment || showingShellIntegrationOffer || exportURL != nil
+            || showingKeyDeployment || showingShellIntegrationOffer || export.url != nil
             || webPreviewRequest != nil || uploadCoordinator.prompt != nil
     }
 
@@ -544,7 +544,7 @@ struct TerminalSessionScreen: View {
         else if showingConnectionReport { showingConnectionReport = false }
         else if showingPalette { showingPalette = false }
         else if showingActions { showingActions = false }
-        else if exportURL != nil { cleanupExportURL() }
+        else if export.url != nil { export.finishSharing() }
         else if showingUploadImporter { showingUploadImporter = false }
     }
 
@@ -691,6 +691,7 @@ struct TerminalSessionScreen: View {
     /// Leaves this window's view only. The session, and any tmux session on the server, keep running.
     private func backToLibrary() {
         guard !isClosing else { return }
+        export.cancelPreparation()
         RootRoutePersistence.clear(scene: sceneID)
         dismiss()
         closeNavigation?()
@@ -700,6 +701,7 @@ struct TerminalSessionScreen: View {
     private func disconnectAndClose() {
         guard !isClosing else { return }
         isClosing = true
+        export.cancelPreparation()
         ShortcutSnippetDelivery.abandon(for: viewModel.server)
         // Otherwise the next launch opens this server and connects again.
         RootRoutePersistence.clear(scene: sceneID)
@@ -729,37 +731,25 @@ struct TerminalSessionScreen: View {
             .replacingOccurrences(of: ":", with: "-")
 
         do {
-            exportURL = try TranscriptExport.write(transcript, fileName: "\(safeServerName)-transcript.txt")
+            export.share(try TranscriptExport.write(transcript, fileName: "\(safeServerName)-transcript.txt"))
         } catch {
             viewModel.errorMessage = "Failed to export transcript: \(error.localizedDescription)"
         }
     }
 
     private func prepareDiagnosticsExport() {
-        guard !isPreparingDiagnostics else { return }
-        isPreparingDiagnostics = true
-        Task {
-            defer { isPreparingDiagnostics = false }
-            do {
-                exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
-                    for: DiagnosticsArchiveRequest(
-                        scopeName: viewModel.server.displayName,
-                        serverID: viewModel.server.id,
-                        connectionReport: viewModel.connectionReport,
-                        transcript: viewModel.terminalController.exportTranscript()
-                    )
+        export.prepare { [viewModel] in
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                for: DiagnosticsArchiveRequest(
+                    scopeName: viewModel.server.displayName,
+                    serverID: viewModel.server.id,
+                    connectionReport: viewModel.connectionReport,
+                    transcript: viewModel.terminalController.exportTranscript()
                 )
-            } catch {
-                viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
-            }
+            )
+        } onFailure: { [viewModel] error in
+            viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
         }
-    }
-
-    private func cleanupExportURL() {
-        if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
-        }
-        exportURL = nil
     }
 }
 
