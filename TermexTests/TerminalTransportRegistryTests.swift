@@ -11,40 +11,38 @@ final class TerminalTransportRegistryTests: XCTestCase {
         XCTAssertEqual(registry.transport(for: server).kind, .ssh)
     }
 
-    func testLocalTransportSessionStreamsPromptAndCommandOutput() async throws {
-        let session = LocalTerminalTransportSession(rootURL: try makeRoot(), username: "tester")
-        var iterator = session.output.makeAsyncIterator()
-
-        let greeting = await iterator.next()
-        try await session.send("pwd\r")
-        var chunks: [[UInt8]] = []
-        for _ in 0..<6 {
-            if let chunk = await iterator.next() {
-                chunks.append(chunk)
-            }
+    /// Everything the session wrote, however it was split up. The stream ends with the session, so missing
+    /// output fails the comparison instead of waiting for ever.
+    private func allOutput(closing session: LocalTerminalTransportSession) async -> String {
+        await session.close()
+        var bytes: [UInt8] = []
+        for await chunk in session.output {
+            bytes.append(contentsOf: chunk)
         }
+        return String(decoding: bytes, as: UTF8.self)
+    }
 
-        XCTAssertEqual(String(decoding: greeting ?? [], as: UTF8.self), "Termex local terminal\r\n~$ ")
-        XCTAssertEqual(String(decoding: chunks.flatMap { $0 }, as: UTF8.self), "pwd\r\n~\r\n~$ ")
+    func testLocalTransportSessionStreamsPromptAndCommandOutput() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
+
+        try await session.send("pwd\r")
+
+        let output = await allOutput(closing: session)
+        XCTAssertEqual(output, "Termex local terminal\r\n~$ pwd\r\n~\r\n~$ ")
     }
 
     func testLocalTransportDropsKnownEscapeSequencesInsteadOfTypingPrintableTail() async throws {
-        let session = LocalTerminalTransportSession(rootURL: try makeRoot(), username: "tester")
-        var iterator = session.output.makeAsyncIterator()
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = LocalTerminalTransportSession(rootURL: root, username: "tester")
 
-        _ = await iterator.next()
         try await session.send(Data([0x1B, 0x5B, 0x41]))
         try await session.send("pwd\r")
-        var chunks: [[UInt8]] = []
-        for _ in 0..<6 {
-            if let chunk = await iterator.next() {
-                chunks.append(chunk)
-            }
-        }
 
-        let output = String(decoding: chunks.flatMap { $0 }, as: UTF8.self)
-        XCTAssertFalse(output.contains("[A"))
-        XCTAssertEqual(output, "pwd\r\n~\r\n~$ ")
+        let output = await allOutput(closing: session)
+        XCTAssertEqual(output, "Termex local terminal\r\n~$ pwd\r\n~\r\n~$ ")
     }
 
     func testLocalTransportPreservesUnicodeAcrossByteBoundaries() async throws {

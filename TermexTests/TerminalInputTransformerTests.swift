@@ -351,14 +351,17 @@ final class TerminalInputTransformerTests: XCTestCase {
             for bracketedAtEnter in [false, true] {
                 let expected = (bracketedAtEnter ? bracket("a\rb") : Array("a\rb".utf8)) + [0x0D]
                 var pasted = TerminalInputModifierState()
-                _ = TerminalInputRouter.applyPaste(
+                let mode = "bracketed at paste \(bracketedAtPaste), at Enter \(bracketedAtEnter)"
+                let sentByPaste = TerminalInputRouter.applyPaste(
                     TerminalPaste(text: "a\nb", bracketed: bracketedAtPaste), state: &pasted, settings: lineMode
                 )
-                XCTAssertEqual(typed([0x0D], &pasted, bracketedPaste: bracketedAtEnter), expected)
+                XCTAssertEqual(Array(sentByPaste), [], "the paste went out before Enter, \(mode)")
+                XCTAssertEqual(typed([0x0D], &pasted, bracketedPaste: bracketedAtEnter), expected, mode)
 
                 var arrivedAsInput = TerminalInputModifierState()
-                _ = typed(inBand, &arrivedAsInput, bracketedPaste: bracketedAtPaste)
-                XCTAssertEqual(typed([0x0D], &arrivedAsInput, bracketedPaste: bracketedAtEnter), expected)
+                let sentAsInput = typed(inBand, &arrivedAsInput, bracketedPaste: bracketedAtPaste)
+                XCTAssertEqual(sentAsInput, [], "the paste in the input went out before Enter, \(mode)")
+                XCTAssertEqual(typed([0x0D], &arrivedAsInput, bracketedPaste: bracketedAtEnter), expected, mode)
             }
         }
     }
