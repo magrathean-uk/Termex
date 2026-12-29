@@ -136,7 +136,7 @@ TERMEX_VM_ROOT=/absolute/path/to/termex-vms TERMEX_VM_LIST="debian fedora alma o
   scripts/bootstrap_vm_fixtures.sh
 ```
 
-`scripts/preflight_vm_fixtures.sh` checks the machines without starting them. The machines keep their Colima and Docker state in `COLIMA_HOME` and `DOCKER_CONFIG`, which must be set.
+`scripts/preflight_vm_fixtures.sh` checks the machines without starting them. The machines keep their Colima and Docker state in `COLIMA_HOME` and `DOCKER_CONFIG`, which must be set. If preflight reports outdated generated assets, regenerate the affected fixtures with the generator's `--generate-only` and `--vm-list` flags. Shared fixture repair preserves the other machines' logins. Existing Docker images and containers with an outdated generation are kept for you to review and refresh in the routed Docker environment.
 
 The full gate uses the same login matrix for UI and live file transfer tests. Set `TERMEX_VM_LOGIN_JSON` to use a file other than `login.json` under `TERMEX_VM_ROOT`. The VM UI runner passes each machine's settings directly to Xcode and leaves the standalone live UI fixture file intact.
 
