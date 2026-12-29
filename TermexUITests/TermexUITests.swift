@@ -44,7 +44,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(importedItem(named: keyName, in: app).waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: keyName, in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -160,7 +160,7 @@ final class TermexUITests: XCTestCase {
         let importButton = onboardingDestinationImportKeyButton(in: app)
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
-        XCTAssertTrue(importedItem(named: configuredKeyName(), in: app).waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: configuredKeyName(), in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -346,7 +346,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: live.keyName, in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -387,7 +387,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: live.keyName, in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -513,7 +513,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: live.keyName, in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -586,7 +586,7 @@ final class TermexUITests: XCTestCase {
             throw XCTSkip("Set TERMEX_UI_TEST_CERT_KEY_TEXT to run the certificate onboarding test.")
         }
 
-        let app = configuredApp(keyName: cert.keyName, keyText: certKeyText)
+        let app = configuredApp(keyName: cert.keyName, keyText: certKeyText, certificate: cert)
         app.launch()
 
         startOnboardingSetup(in: app)
@@ -606,12 +606,12 @@ final class TermexUITests: XCTestCase {
         let importKeyButton = onboardingDestinationImportKeyButton(in: app)
         XCTAssertTrue(scrollToElement(importKeyButton, in: app))
         importKeyButton.tap()
-        XCTAssertTrue(app.staticTexts[cert.keyName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: cert.keyName, in: app)
 
         let importCertButton = onboardingDestinationImportCertificateButton(in: app)
         XCTAssertTrue(scrollToElement(importCertButton, in: app))
         importCertButton.tap()
-        XCTAssertTrue(app.staticTexts[cert.certName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: cert.certName, in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -650,7 +650,7 @@ final class TermexUITests: XCTestCase {
         let importButton = onboardingDestinationImportKeyButton(in: app)
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
-        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: live.keyName, in: app)
 
         let createJumpButton = app.buttons["onboarding.jump.mode.custom"]
         XCTAssertTrue(expandOnboardingDisclosure("onboarding.section.jumpHost", revealing: createJumpButton, in: app))
@@ -807,6 +807,28 @@ final class TermexUITests: XCTestCase {
         XCTAssertFalse(app.buttons["knownHostsPrompt.trust"].waitForExistence(timeout: 2))
     }
 
+    /// The live tests rely on this check. The demo server shows without a real one that it looks at the name.
+    @MainActor
+    func testTerminalReadinessNeedsTheRequestedServer() throws {
+        let app = configuredApp(directImport: false)
+        app.launch()
+
+        let demoButton = app.buttons["onboarding.demoMode"]
+        XCTAssertTrue(demoButton.waitForExistence(timeout: 10))
+        demoButton.tap()
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
+
+        XCTAssertTrue(waitForTerminalReady(named: "Demo Server", in: app, timeout: 15))
+        XCTAssertFalse(waitForTerminalReady(named: "Another Server", in: app, timeout: 2))
+
+        // The end of the shell shows the same recovery button as a lost connection.
+        app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+        app.typeText("exit\n")
+        XCTAssertTrue(terminalReconnectButton(in: app).waitForExistence(timeout: 10))
+        XCTAssertFalse(waitForTerminalReady(named: "Demo Server", in: app, timeout: 2))
+    }
+
     @MainActor
     func testDemoTerminalTapTogglesKeyboardFocus() throws {
         let app = configuredApp(directImport: false)
@@ -887,7 +909,6 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(waitForFilesProgress(in: app, timeout: 8))
         openTransferQueue(in: app)
 
-        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
     }
 
@@ -905,7 +926,6 @@ final class TermexUITests: XCTestCase {
 
         openTransferQueue(in: app)
 
-        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
     }
 
@@ -973,7 +993,6 @@ final class TermexUITests: XCTestCase {
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
-        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 5))
         openTransferQueue(in: app)
         XCTAssertTrue(app.staticTexts["site-backup-2026-09-30.tar.gz"].waitForExistence(timeout: 10))
         attachScreenshot(of: app, named: "demo-transfers")
@@ -1032,9 +1051,7 @@ final class TermexUITests: XCTestCase {
         app.buttons["transfers.overwrite.rename"].tap()
         XCTAssertTrue(waitForVisibility(of: promptTitle, visible: false))
         app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 5))
         openTransferQueue(in: app)
-        XCTAssertTrue(app.buttons["transfers.done"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Cancelled"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForCount(of: verified, toEqual: 2, timeout: 20))
 
@@ -1157,15 +1174,14 @@ final class TermexUITests: XCTestCase {
 
         app.buttons["snippetEditor.save"].tap()
 
-        let originalCell = app.cells.containing(.staticText, identifier: "List root").firstMatch
-        XCTAssertTrue(originalCell.waitForExistence(timeout: 5))
-        XCTAssertTrue(snippetCommandText("ls -la", in: app).waitForExistence(timeout: 5))
+        let originalCell = snippetRow(named: "List root", in: app)
+        assertSnippetRow(named: "List root", hasCommand: "ls -la", in: app)
 
         originalCell.swipeRight()
         let duplicateButton = app.buttons["Duplicate"]
         XCTAssertTrue(duplicateButton.waitForExistence(timeout: 5))
         duplicateButton.tap()
-        XCTAssertTrue(app.staticTexts["List root Copy"].waitForExistence(timeout: 5))
+        assertSnippetRow(named: "List root Copy", hasCommand: "ls -la", in: app)
 
         originalCell.swipeLeft()
         let editButton = app.buttons["Edit"]
@@ -1176,8 +1192,9 @@ final class TermexUITests: XCTestCase {
         nameField.clearAndTypeText("List home")
         app.buttons["snippetEditor.save"].tap()
 
-        XCTAssertTrue(app.staticTexts["List home"].waitForExistence(timeout: 5))
-        XCTAssertTrue(snippetCommandText("ls -la", in: app).waitForExistence(timeout: 5))
+        assertSnippetRow(named: "List home", hasCommand: "ls -la", in: app)
+        assertSnippetRow(named: "List root Copy", hasCommand: "ls -la", in: app)
+        XCTAssertFalse(originalCell.exists, "The rename left a row with the old name")
     }
 
     @MainActor
@@ -1330,7 +1347,8 @@ final class TermexUITests: XCTestCase {
     private func configuredApp(
         directImport: Bool = true,
         keyName: String? = nil,
-        keyText: String? = nil
+        keyText: String? = nil,
+        certificate: LiveSSHCertificateConfiguration? = nil
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.terminate()
@@ -1347,11 +1365,8 @@ final class TermexUITests: XCTestCase {
         app.launchArguments = arguments
         app.launchEnvironment["TERMEX_UI_TEST_KEY_NAME"] = keyName ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_NAME") ?? fixtureKeyName
         app.launchEnvironment["TERMEX_UI_TEST_KEY_TEXT"] = keyText ?? runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_KEY_TEXT") ?? Self.fixtureKeyText
-        if let certificateName = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_CERT_NAME") {
-            app.launchEnvironment["TERMEX_UI_TEST_CERT_NAME"] = certificateName
-        }
-        if let certificateText = runtimeConfigurationValue(forKey: "TERMEX_UI_TEST_CERT_TEXT") {
-            app.launchEnvironment["TERMEX_UI_TEST_CERT_TEXT"] = certificateText
+        if let certificate {
+            app.launchEnvironment.merge(certificate.launchEnvironment) { _, resolved in resolved }
         }
         return app
     }
@@ -1432,6 +1447,7 @@ final class TermexUITests: XCTestCase {
     }
 
     /// The progress ring is drawn inside the Files control; it reports itself through the control's value.
+    /// The value is empty again as soon as the work ends, so wait for it only with the seeded transfer.
     @MainActor
     private func waitForFilesProgress(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
         let menu = app.buttons["terminal.files.menu"]
@@ -1444,6 +1460,12 @@ final class TermexUITests: XCTestCase {
     @MainActor
     private func openTransferQueue(in app: XCUIApplication) {
         let transfersDone = app.buttons["transfers.done"]
+        // A sheet that is still closing covers the Files control.
+        let menu = app.buttons["terminal.files.menu"]
+        let uncovered = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND isHittable == true"), object: menu
+        )
+        _ = XCTWaiter().wait(for: [uncovered], timeout: 5)
         for _ in 0..<3 where !transfersDone.exists {
             openFilesMenu(in: app)
             let queue = app.buttons["terminal.transfer.queue"]
@@ -1454,6 +1476,7 @@ final class TermexUITests: XCTestCase {
                 break
             }
         }
+        XCTAssertTrue(transfersDone.exists, "The transfer queue did not open")
     }
 
     @MainActor
@@ -1664,13 +1687,25 @@ final class TermexUITests: XCTestCase {
         }
     }
 
-    /// An imported key or certificate row. Onboarding lists them as toggle rows, whose
-    /// label starts with the item's name; other screens show it as plain text.
+    /// An imported key or certificate in the first-run setup. It is a toggle row, whose label is the
+    /// item's name, a comma and its type.
     @MainActor
     private func importedItem(named name: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)
+        app.switches
             .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + ","))
             .firstMatch
+    }
+
+    @MainActor
+    private func assertImportedItemSelected(
+        named name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let item = importedItem(named: name, in: app)
+        XCTAssertTrue(
+            item.waitForExistence(timeout: 5) || scrollToElement(item, in: app),
+            "\(name) is not listed", file: file, line: line
+        )
+        XCTAssertTrue(waitForValue("1", on: item), "\(name) is not selected", file: file, line: line)
     }
 
     @MainActor
@@ -1821,7 +1856,7 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(importButton, in: app))
         importButton.tap()
 
-        XCTAssertTrue(app.staticTexts[live.keyName].waitForExistence(timeout: 5))
+        assertImportedItemSelected(named: live.keyName, in: app)
 
         app.buttons["onboarding.connection.continue"].tap()
 
@@ -1991,27 +2026,43 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    private func terminalReconnectButton(in app: XCUIApplication) -> XCUIElement {
+        app.buttons
+            .matching(NSPredicate(format: "label IN %@", TerminalReadiness.reconnectLabels))
+            .firstMatch
+    }
+
+    @MainActor
     private func waitForTerminalReady(
         named name: String,
         in app: XCUIApplication,
         timeout: TimeInterval
     ) -> Bool {
-        let disconnectButton = app.buttons["terminal.disconnect"]
-        let reconnectButton = app.buttons["Reconnect"]
+        // The bar of a terminal is titled with its server, so another server's button does not count.
+        let closeButton = app.navigationBars[name].buttons["terminal.disconnect"]
+        let reconnectButton = terminalReconnectButton(in: app)
         let errorSheet = app.navigationBars["Connection Error"]
         let deadline = Date().addingTimeInterval(timeout)
 
         while Date() < deadline {
-            if disconnectButton.exists, disconnectButton.label == "Disconnect" {
+            // Read before the failures, so that one that appears in between still counts.
+            let closeLabel = closeButton.exists ? closeButton.label : nil
+            let seen = TerminalReadiness(
+                showsConnectionError: errorSheet.exists,
+                offersReconnect: reconnectButton.exists,
+                closeLabel: closeLabel
+            )
+            switch seen.state {
+            case .ready:
                 return true
-            }
-            if reconnectButton.exists || errorSheet.exists {
+            case .failed:
                 return false
+            case .waiting:
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
             }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
 
-        print("waitForTerminalReady timed out. App hierarchy:\n\(app.debugDescription)")
+        print("waitForTerminalReady timed out for \(name). App hierarchy:\n\(app.debugDescription)")
         return false
     }
 
@@ -2088,8 +2139,22 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    private func snippetCommandText(_ command: String, in app: XCUIApplication) -> XCUIElement {
-        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", command)).firstMatch
+    private func snippetRow(named name: String, in app: XCUIApplication) -> XCUIElement {
+        app.cells.containing(.staticText, identifier: name).firstMatch
+    }
+
+    /// Looks for the command inside the named row only. The row ends with it, after the two modes.
+    @MainActor
+    private func assertSnippetRow(
+        named name: String, hasCommand command: String, in app: XCUIApplication,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let row = snippetRow(named: name, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "\(name) is missing", file: file, line: line)
+        let text = row.descendants(matching: .any)
+            .matching(NSPredicate(format: "label ENDSWITH %@", " · " + command))
+            .firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5), "\(name) lost its command", file: file, line: line)
     }
 
     @MainActor
