@@ -78,19 +78,28 @@ enum DiagnosticsArchiveBuilder {
         var diagnosticsEntries: [DiagnosticsLogEntry] = []
         var readMirroredLog: @Sendable () -> Data? = { nil }
         var readCrashDiagnostics: @Sendable () -> [Data] = { [] }
+
+        /// Use the same readers for the app and for a private log and crash store.
+        static func stored(
+            logURL: URL = Log.liveLogFileURL,
+            crashes: CrashDiagnosticsStore = .shared
+        ) -> Self {
+            Self(
+                readMirroredLog: {
+                    try? Log.flushMirroredLogs(at: logURL)
+                    return try? Data(contentsOf: logURL)
+                },
+                readCrashDiagnostics: { crashes.storedPayloadJSON() }
+            )
+        }
     }
 
     @MainActor
     private static var liveInputs: Inputs {
-        Inputs(
-            sessionEvents: SessionEventStore.shared.events,
-            diagnosticsEntries: DiagnosticsLogStore.shared.entries,
-            readMirroredLog: {
-                try? Log.flushMirroredLogs()
-                return try? Data(contentsOf: Log.liveLogFileURL)
-            },
-            readCrashDiagnostics: { CrashDiagnosticsStore.shared.storedPayloadJSON() }
-        )
+        var inputs = Inputs.stored()
+        inputs.sessionEvents = SessionEventStore.shared.events
+        inputs.diagnosticsEntries = DiagnosticsLogStore.shared.entries
+        return inputs
     }
 
     /// Where tests can hold a bundle that is made in the background.

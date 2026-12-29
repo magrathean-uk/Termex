@@ -440,6 +440,17 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
+    /// Read real files and persisted reports without using the host app's defaults or log.
+    private func storedInputs(log: Data = Data(), reports: [Data] = []) throws -> DiagnosticsArchiveBuilder.Inputs {
+        let url = try makeOwnedFolder().appendingPathComponent("app-log.txt")
+        try log.write(to: url)
+        let suite = "DiagnosticsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        defaults.set(reports, forKey: "termex.crashDiagnostics")
+        return .stored(logURL: url, crashes: CrashDiagnosticsStore(defaults: defaults))
+    }
+
     // MARK: - App log
 
     /// The log is cut at a byte count, which can fall inside a character of a server name.
@@ -455,7 +466,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(scopeName: "one", serverID: wanted, connectionReport: nil, transcript: nil),
             in: try makeOwnedFolder(),
-            inputs: .init(readMirroredLog: { [log] in log })
+            inputs: storedInputs(log: log)
         )
         let written = try String(contentsOf: archiveURL.appendingPathComponent("app-log.txt"), encoding: .utf8)
         XCTAssertTrue(written.contains("wanted.example.com"), written)
@@ -589,7 +600,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(scopeName: "crash", serverID: nil, connectionReport: nil, transcript: nil),
             in: try makeOwnedFolder(),
-            inputs: .init(readCrashDiagnostics: { [blob] })
+            inputs: storedInputs(reports: [blob])
         )
         let written = try Data(contentsOf: archiveURL.appendingPathComponent("crash-diagnostics.json"))
         let text = String(decoding: written, as: UTF8.self)

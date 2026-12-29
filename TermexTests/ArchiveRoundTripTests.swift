@@ -527,37 +527,33 @@ final class ArchiveRoundTripTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: base.path))
     }
 
-    /// The host app may hold archives of its own, in the folder of today or in the one of earlier versions.
-    func testExportAndCleanupInAnotherFolderLeaveTheAppsFilesAlone() throws {
-        let ownFiles = try [FileManager.SearchPathDirectory.applicationSupportDirectory, .cachesDirectory].map {
-            try makeOwnedFile(in: $0)
-        }
-        let folder = makeExportFolder()
+    func testLaunchCleansBothArchiveLocationsButPrivateExportsLeaveThemAlone() throws {
+        let support = try makeOwnedFolder()
+        let caches = try makeOwnedFolder()
+        try TermexArchiveTransfer.$archiveRoots.withValue((support, caches)) {
+            let archives = try [support, caches].map { root in
+                let folder = root.appendingPathComponent("TermexServerArchives", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                let file = folder.appendingPathComponent("unfinished")
+                try Data("synthetic".utf8).write(to: file)
+                return file
+            }
+            let sentinel = support.appendingPathComponent("unrelated")
+            try Data("keep".utf8).write(to: sentinel)
+            let folder = makeExportFolder()
+            _ = try export(in: folder)
+            TermexArchiveTransfer.removeLeftoverArchives(in: folder)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+            for file in archives {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            }
 
-        _ = try export(in: folder)
-        TermexArchiveTransfer.removeLeftoverArchives(in: folder)
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        for file in ownFiles {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), file.path)
+            TermexArchiveTransfer.removeLeftoverArchives()
+            for file in archives {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))
+            }
+            XCTAssertEqual(try Data(contentsOf: sentinel), Data("keep".utf8))
         }
-    }
-
-    /// A file of this test in an archive folder of the app. Only this file goes afterwards, and the folder when the
-    /// test had to create it.
-    private func makeOwnedFile(in directory: FileManager.SearchPathDirectory) throws -> URL {
-        let folder = try XCTUnwrap(FileManager.default.urls(for: directory, in: .userDomainMask).first)
-            .appendingPathComponent("TermexServerArchives", isDirectory: true)
-        let isNew = !FileManager.default.fileExists(atPath: folder.path)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("ArchiveRoundTripTests-\(UUID().uuidString)")
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: file)
-            // Refuses a folder that is not empty.
-            if isNew { rmdir(folder.path) }
-        }
-        try Data("synthetic".utf8).write(to: file)
-        return file
     }
 
     // MARK: Exports at the same moment

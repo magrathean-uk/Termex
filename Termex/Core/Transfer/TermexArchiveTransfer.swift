@@ -1803,8 +1803,12 @@ enum TermexArchiveTransfer {
         return try Data(contentsOf: url)
     }
 
+    /// Let a test exercise launch cleanup without sharing either directory with the host.
+    @TaskLocal nonisolated static var archiveRoots: (support: URL, caches: URL)?
+
     private nonisolated static func archiveBaseURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let baseURL = archiveRoots?.support
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
@@ -1812,7 +1816,8 @@ enum TermexArchiveTransfer {
     /// Archives were written to Caches (purgeable, unprotected) before v3.2;
     /// sweep any that remain there.
     private nonisolated static func legacyArchiveBaseURL() -> URL {
-        let baseURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let baseURL = archiveRoots?.caches
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
