@@ -535,13 +535,16 @@ final class UploadStagingRepairTests: XCTestCase {
         let suite = "UploadStagingRepairTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        // Only the staging folder has to be the app's own.
+        let drafts = fileManager.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
 
         _ = try AppDataMaintenance.repairDanglingReferences(
             in: context,
             secureStore: ArchiveImportMemoryStore().adapter,
             policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
             protectedUploadPaths: { [] },
-            liveTransferIDs: { [] }
+            liveTransferIDs: { [] },
+            draftStore: RemoteEditorDraftStore(rootURL: drafts)
         )
 
         XCTAssertTrue(fileManager.fileExists(atPath: file.path))
