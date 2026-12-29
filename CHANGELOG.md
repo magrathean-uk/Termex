@@ -146,6 +146,8 @@ release metadata, not here.
   Quick Look, shared, saved elsewhere or deleted from Transfers.
 - Folder transfers copy several files at a time. One unreadable file no longer ends the transfer, and Transfers names what
   is missing. A paused folder download keeps the files that have arrived.
+- An upload names a folder on your device whose contents cannot be read. Before, it was taken for an empty folder and the
+  upload counted as complete.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that

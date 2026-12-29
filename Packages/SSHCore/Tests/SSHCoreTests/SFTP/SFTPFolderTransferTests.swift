@@ -203,6 +203,62 @@ final class SFTPFolderTransferTests: XCTestCase {
         ])
     }
 
+    func testUploadOfAFolderThatIsGoneFailsBeforeAnyRemoteWork() async throws {
+        let server = FolderServer(files: [:], folders: [:])
+        let sftp = await server.client()
+        let gone = try scratchFolder().appendingPathComponent("gone", isDirectory: true)
+        do {
+            let result = try await sftp.uploadFolder(localURL: gone, remotePath: "/up")
+            XCTFail("A missing folder was reported as \(result)")
+        } catch {
+            XCTAssertTrue(error is CocoaError, "\(error)")
+        }
+        let created = await server.exists("/up")
+        XCTAssertFalse(created)
+    }
+
+    func testUploadNamesAFolderThatCannotBeListed() async throws {
+        let source = try scratchFolder()
+        let locked = source.appendingPathComponent("open/locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        for name in ["a", "open/b", "open/locked/c"] {
+            try Data("one".utf8).write(to: source.appendingPathComponent(name))
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        try XCTSkipIf(FileManager.default.isReadableFile(atPath: locked.path), "This user, such as root, can read every folder.")
+        let server = FolderServer(files: [:], folders: ["/up": []])
+        let sftp = await server.client()
+        let progress = FolderProgressLog()
+
+        let result = try await sftp.uploadFolder(localURL: source, remotePath: "/up") { progress.append($0) }
+
+        XCTAssertFalse(result.isComplete)
+        XCTAssertEqual(result.failed.map(\.path), ["open/locked"])
+        XCTAssertNotEqual(result.failed.first?.message, "")
+        XCTAssertEqual(result.leftOutSummary?.hasPrefix("Could not copy 1 item: locked."), true)
+        XCTAssertEqual(result.filesTransferred, 2)
+        XCTAssertEqual(progress.events.last?.bytesTotal, 6)
+        let stored = await server.files
+        XCTAssertEqual(stored.keys.sorted(), ["/up/a", "/up/open/b"])
+    }
+
+    func testUploadOfAnEmptyFolderIsComplete() async throws {
+        let source = try scratchFolder()
+        try FileManager.default.createDirectory(
+            at: source.appendingPathComponent("sub", isDirectory: true), withIntermediateDirectories: true
+        )
+        let server = FolderServer(files: [:], folders: [:])
+        let sftp = await server.client()
+
+        let result = try await sftp.uploadFolder(localURL: source, remotePath: "/up")
+
+        XCTAssertTrue(result.isComplete)
+        XCTAssertEqual(result.filesTransferred, 0)
+        let created = await server.exists("/up/sub")
+        XCTAssertTrue(created)
+    }
+
     /// The STAT that looks for an existing folder must not replace the reason.
     func testUploadReportsWhyTheFolderCouldNotBeCreated() async throws {
         let server = FolderServer(files: [:], folders: [:], refused: ["/root/new"])
@@ -313,6 +369,8 @@ private actor FolderServer: SFTPWriter {
     private(set) var mostDataRequests = 0
 
     var openHandles: Int { handles.count }
+
+    func exists(_ path: String) -> Bool { folders[path] != nil || files[path] != nil }
 
     init(
         files: [String: Data],
