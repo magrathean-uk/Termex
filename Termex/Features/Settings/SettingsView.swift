@@ -224,6 +224,12 @@ final class AppSettings {
         self.defaultAllowClipboardWriting = values.defaultAllowClipboardWriting
     }
 
+    /// The size of a pinch zoom can lie between two points. Settings works in whole ones, so the default
+    /// is one too: then its slider, label and preview all show the same.
+    func useAsDefaultFontSize(_ size: Double) {
+        terminalFontSize = size.rounded()
+    }
+
     func resetToDefaults() {
         let values = AppSettingsValues.defaults
         terminalFontSize = values.terminalFontSize

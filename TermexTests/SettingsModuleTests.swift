@@ -96,6 +96,18 @@ final class SettingsModuleTests: XCTestCase {
         settings.terminalFontSize = 20
         let showsNewSize = try await shows(20)
         XCTAssertTrue(showsNewSize, "the slider kept \(String(describing: shownSize()))")
+
+        settings.useAsDefaultFontSize(17.8)
+        XCTAssertEqual(settings.terminalFontSize, 18, "the label and the preview would differ")
+        let showsZoom = try await shows(18)
+        XCTAssertTrue(showsZoom, "the slider kept \(String(describing: shownSize()))")
+    }
+
+    func testFractionalFontSizeOfAnEarlierVersionIsReadAsAWholeOne() {
+        let defaults = RecordingDefaults()
+        defaults.doubles["terminalFontSize"] = 17.8
+        let store = AppSettingsDefaultsStore(defaults: defaults.adapter, environment: [:])
+        XCTAssertEqual(store.load().terminalFontSize, 18)
     }
 
     func testStoredDefaultsWithoutAControlHaveNoEffect() {

@@ -90,7 +90,8 @@ struct AppSettingsDefaultsStore: Sendable {
     func load() -> AppSettingsValues {
         let fallback = AppSettingsValues.defaults
         return AppSettingsValues(
-            terminalFontSize: defaults.double(Keys.terminalFontSize) ?? fallback.terminalFontSize,
+            // Earlier versions saved the size of a zoom as it was.
+            terminalFontSize: defaults.double(Keys.terminalFontSize)?.rounded() ?? fallback.terminalFontSize,
             terminalFontName: defaults.string(Keys.terminalFontName) ?? fallback.terminalFontName,
             terminalColorScheme: TerminalColorScheme(
                 rawValue: defaults.string(Keys.terminalColorScheme) ?? fallback.terminalColorScheme.rawValue
