@@ -48,6 +48,8 @@ final class DiagnosticsDeletionTests: XCTestCase {
 
         store.clearAll()
 
+        // Whatever stood on the queue has run after this.
+        queue.sync {}
         XCTAssertEqual(savedKinds(), [])
         store.record(serverID: UUID(), kind: "new", message: "after the deletion")
         let savesAgain = await eventually { self.savedKinds() == ["new"] }
