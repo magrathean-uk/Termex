@@ -42,7 +42,12 @@ elif [[ " $* " == *' -exportArchive '* ]]; then
 else
   [[ ! -e "$TEST_ROOT/sync-called" ]] || { echo "store text was sent before the archive" >&2; exit 1; }
   while [[ $# -gt 0 ]]; do
-    if [[ "$1" == -archivePath ]]; then mkdir -p "$2"; [[ "${TEST_FAIL_ARCHIVE:-0}" != 1 ]] || exit 42; break; fi
+    if [[ "$1" == -archivePath ]]; then
+      mkdir -p "$2"
+      [[ -z "${TEST_LATE_FILE:-}" ]] || print late > "$TEST_LATE_FILE"
+      [[ "${TEST_FAIL_ARCHIVE:-0}" != 1 ]] || exit 42
+      break
+    fi
     shift
   done
 fi
@@ -246,5 +251,43 @@ for signal in INT TERM; do
   check_run 130 'Source commit' fixture "TEST_INTERRUPT=$signal"
   grep -q '\.app$' "$test_root/interrupted" || { echo "the $signal did not arrive while the app was unpacked" >&2; exit 1; }
 done
+fi
+if [[ "$case_name" == all || "$case_name" == record ]]; then
+# The IPA of an earlier build was moved away, but its commit record stayed.
+reset_calls
+rm -f "$test_root/op-called"
+print 'commit earlier' > "$test_root/moved.ipa.source"
+ln -s "$test_root/nowhere" "$test_root/linked.ipa.source"
+for name in moved linked; do
+  if env -u TERMEX_ASC_KEY_PATH -u TERMEX_ASC_KEY_ID -u TERMEX_ASC_ISSUER_ID "$release" --skip-upload \
+    --archive-path "$test_root/$name-archive" --export-path "$test_root/$name-export" --ipa-path "$test_root/$name.ipa" > "$test_root/output" 2>&1; then
+    echo "release unexpectedly accepted an existing commit record" >&2; exit 1
+  fi
+  grep -qxF "release output already exists: $test_root/$name.ipa.source" "$test_root/output" || { echo "release failed for a reason other than the commit record" >&2; exit 1; }
+  [[ -z "$(print "$test_root/$name"{.ipa,-archive,-export}(N))" && ! -e "$test_root/op-called" ]] || { echo "release started work before refusing the commit record" >&2; exit 1; }
+done
+[[ "$(cat "$test_root/moved.ipa.source")" == 'commit earlier' && -L "$test_root/linked.ipa.source" && ! -e "$test_root/nowhere" ]] || { echo "release damaged an existing commit record" >&2; exit 1; }
+
+# An IPA that another build has put there meanwhile is not replaced.
+if TEST_LATE_FILE="$test_root/other.ipa" "$release" --skip-upload \
+  --archive-path "$test_root/other-archive" --export-path "$test_root/other-export" --ipa-path "$test_root/other.ipa" > "$test_root/output" 2>&1; then
+  echo "release unexpectedly replaced a late ipa" >&2; exit 1
+fi
+grep -qxF "release output appeared during the build: $test_root/other.ipa" "$test_root/output" || { echo "release failed for a reason other than the late ipa" >&2; exit 1; }
+[[ "$(cat "$test_root/other.ipa")" == late && ! -e "$test_root/other.ipa.source" && -d "$test_root/other-archive" ]] || { echo "release damaged a late ipa or its own archive" >&2; exit 1; }
+
+# A record that appears during the build stays too, and so does the checked build.
+if TEST_LATE_FILE="$test_root/late.ipa.source" "$release" \
+  --archive-path "$test_root/late-archive" --export-path "$test_root/late-export" --ipa-path "$test_root/late.ipa" > "$test_root/output" 2>&1; then
+  echo "release unexpectedly replaced a late commit record" >&2; exit 1
+fi
+grep -qxF "cannot write the commit record: $test_root/late.ipa.source" "$test_root/output" || { echo "release failed for a reason other than the late commit record" >&2; exit 1; }
+[[ "$(cat "$test_root/late.ipa.source")" == late ]] || { echo "release damaged a late commit record" >&2; exit 1; }
+[[ -f "$test_root/late.ipa" && -d "$test_root/late-archive" && -d "$test_root/late-export" ]] || { echo "release discarded a checked build" >&2; exit 1; }
+[[ ! -e "$test_root/upload-called" && ! -e "$test_root/sync-called" ]] || { echo "release uploaded a build without its commit record" >&2; exit 1; }
+# The printed lines are enough to upload the kept build.
+tail -n 3 "$test_root/output" > "$test_root/late.ipa.source"
+"$release" --upload-ipa "$test_root/late.ipa" --skip-metadata-sync
+[[ -f "$test_root/upload-called" ]] || { echo "the kept build was not uploaded" >&2; exit 1; }
 fi
 echo "release path regression passed ($case_name)"

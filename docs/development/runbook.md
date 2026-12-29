@@ -172,7 +172,7 @@ If releases are still made with an administrator's key, create that smaller key 
    scripts/release_to_asc.sh --skip-upload
    ```
 
-   A build that passes the checks stays in a new folder under `~/Library/Developer/Termex/Releases`, or under `TERMEX_RELEASE_DIR`. Keep the archive: it holds the crash symbols. `--archive-path`, `--export-path` and `--ipa-path` choose other places. The file `.ipa.source` next to the build names its commit. Do not upload a build whose record says `state modified`.
+   A build that passes the checks stays in a new folder under `~/Library/Developer/Termex/Releases`, or under `TERMEX_RELEASE_DIR`. Keep the archive: it holds the crash symbols. `--archive-path`, `--export-path` and `--ipa-path` choose other places. The file `.ipa.source` next to the build names its commit. The script never replaces an existing one: it stops before the build, or keeps the new build and prints the lines when one appears meanwhile. Do not upload a build whose record says `state modified`.
 5. Upload that file, and wait until App Store Connect reports the build as `VALID`. `scripts/release_to_asc.sh --upload-ipa "$IPA" --skip-metadata-sync` checks the commit record first; the direct command does not:
 
    ```bash

@@ -105,8 +105,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Refuse caller-owned outputs before credential access or metadata changes.
-for output_path in "$archive_path" "$export_path" "$ipa_path"; do
+# Refuse caller-owned outputs before credential access or metadata changes. The
+# commit record next to the IPA is one of them, even when the IPA has been moved.
+for output_path in "$archive_path" "$export_path" "$ipa_path" "${ipa_path:+$ipa_path.source}"; do
   if [[ -n "$output_path" && ( -e "$output_path" || -L "$output_path" ) ]]; then
     echo "release output already exists: $output_path" >&2
     exit 1
@@ -548,6 +549,12 @@ if [[ -z "$upload_ipa" ]]; then
   export_status=${pipestatus[1]}
   set -e
 
+  # The early check was minutes ago, and another build can use the same path.
+  if [[ -e "$ipa_path" || -L "$ipa_path" ]]; then
+    echo "release output appeared during the build: $ipa_path" >&2
+    exit 1
+  fi
+
   if [[ $export_status -eq 0 ]]; then
     exported_ipa="$(find "$export_path" -maxdepth 1 -name '*.ipa' -print -quit)"
     [[ -n "$exported_ipa" ]] || {
@@ -583,11 +590,22 @@ if [[ -z "$upload_ipa" ]]; then
   if [[ "$(git -C "$repo_root" rev-parse HEAD)" != "$source_commit" || "$(working_folder_state)" != "clean" ]]; then
     source_state="modified"
   fi
-  {
-    print "commit $source_commit"
-    print "state $source_state"
-    print "sha256 $(shasum -a 256 "$ipa_path" | awk '{print $1}')"
-  } > "$ipa_path.source"
+  source_record="$ipa_path.source"
+  source_record_text="commit $source_commit
+state $source_state
+sha256 $(shasum -a 256 "$ipa_path" | awk '{print $1}')"
+  # The early check was minutes ago. With noclobber the shell creates the file or
+  # fails, so a record that appeared since then is never replaced.
+  if [[ -e "$source_record" || -L "$source_record" ]] ||
+    ! (setopt noclobber; print -r -- "$source_record_text" > "$source_record"); then
+    echo "cannot write the commit record: $source_record" >&2
+    echo "Something else is there since the build started, or the folder cannot be written. Nothing was replaced or uploaded." >&2
+    echo "The checked build is kept: $ipa_path" >&2
+    echo "Archive with crash symbols: $archive_path" >&2
+    echo "To upload it later, move the other file away and save these lines as $source_record:" >&2
+    print -r -- "$source_record_text" >&2
+    exit 1
+  fi
 fi
 echo "==> IPA ready: $ipa_path"
 echo "==> Source commit: $source_commit ($source_state)"
