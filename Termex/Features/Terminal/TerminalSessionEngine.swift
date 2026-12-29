@@ -1349,13 +1349,6 @@ final class TerminalSessionEngine {
         session?.resize(columns: columns, rows: rows, pixelWidth: pixels.width, pixelHeight: pixels.height)
     }
 
-    func sendSnippet(_ command: String) {
-        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let payload = Array((trimmed + "\n").utf8)
-        send(payload[payload.startIndex...])
-    }
-
     private func startLocalSession() {
         startLineSession(
             localSessionFactory(server.username.isEmpty ? "local" : server.username),
