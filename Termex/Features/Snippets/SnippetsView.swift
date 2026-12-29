@@ -255,16 +255,19 @@ struct SnippetsView: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("snippets.addFromEmpty")
             }
-        } else if filteredSnippets.isEmpty {
-            ContentUnavailableView.search(text: searchText)
         } else {
-            snippetList
+            let matches = filteredSnippets
+            if matches.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else {
+                snippetList(matches)
+            }
         }
     }
 
-    private var snippetList: some View {
+    private func snippetList(_ matches: [Snippet]) -> some View {
         List {
-            ForEach(filteredSnippets) { snippet in
+            ForEach(matches) { snippet in
                 snippetRow(for: snippet)
             }
             .onMove(perform: moveSnippets)
