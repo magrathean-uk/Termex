@@ -243,11 +243,7 @@ struct OnboardingView: View {
             // Any edit to the tested details drops the shown result and orphans a run in flight.
             connectionTest.draftChanged(to: fingerprint)
         }
-        .onChange(of: authMode) { identityFileImport.cancel() }
-        .onChange(of: jumpAuthMode) { identityFileImport.cancel() }
-        .onChange(of: jumpReuseMainAuthentication) { identityFileImport.cancel() }
         .onChange(of: jumpHostMode) { _, newValue in
-            identityFileImport.cancel()
             if newValue != .existing {
                 selectedJumpHostID = nil
             } else if selectedJumpHostID == nil {
@@ -591,6 +587,7 @@ struct OnboardingView: View {
             Picker("Auth Mode", selection: Binding(
                 get: { authMode },
                 set: { mode in
+                    if mode != authMode { identityFileImport.cancel() }
                     authMode = mode
                     selectedKeyIDs = preselectingDefaultKey(in: selectedKeyIDs, for: mode)
                 }
@@ -760,6 +757,7 @@ struct OnboardingView: View {
         Binding(
             get: { jumpHostMode },
             set: { mode in
+                if mode != jumpHostMode { identityFileImport.cancel() }
                 withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) {
                     jumpHostMode = mode
                 }
@@ -890,7 +888,13 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var customJumpHostAuthenticationRows: some View {
-        Toggle("Use same auth + identities as destination", isOn: $jumpReuseMainAuthentication)
+        Toggle("Use same auth + identities as destination", isOn: Binding(
+            get: { jumpReuseMainAuthentication },
+            set: { usesDestination in
+                if usesDestination != jumpReuseMainAuthentication { identityFileImport.cancel() }
+                jumpReuseMainAuthentication = usesDestination
+            }
+        ))
 
         if jumpReuseMainAuthentication {
             Text(jumpReuseSummary)
@@ -900,6 +904,7 @@ struct OnboardingView: View {
             Picker("Jump Auth Mode", selection: Binding(
                 get: { jumpAuthMode },
                 set: { mode in
+                    if mode != jumpAuthMode { identityFileImport.cancel() }
                     jumpAuthMode = mode
                     jumpSelectedKeyIDs = preselectingDefaultKey(in: jumpSelectedKeyIDs, for: mode)
                 }

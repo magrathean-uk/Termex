@@ -152,7 +152,13 @@ struct EditServerView: View {
                 serverSection
 
                 Section("Connection") {
-                    Picker("Transport", selection: $connectionTransport) {
+                    Picker("Transport", selection: Binding(
+                        get: { connectionTransport },
+                        set: { transport in
+                            if transport != connectionTransport { identityFileImport.cancel() }
+                            connectionTransport = transport
+                        }
+                    )) {
                         ForEach(ConnectionTransport.offered(savedTransport: server?.connectionTransport)) { transport in
                             Text(transportLabel(for: transport))
                                 .tag(transport)
@@ -472,8 +478,6 @@ struct EditServerView: View {
             }
         }
         .interactiveDismissDisabled(hasUnsavedChanges)
-        .onChange(of: connectionTransport) { identityFileImport.cancel() }
-        .onChange(of: authMode) { identityFileImport.cancel() }
         .onDisappear {
             connectionTest.cancel()
             identityFileImport.cancel()
@@ -674,6 +678,7 @@ struct EditServerView: View {
     }
 
     private func chooseAuthMode(_ mode: AuthMode) {
+        if mode != authMode { identityFileImport.cancel() }
         authMode = mode
         selectedKeyIDs = ServerKeySelection.preselecting(
             AppSettings.shared.defaultKeyID,
