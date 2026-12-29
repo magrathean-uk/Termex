@@ -40,6 +40,37 @@ final class SSHSessionHandlerTests: XCTestCase {
         _ = try? channel.finish(acceptAlreadyClosed: true)
     }
 
+    func testAnEndedCommandReportsOnceAndPassesTheEndOn() throws {
+        let failure = CocoaError(.fileReadUnknown)
+        for fails in [false, true] {
+            let results = ResultList()
+            let end = InactiveCounter()
+            let channel = EmbeddedChannel(handlers: [
+                ExecCollectingHandler(command: "ls", requestAgentForwarding: false) { results.append($0) }, end
+            ])
+            try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
+            try channel.writeInbound(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: "out"))))
+            try channel.writeInbound(SSHChannelData(type: .stdErr, data: .byteBuffer(ByteBuffer(string: "err"))))
+            channel.pipeline.fireUserInboundEventTriggered(SSHChannelRequestEvent.ExitStatus(exitStatus: 3))
+            XCTAssertEqual(results.values.count, 0)
+            if fails { channel.pipeline.fireErrorCaught(failure) }
+            _ = try? channel.finish(acceptAlreadyClosed: true)
+
+            XCTAssertEqual(end.count, 1, "the end of the channel must reach the next handler")
+            XCTAssertEqual(results.values.count, 1)
+            switch try XCTUnwrap(results.values.first) {
+            case .success(let result):
+                XCTAssertFalse(fails)
+                XCTAssertEqual(result.stdout, Data("out".utf8))
+                XCTAssertEqual(result.stderr, Data("err".utf8))
+                XCTAssertEqual(result.exitStatus, 3)
+            case .failure(let error):
+                XCTAssertTrue(fails)
+                XCTAssertEqual((error as? CocoaError)?.code, failure.code)
+            }
+        }
+    }
+
     /// A terminal that falls behind stops the reads of its own channel until it has caught up.
     func testShellReadsOnlyWhileTheTerminalKeepsUp() async throws {
         let queue = ShellOutputQueue()
@@ -168,4 +199,20 @@ private final class ResultBox<Value: Sendable>: @unchecked Sendable {
     private var stored: Result<Value, Error>?
     func set(_ result: Result<Value, Error>) { lock.withLock { stored = result } }
     var value: Result<Value, Error>? { lock.withLock { stored } }
+}
+
+private final class ResultList: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Result<SSHExecResult, Error>] = []
+    var values: [Result<SSHExecResult, Error>] { lock.withLock { stored } }
+    func append(_ result: Result<SSHExecResult, Error>) { lock.withLock { stored.append(result) } }
+}
+
+private final class InactiveCounter: ChannelInboundHandler {
+    typealias InboundIn = Any
+    private(set) var count = 0
+    func channelInactive(context: ChannelHandlerContext) {
+        count += 1
+        context.fireChannelInactive()
+    }
 }

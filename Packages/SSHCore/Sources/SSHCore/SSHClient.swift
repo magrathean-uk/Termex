@@ -3198,12 +3198,14 @@ final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let result = SSHExecResult(
-            stdout: Data(stdout.readableBytesView),
-            stderr: Data(stderr.readableBytesView),
-            exitStatus: exitStatus ?? -1
-        )
-        complete(.success(result))
+        // After a failure nobody reads the output, and copying it can take 8 MiB.
+        if !completed {
+            complete(.success(SSHExecResult(
+                stdout: Data(stdout.readableBytesView),
+                stderr: Data(stderr.readableBytesView),
+                exitStatus: exitStatus ?? -1
+            )))
+        }
         context.fireChannelInactive()
     }
 
