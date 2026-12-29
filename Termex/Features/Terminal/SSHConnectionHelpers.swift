@@ -68,28 +68,6 @@ struct AgentKeySelection {
     }
 }
 
-func selectAgentKeys(
-    context: ModelContext,
-    passphraseLookup: [String: TermexAgentProvider.PassphraseSource],
-    secureStore: SecureStoreAdapter = .live,
-    securityKeyProvider: (any OpenSSHSecurityKeySignProvider)? = nil
-) -> AgentKeySelection {
-    let descriptor = FetchDescriptor<KeyRecord>(sortBy: [SortDescriptor(\.name)])
-    let records = (try? context.fetch(descriptor)) ?? []
-    let certificates =
-        (try? context.fetch(FetchDescriptor<CertificateRecord>(sortBy: [SortDescriptor(\.name)])))
-        ?? []
-    let certificateLookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-
-    return selectAgentKeys(
-        records: records,
-        certificateLookup: certificateLookup,
-        passphraseLookup: passphraseLookup,
-        secureStore: secureStore,
-        securityKeyProvider: securityKeyProvider
-    )
-}
-
 func buildAgentEntries(
     records: [KeyRecord],
     certificateLookup: [UUID: CertificateRecord],
@@ -106,7 +84,7 @@ func buildAgentEntries(
     ).entries
 }
 
-private func selectAgentKeys(
+func selectAgentKeys(
     records: [KeyRecord],
     certificateLookup: [UUID: CertificateRecord],
     passphraseLookup: [String: TermexAgentProvider.PassphraseSource],

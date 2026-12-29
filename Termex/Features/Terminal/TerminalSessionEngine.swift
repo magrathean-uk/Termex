@@ -1196,7 +1196,8 @@ final class TerminalSessionEngine {
     private func keepsQueuedReconnect(after error: Error) -> Bool {
         if isTransientConnectionFailure(error) { return true }
         // In the background a password or key can be missing only because the device is locked.
-        return appInBackground && (error is AuthResolutionError || error is JumpHostCredentialsError)
+        return appInBackground && (error is AuthResolutionError || error is JumpHostCredentialsError
+            || error is ConnectionStoreReadError)
     }
 
     // MARK: - I/O

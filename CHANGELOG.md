@@ -165,6 +165,8 @@ release metadata, not here.
 - With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
+- When Termex cannot read its own saved keys, certificates or servers, it says so. Before, a connection could fail as if
+  a key or the jump host had been deleted, or offer a key without its certificate.
 
 ## 2027.1.1 (build 34), in App Review
 
