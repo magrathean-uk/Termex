@@ -51,8 +51,9 @@ release metadata, not here.
 - Termex no longer opens the store of 3.0.0 when it could not copy it first, for example on a full disk. It says so and
   offers another try, because opening it would lose the trusted hosts.
 - Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
-  files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
-  with an impossible port and keys that do not match the ones on this device.
+  files. A finished download stays, even when its name looks like that of a temporary file. Deleting a key asks first
+  and names the servers that use it. An archive import leaves out, and names, servers with an impossible port and keys
+  that do not match the ones on this device.
 - Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
   preparing them no longer freezes the app.
 - A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old

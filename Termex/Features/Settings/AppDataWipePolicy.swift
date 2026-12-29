@@ -129,7 +129,8 @@ struct AppDataWipePolicy {
     }
 
     /// Removes what Termex keeps on disk outside its stores. Finished downloads
-    /// are the user's own files and stay.
+    /// are the user's own files and stay. `downloads` starts with the present
+    /// folder, as in `TransferEngine.defaultDownloadRoots`.
     static func removeLocalFiles(
         applicationSupport: URL = .applicationSupportDirectory,
         caches: URL = .cachesDirectory,
@@ -150,9 +151,11 @@ struct AppDataWipePolicy {
             caches.appendingPathComponent("TermexExports"),
             temporary.appendingPathComponent("TermexExports"),
         ] + EarlierStoreTakeover.leftovers(in: applicationSupport)
-        for folder in downloads {
+        // Nothing is staged in the present downloads folder, so all of it is the user's.
+        // Earlier versions kept partial files, named with an identifier, in the others.
+        for folder in downloads.dropFirst() {
             let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
-            items += names.filter { $0.hasPrefix(".termex-tmp-") }.map { folder.appendingPathComponent($0) }
+            items += names.filter { TransferEngine.temporaryID(in: $0) != nil }.map { folder.appendingPathComponent($0) }
         }
         var removedAll = true
         for item in items where fileManager.fileExists(atPath: item.path) {
