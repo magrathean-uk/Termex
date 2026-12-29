@@ -68,7 +68,7 @@ After a change to a script in `scripts/`, run the test beside it. They use stand
 
 ## Full feature gate
 
-`scripts/run_full_feature_gate.sh` runs the package tests, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
+`scripts/run_full_feature_gate.sh` runs the tests of all six packages above, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
 
 - `TERMEX_SWIFTPM_BUILD_ROOT` and `TERMEX_SWIFTPM_CACHE_PATH` set the SwiftPM folders. The defaults are next to `SWIFTPM_SHARED_CACHE`. `TERMEX_SWIFTPM_JOBS` sets the number of jobs (4 by default).
 - The gate runs every interface test that is not in a list in `scripts/ui_test_common.sh`, so a new test is covered by default. It stops when a test skips itself without a server and is in no list.
@@ -138,7 +138,7 @@ TERMEX_VM_ROOT=/absolute/path/to/termex-vms TERMEX_VM_LIST="debian fedora alma o
 
 `scripts/preflight_vm_fixtures.sh` checks the machines without starting them. The machines keep their Colima and Docker state in `COLIMA_HOME` and `DOCKER_CONFIG`, which must be set.
 
-The live file transfer tests run as part of the full gate. `swift test --package-path Packages/SSHCore --filter LiveSFTPIntegrationTests` skips them when the server settings are not exported.
+The live file transfer tests run as part of the full gate. `swift test --package-path Packages/SSHCore --force-resolved-versions --filter LiveSFTPIntegrationTests` skips them when the server settings are not exported.
 
 ## Screenshots
 

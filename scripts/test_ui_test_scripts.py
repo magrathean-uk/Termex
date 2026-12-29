@@ -2,6 +2,7 @@
 """Checks the UI test scripts with a stand-in for xcodebuild. Needs no Xcode."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -32,6 +33,14 @@ nodes = [{"nodeType": "Test Case", "nodeIdentifier": "/".join(t.split("/")[-2:])
 bundle = pathlib.Path(args[args.index("-resultBundlePath") + 1])
 bundle.mkdir()
 (bundle / "tests.json").write_text(json.dumps({"testNodes": [{"nodeType": "Test Plan", "children": nodes}]}))
+"""
+
+SWIFT = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+log = pathlib.Path(os.environ["STUB_ROOT"]) / "swift-calls"
+with open(log, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(3 if len(log.read_text().splitlines()) == int(os.environ.get("STUB_SWIFT_FAIL_CALL", "0")) else 0)
 """
 
 XCRUN = """#!/usr/bin/env bash
@@ -76,6 +85,78 @@ class UITestScriptTests(unittest.TestCase):
     def common(self, command, *arguments, root=None):
         return subprocess.run(["bash", "-euo", "pipefail", "-c", f'source "{SCRIPTS}/ui_test_common.sh"; {command}',
                                "test", *map(str, arguments), str(root or REPO_ROOT)], capture_output=True, text=True)
+
+    def run_gate(self, **extra):
+        """Runs a copy of the full gate in which every tool, machine and live script is a stand-in."""
+        for name, text in (("swift", SWIFT), ("xcodebuild", XCODEBUILD), ("xcrun", XCRUN)):
+            (self.root / "bin" / name).write_text(text)
+            (self.root / "bin" / name).chmod(0o755)
+        shutil.copy(SCRIPTS / "run_full_feature_gate.sh", self.root / "scripts")
+        for name in ("preflight_vm_fixtures.sh", "run_vm_matrix_ui_tests.sh"):
+            (self.root / "scripts" / name).write_text("#!/usr/bin/env bash\n")
+            (self.root / "scripts" / name).chmod(0o755)
+        shutil.copytree(REPO_ROOT / "TermexUITests", self.root / "TermexUITests", dirs_exist_ok=True)
+        (self.root / "key").write_text("example")
+        login = {"key": str(self.root / "key"), "username": "demo"}
+        (self.root / "login.json").write_text(json.dumps(
+            {"debian": {"host": "192.0.2.1", "port": 22, "cert_logins": [login, login]}}))
+        for name in ("swift-calls", "calls"):
+            (self.root / name).unlink(missing_ok=True)
+
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("TERMEX_", "TEST_RUNNER_")) and k != "BOLYKI_DEV_LIBS"}
+        env.update({"PATH": f"{self.root}/bin:{env['PATH']}", "STUB_ROOT": str(self.root), "TMPDIR": str(self.root),
+                    "TERMEX_BUILD_ENV": str(self.root / "build-env.sh"), "TERMEX_VM_LIST": "debian",
+                    "TERMEX_VM_LOGIN_JSON": str(self.root / "login.json"), "TERMEX_START_VM_FIXTURES": "0",
+                    "TERMEX_FEATURE_GATE_ARTIFACTS_DIR": str(self.root / "artifacts"),
+                    "TERMEX_UI_TEST_BATCH": "1", "TERMEX_UI_TEST_SHUTDOWN_BETWEEN": "0"})
+        env.update(extra)
+        result = subprocess.run(["bash", str(self.root / "scripts" / "run_full_feature_gate.sh")],
+                                env=env, capture_output=True, text=True)
+        log = self.root / "swift-calls"
+        return result, [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def gate_call(self, package, *flags, build="swiftpm-build", cache="swiftpm-cache", jobs="4"):
+        if build == "swiftpm-build":
+            build = f"{build}/{self.root.name}"
+        return ["test", "--package-path", f"{self.root}/Packages/{package}", "--jobs", jobs,
+                "--scratch-path", f"{self.root}/{build}/{package}", "--cache-path", f"{self.root}/{cache}", *flags]
+
+    def gate_calls(self, **paths):
+        pinned = "--force-resolved-versions"
+        return [
+            self.gate_call("ConfigKit", **paths),
+            self.gate_call("TerminalKit", **paths),
+            self.gate_call("AgentKit", pinned, **paths),
+            self.gate_call("SSHCore", pinned, **paths),
+            self.gate_call("SSHHybridKEX", **paths),
+            self.gate_call("swift-nio-ssh", **paths),
+            self.gate_call("SSHCore", pinned, "--filter", "SFTPMatrixLiveTests|LiveSFTPIntegrationTests", **paths),
+        ]
+
+    def test_gate_runs_every_package_with_the_documented_flags(self):
+        result, calls = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, self.gate_calls())
+
+        # Every such command in the runbook, also one inside a sentence.
+        commands = re.findall(r"swift test --package-path Packages/(\S+)([^`\n]*)",
+                              (REPO_ROOT / "docs/development/runbook.md").read_text())
+        documented = {(package, "--force-resolved-versions" in flags) for package, flags in commands}
+        self.assertEqual({(call[2].split("/")[-1], "--force-resolved-versions" in call) for call in calls}, documented)
+
+    def test_gate_uses_the_given_package_folders_and_jobs(self):
+        result, calls = self.run_gate(TERMEX_SWIFTPM_BUILD_ROOT=str(self.root / "my-build"),
+                                      TERMEX_SWIFTPM_CACHE_PATH=str(self.root / "my-cache"), TERMEX_SWIFTPM_JOBS="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, self.gate_calls(build="my-build", cache="my-cache", jobs="2"))
+
+    def test_gate_stops_at_the_first_failed_package(self):
+        for number in range(1, len(self.gate_calls()) + 1):
+            with self.subTest(call=number):
+                result, calls = self.run_gate(STUB_SWIFT_FAIL_CALL=str(number))
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(calls, self.gate_calls()[:number])
 
     def test_live_run_stops_before_the_build_without_settings(self):
         result = self.run_live()
