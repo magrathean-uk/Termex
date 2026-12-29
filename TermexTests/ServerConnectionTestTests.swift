@@ -21,6 +21,28 @@ final class ServerConnectionTestTests: XCTestCase {
         }
     }
 
+    /// Answers when the test says so, and also after the connection test was cancelled.
+    private actor HeldLogins {
+        private var waiting: [CheckedContinuation<Void, any Error>] = []
+
+        func next() async throws {
+            try await withCheckedThrowingContinuation { waiting.append($0) }
+        }
+
+        func waitForCount(_ count: Int) async throws {
+            for _ in 0..<500 where waiting.count < count {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard waiting.count == count else { throw Missing(count: waiting.count) }
+        }
+
+        func finish(_ index: Int, with result: Result<Void, any Error>) {
+            waiting[index].resume(with: result)
+        }
+
+        struct Missing: Error { let count: Int }
+    }
+
     private func makeContainer() throws -> ModelContainer {
         let schema = Schema([
             ServerProfile.self, KeyRecord.self, CertificateRecord.self,
@@ -259,6 +281,80 @@ final class ServerConnectionTestTests: XCTestCase {
         tracker.invalidate()
         XCTAssertFalse(tracker.complete(generation: late, status: .success("Late")))
         XCTAssertEqual(tracker.visibleStatus(for: details), .idle)
+    }
+
+    /// However a cancelled login ends, and whenever it does, only the newest test names the account.
+    func testOnlyTheActiveTestChangesTheDisplayedAccount() async throws {
+        let container = try makeContainer()
+        let storage = try makeSSHConfigFixture().storage
+        let lateAnswers: [Result<Void, any Error>] = [
+            .success(()), .failure(SSHCoreError.connectionLost), .failure(CancellationError()),
+        ]
+        // The same details again, or another account.
+        for (user, lateEndsFirst) in [("deploy", true), ("deploy", false), ("ops", true), ("ops", false)] {
+            for (index, late) in lateAnswers.enumerated() {
+                let label = "\(user), late answer \(index), ends first: \(lateEndsFirst)"
+                let logins = HeldLogins()
+                let model = ServerConnectionTestModel()
+                func start(_ form: OnboardingServerDraft) throws -> Task<Void, Never> {
+                    try XCTUnwrap(model.start(
+                        form, container: container, configStorage: storage,
+                        login: { _, _, _, _, _, _ in try await logins.next() }
+                    ))
+                }
+                let first = draft(password: "typed")
+                var second = first
+                second.username = user
+                let details = OnboardingProbeFingerprint(second)
+                let connected = OnboardingSSHProbeStatus.success("Connected to \(user)@prod.example.com:2200.")
+
+                let cancelled = try start(first)
+                try await logins.waitForCount(1)
+                model.cancel()
+                XCTAssertTrue(cancelled.isCancelled, label)
+                XCTAssertEqual(model.status(for: OnboardingProbeFingerprint(first)), .idle, label)
+
+                let active = try start(second)
+                try await logins.waitForCount(2)
+                if lateEndsFirst {
+                    await logins.finish(0, with: late)
+                    await cancelled.value
+                    XCTAssertEqual(model.status(for: details), .testing, label)
+                    await logins.finish(1, with: .success(()))
+                    await active.value
+                } else {
+                    await logins.finish(1, with: .success(()))
+                    await active.value
+                    XCTAssertEqual(model.status(for: details), connected, label)
+                    await logins.finish(0, with: late)
+                    await cancelled.value
+                }
+                XCTAssertEqual(model.status(for: details), connected, label)
+            }
+        }
+    }
+
+    /// No newer test takes over here, so nothing but the cancellation keeps the late answer away.
+    func testACancelledTestNamesNoAccountHoweverItsLoginEnds() async throws {
+        let container = try makeContainer()
+        let storage = try makeSSHConfigFixture().storage
+        let lateAnswers: [Result<Void, any Error>] = [
+            .success(()), .failure(SSHCoreError.connectionLost), .failure(CancellationError()),
+        ]
+        for (index, late) in lateAnswers.enumerated() {
+            let logins = HeldLogins()
+            let model = ServerConnectionTestModel()
+            let form = draft(password: "typed")
+            let test = try XCTUnwrap(model.start(
+                form, container: container, configStorage: storage,
+                login: { _, _, _, _, _, _ in try await logins.next() }
+            ))
+            try await logins.waitForCount(1)
+            model.cancel()
+            await logins.finish(0, with: late)
+            await test.value
+            XCTAssertEqual(model.status(for: OnboardingProbeFingerprint(form)), .idle, "late answer \(index)")
+        }
     }
 
     func testCancelledTestClosesItsPassphrasePrompt() async {

@@ -1054,6 +1054,85 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertTrue(store.deletedIDs.isEmpty)
     }
 
+    /// A form that is opened again reads the stored server, so that is what each ending is checked with.
+    func testStoredSignInChoiceChangesOnlyWhenTheEditIsSaved() throws {
+        for saved in AuthMode.allCases {
+            for chosen in AuthMode.allCases where chosen != saved {
+                let label = "\(saved) to \(chosen)"
+                let container = try makeContainer()
+                let context = ModelContext(container)
+                let store = RecordingSecureStore()
+                let keys = saved == .password ? [] : ["key-id"]
+                let passwordID = saved == .key ? nil : "old-password"
+                if let passwordID { store.seed(id: passwordID, value: "old-secret") }
+                let secrets = store.savedPayloads
+                let server = ServerProfile(
+                    name: "Prod", hostname: "prod.example.com", username: "deploy",
+                    passwordKeychainID: passwordID, authModeRaw: saved.rawValue
+                )
+                server.preferredKeyIDs = keys
+                context.insert(server)
+                try context.save()
+
+                typealias Login = (mode: AuthMode, passwordID: String?, keys: [String])
+                func stored() throws -> Login {
+                    let context = ModelContext(container)
+                    // The context has to outlive its model.
+                    return try withExtendedLifetime(context) {
+                        let copy = try XCTUnwrap(context.fetch(FetchDescriptor<ServerProfile>()).first, label)
+                        return (copy.authMode, copy.passwordKeychainID, copy.preferredKeyIDs)
+                    }
+                }
+                func save(
+                    password: String, keys: [String], commit: (ModelContext) throws -> Void = { try $0.save() }
+                ) throws {
+                    try ServerProfileWriter.save(
+                        OnboardingServerDraft(
+                            name: "Prod", hostname: "prod.example.com", port: 22, username: "deploy",
+                            password: password, authMode: chosen, preferredKeyIDs: keys, preferredCertificateIDs: [],
+                            identitiesOnly: false, portForwards: [], jumpHostID: nil
+                        ),
+                        mode: .update(server), context: context, secureStore: store.adapter, commit: commit
+                    )
+                }
+                func assertNothingChanged(_ ending: String) throws {
+                    // A later save of something else must not write what the failed edit had staged.
+                    try context.save()
+                    let shown: Login = (server.authMode, server.passwordKeychainID, server.preferredKeyIDs)
+                    for login in [shown, try stored()] {
+                        XCTAssertEqual(login.mode, saved, "\(label), \(ending)")
+                        XCTAssertEqual(login.passwordID, passwordID, "\(label), \(ending)")
+                        XCTAssertEqual(login.keys, keys, "\(label), \(ending)")
+                    }
+                    XCTAssertEqual(store.savedPayloads, secrets, "\(label), \(ending)")
+                }
+
+                let newPassword = chosen == .key ? "" : "new-secret"
+                let newKeys = chosen == .password ? [] : ["key-id"]
+                XCTAssertThrowsError(try save(password: newPassword, keys: newKeys) { _ in
+                    XCTAssertEqual(server.authMode, chosen, "\(label) was never staged")
+                    throw CommitFailure()
+                }, label) { XCTAssertTrue($0 is CommitFailure, "\(label): \($0)") }
+                try assertNothingChanged("failed")
+
+                // Without a credential for the new choice the edit is refused. A saved password counts as one.
+                if chosen == .key || passwordID == nil {
+                    XCTAssertThrowsError(try save(password: "", keys: []), label) {
+                        XCTAssertTrue($0 is ServerProfileWriterError, "\(label): \($0)")
+                    }
+                    try assertNothingChanged("refused")
+                }
+
+                try save(password: newPassword, keys: newKeys)
+                XCTAssertEqual(server.authMode, chosen, label)
+                let login = try stored()
+                XCTAssertEqual(login.mode, chosen, label)
+                XCTAssertEqual(login.keys, newKeys, label)
+                XCTAssertEqual(login.passwordID == nil, chosen == .key, label)
+            }
+        }
+    }
+
     func testTmuxResumeCoordinatorConsumesSplitMarkersAndPreservesCleanOutput() {
         var coordinator = TmuxResumeCoordinator()
 

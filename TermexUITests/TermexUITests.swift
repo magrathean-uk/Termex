@@ -325,6 +325,61 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testReopenedServerShowsTheSavedSignInChoice() throws {
+        let app = configuredApp(directImport: false)
+        app.launchArguments += ["-TERMEX_UI_TEST_DEMO_ROOT"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
+
+        let bar = app.navigationBars["Edit Server"]
+        let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
+        func choice(_ name: String) -> XCUIElement { app.segmentedControls.buttons[name].firstMatch }
+        func open(showing name: String, after ending: String) {
+            let server = app.buttons["root.server.Demo Server"].firstMatch
+            XCTAssertTrue(scrollToElement(server, in: app), "Could not find the demo server")
+            server.press(forDuration: 0.6)
+            let edit = app.buttons["Edit Server"].firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 5))
+            edit.tap()
+            XCTAssertTrue(form.waitForExistence(timeout: 5))
+            for _ in 0..<12 where !choice(name).isHittable { form.swipeUp() }
+            for other in ["Password", "Key", "Auto"] {
+                XCTAssertEqual(choice(other).isSelected, other == name, "\(other) after \(ending)")
+            }
+        }
+        func discard() {
+            bar.buttons["Cancel"].tap()
+            let discardChanges = app.buttons["Discard Changes"].firstMatch
+            XCTAssertTrue(discardChanges.waitForExistence(timeout: 5))
+            discardChanges.tap()
+            XCTAssertTrue(waitForVisibility(of: bar, visible: false))
+        }
+
+        open(showing: "Password", after: "seeding")
+        choice("Auto").tap()
+        XCTAssertTrue(choice("Auto").isSelected)
+        discard()
+
+        open(showing: "Password", after: "a cancelled edit")
+        choice("Key").tap()
+        // No key is chosen, so this is refused and the form stays open.
+        app.buttons["editServer.save"].tap()
+        XCTAssertTrue(app.staticTexts["editServer.error"].waitForExistence(timeout: 5))
+        XCTAssertTrue(choice("Key").isSelected)
+        discard()
+
+        open(showing: "Password", after: "a refused edit")
+        choice("Key").tap()
+        let generate = app.buttons["editServer.generateKey"].firstMatch
+        for _ in 0..<12 where !generate.isHittable { form.swipeUp() }
+        _ = generateKey(named: "Sign-in Key", from: "editServer.generateKey", in: app)
+        app.buttons["editServer.save"].tap()
+        XCTAssertTrue(waitForVisibility(of: bar, visible: false))
+
+        open(showing: "Key", after: "a saved edit")
+    }
+
+    @MainActor
     func testOnboardingCreatesServerAgainstLiveSSHWhenConfigured() throws {
         let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live onboarding test.")
 
