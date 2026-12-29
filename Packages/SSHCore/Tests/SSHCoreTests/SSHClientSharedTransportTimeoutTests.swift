@@ -14,6 +14,23 @@ import XCTest
 final class SSHClientSharedTransportTimeoutTests: XCTestCase {
     private let host = SSHHost(hostname: "127.0.0.1", port: 1, username: "u")
     private let timeouts = SSHConnectionTimeouts(transportConnect: 1, interactiveHandshake: 1, shellChannelOpen: 0.3)
+    /// Every client that `makeClient` made. Each owns an event loop group, which only `shutdown()` ends.
+    private var clients: [SSHClient] = []
+
+    /// Also runs after a test that threw. A second shutdown of the same client does nothing.
+    override func tearDown() async throws {
+        try await shutDownClients()
+    }
+
+    private func shutDownClients() async throws {
+        let made = clients
+        clients = []
+        var failure: (any Error)?
+        for client in made {
+            do { try await client.shutdown() } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+    }
 
     private func key() -> ConnectionKey {
         ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
@@ -22,12 +39,35 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
     /// `probe` stands in for the keepalive probe: the hanging test transport
     /// never finishes its handshake, so a real keepalive would get no answer.
     private func makeClient(probe: ProbeStub = ProbeStub(answers: false)) -> SSHClient {
-        SSHClient(
+        let client = SSHClient(
             reconnectBackoff: .default,
             reconnectSleep: { _ in },
             reconnectRandomFraction: { 0 },
             livenessProbe: { connection, _ in await probe.check(connection) }
         )
+        clients.append(client)
+        return client
+    }
+
+    func testEveryClientIsShutDownAfterAFailedSetup() async throws {
+        struct SetupError: Error {}
+        let made = [makeClient(probe: ProbeStub(answers: true)), makeClient(probe: ProbeStub(answers: false))]
+        for client in made {
+            do {
+                _ = try await client.pooledConnection(for: key(), keepAliveInterval: nil) { throw SetupError() }
+                XCTFail("The setup must fail")
+            } catch is SetupError {}
+        }
+
+        // What XCTest calls after a test that threw. It must not leave the clients to the test itself.
+        try await tearDown()
+
+        XCTAssertTrue(clients.isEmpty)
+        for client in made {
+            // `shutdown()` returned, so the event loop group has ended too.
+            let isShutdown = await client.isShutdown
+            XCTAssertTrue(isShutdown)
+        }
     }
 
     /// Session A's transport in the pool, with A's lease and holder.
