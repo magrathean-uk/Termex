@@ -215,6 +215,18 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         }
     }
 
+    /// A shell that a signal ended must not read as exit 0. The first call skips where no shell can be spawned.
+    func testShellHelperKeepsExitsAndRejectsSignals() throws {
+        let home = try makeHome()
+        for expected: Int32 in [0, 2, 3] {
+            let status = try run("exit \(expected)", home: home)
+            XCTAssertEqual(status, expected)
+        }
+        XCTAssertThrowsError(try run("kill -KILL $$", home: home)) {
+            XCTAssertEqual($0 as? ChildExitFailure, .signalled(SIGKILL))
+        }
+    }
+
     // MARK: - Helpers
 
     private let snippet = ShellIntegrationSnippet.zsh
@@ -271,8 +283,6 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         guard spawned == 0 else {
             throw XCTSkip("Cannot spawn /bin/sh here (errno \(spawned))")
         }
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
-        return (status >> 8) & 0xff
+        return try childExitStatus(of: pid)
     }
 }

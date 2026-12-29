@@ -24,6 +24,17 @@ final class ShellQuotingTests: XCTestCase {
         }
     }
 
+    /// A shell that a signal ended must not read as exit 0. The first call skips where no shell can be spawned.
+    func testShellHelperKeepsExitsAndRejectsSignals() throws {
+        for expected: Int32 in [0, 2, 3] {
+            let status = try exitStatus(of: "exit \(expected)", argument: "")
+            XCTAssertEqual(status, expected)
+        }
+        XCTAssertThrowsError(try exitStatus(of: "kill -KILL $$", argument: "")) {
+            XCTAssertEqual($0 as? ChildExitFailure, .signalled(SIGKILL))
+        }
+    }
+
     /// Runs `script` under `/bin/sh` with `argument` as `$1`. Skips when the platform cannot spawn a shell.
     private func exitStatus(of script: String, argument: String) throws -> Int32 {
         var argv: [UnsafeMutablePointer<CChar>?] = ["/bin/sh", "-c", script, "sh", argument].map { strdup($0) } + [nil]
@@ -33,8 +44,6 @@ final class ShellQuotingTests: XCTestCase {
         guard spawned == 0 else {
             throw XCTSkip("Cannot spawn /bin/sh here (errno \(spawned))")
         }
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
-        return (status >> 8) & 0xff
+        return try childExitStatus(of: pid)
     }
 }
