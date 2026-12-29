@@ -136,7 +136,13 @@ final class LocalTerminalSession {
             if fileManager.fileExists(atPath: url.path) {
                 try fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
             } else {
-                fileManager.createFile(atPath: url.path, contents: Data())
+                let parent = url.deletingLastPathComponent()
+                var isDirectory: ObjCBool = false
+                guard fileManager.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                    throw LocalTerminalError.noSuchDirectory(displayPath(for: parent))
+                }
+                // Unlike `createFile`, this says why it failed.
+                try Data().write(to: url, options: .withoutOverwriting)
             }
         }
         return ""

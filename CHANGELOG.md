@@ -143,6 +143,8 @@ release metadata, not here.
 - Keyboard shortcuts no longer act on a terminal behind a prompt or while Termex is locked.
 - When the snippet of a Siri or Shortcuts request cannot be loaded, Termex says so and asks you to run the shortcut
   again. Before, it said that the snippet no longer exists.
+- In the demo shell, `touch` and the backup script say so when a file cannot be created, and `>>` no longer replaces a
+  file that it could not read.
 
 ### Files
 

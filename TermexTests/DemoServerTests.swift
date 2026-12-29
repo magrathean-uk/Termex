@@ -44,6 +44,97 @@ final class DemoServerTests: XCTestCase {
         XCTAssertFalse(names.contains { $0.hasPrefix(".termex-demo") })
     }
 
+    private func makeDemoShell() -> LocalTerminalSession {
+        LocalTerminalSession(
+            rootURL: DemoServer.rootURL,
+            homeURL: DemoServer.homeURL,
+            username: DemoServer.username,
+            shellName: "bash"
+        )
+    }
+
+    func testAppendAddsToAnExistingAndANewFile() throws {
+        let shell = makeDemoShell()
+        let commands = DemoShellCommands()
+        let file = DemoServer.homeURL.appendingPathComponent("list.txt")
+
+        XCTAssertEqual(output(commands.run("echo one >> list.txt", in: shell)), "")
+        XCTAssertEqual(try Data(contentsOf: file), Data("one\n".utf8))
+        XCTAssertEqual(output(commands.run("echo two >> list.txt", in: shell)), "")
+        XCTAssertEqual(try Data(contentsOf: file), Data("one\ntwo\n".utf8))
+    }
+
+    func testAppendKeepsAFileThatCannotBeRead() throws {
+        let shell = makeDemoShell()
+        let commands = DemoShellCommands()
+        let file = DemoServer.homeURL.appendingPathComponent("locked.txt")
+        try Data("original\n".utf8).write(to: file)
+
+        XCTAssertEqual(output(commands.run("chmod 000 locked.txt", in: shell)), "")
+        let text = output(commands.run("echo more >> locked.txt", in: shell))
+        XCTAssertEqual(output(commands.run("chmod 644 locked.txt", in: shell)), "")
+
+        XCTAssertTrue(text.hasPrefix("bash: locked.txt: "), text)
+        XCTAssertTrue(text.contains("permission"), text)
+        XCTAssertEqual(try Data(contentsOf: file), Data("original\n".utf8))
+    }
+
+    func testFailedAppendKeepsTheFile() throws {
+        let shell = makeDemoShell()
+        let commands = DemoShellCommands()
+        let file = DemoServer.homeURL.appendingPathComponent("notes/kept.txt")
+        try Data("original\n".utf8).write(to: file)
+
+        // The file can be read, but its folder takes no new version of it.
+        XCTAssertEqual(output(commands.run("chmod 555 notes", in: shell)), "")
+        let text = output(commands.run("echo more >> notes/kept.txt", in: shell))
+        XCTAssertEqual(output(commands.run("chmod 755 notes", in: shell)), "")
+
+        XCTAssertTrue(text.hasPrefix("bash: notes/kept.txt: "), text)
+        XCTAssertEqual(try Data(contentsOf: file), Data("original\n".utf8))
+    }
+
+    func testWritesReportAMissingParent() throws {
+        let shell = makeDemoShell()
+        let commands = DemoShellCommands()
+
+        for marker in [">", ">>"] {
+            XCTAssertEqual(
+                output(commands.run("echo hello \(marker) absent/item", in: shell)),
+                "bash: absent/item: No such file or directory\n"
+            )
+        }
+        XCTAssertEqual(output(commands.run("touch absent/item", in: shell)), "bash: ~/absent: no such directory\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: DemoServer.homeURL.appendingPathComponent("absent").path))
+    }
+
+    func testBackupReportsWhetherItWasWritten() throws {
+        let shell = makeDemoShell()
+        let commands = DemoShellCommands()
+        let backups = DemoServer.homeURL.appendingPathComponent("backups")
+        let before = try FileManager.default.contentsOfDirectory(atPath: backups.path).sorted()
+
+        XCTAssertEqual(output(commands.run("chmod 555 backups", in: shell)), "")
+        let failed = output(commands.run("./scripts/backup.sh", in: shell))
+        XCTAssertEqual(output(commands.run("chmod 755 backups", in: shell)), "")
+        XCTAssertTrue(failed.hasPrefix("./scripts/backup.sh: "), failed)
+        XCTAssertFalse(failed.contains("Backup complete"), failed)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: backups.path).sorted(), before)
+
+        XCTAssertTrue(output(commands.run("./scripts/backup.sh", in: shell)).contains("Backup complete"))
+        let added = try FileManager.default.contentsOfDirectory(atPath: backups.path).filter { !before.contains($0) }
+        XCTAssertEqual(added.count, 1)
+        let archive = backups.appendingPathComponent(try XCTUnwrap(added.first))
+        XCTAssertEqual(try Data(contentsOf: archive), DemoServerContent.archive(seed: 7, size: 768 * 1024))
+
+        XCTAssertEqual(output(commands.run("rm -r backups", in: shell)), "")
+        XCTAssertEqual(
+            output(commands.run("./scripts/backup.sh", in: shell)),
+            "./scripts/backup.sh: No such file or directory: ~/backups\n"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backups.path))
+    }
+
     func testBrowserBackendEditsRenamesAndDeletes() async throws {
         let backend = DemoRemoteFileBrowserBackend()
         let home = try await backend.homeDirectory()
