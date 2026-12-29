@@ -82,6 +82,60 @@ final class SFTPFolderTransferTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: destination.path), ["kept"])
     }
 
+    func testResumedFolderReplacesChangedTypesAndMatchesAFreshDownload() async throws {
+        let keep: FolderServer.Entry = .file("kept", size: 3, mtime: 1_000)
+        let original = FolderServer(
+            files: ["/data/kept": Data("one".utf8),
+                    "/data/becameFolder": Data("old file".utf8),
+                    "/data/becameFile/stale": Data("old child".utf8)],
+            folders: [
+                "/data": [.folder("becameFile"), .file("becameFolder"), keep],
+                "/data/becameFile": [.file("stale")],
+            ]
+        )
+        let staging = try scratchFolder()
+        let oldClient = await original.client()
+        _ = try await oldClient.downloadFolder(remotePath: "/data", localURL: staging, removesOtherItems: true)
+
+        let changed = FolderServer(
+            files: ["/data/kept": Data("one".utf8), "/data/becameFile": Data("new file".utf8)],
+            folders: ["/data": [.folder("becameFolder"), .file("becameFile"), keep], "/data/becameFolder": []]
+        )
+        let client = await changed.client()
+        let resumed = try await client.downloadFolder(remotePath: "/data", localURL: staging, removesOtherItems: true)
+        let reopened = await changed.openedFiles
+        XCTAssertEqual(reopened, ["/data/becameFile"])
+
+        let fresh = try scratchFolder()
+        let expected = try await client.downloadFolder(remotePath: "/data", localURL: fresh, removesOtherItems: true)
+        XCTAssertTrue(resumed.isComplete)
+        XCTAssertEqual(resumed, expected)
+        XCTAssertEqual(try files(in: staging), ["becameFile": "new file", "kept": "one"])
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: staging.path).sorted(),
+                       ["becameFile", "becameFolder", "kept"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging.appendingPathComponent("becameFolder").path), [])
+    }
+
+    func testStagedFolderCleanupFailureAbortsTheDownload() async throws {
+        let server = FolderServer(files: ["/data/fresh": Data("new".utf8)], folders: ["/data": [.file("fresh")]])
+        var client = await server.client()
+        let staging = try scratchFolder()
+        let stale = staging.appendingPathComponent("stale")
+        try Data("obsolete".utf8).write(to: stale)
+        client.removeStagedItem = { url in
+            XCTAssertEqual(url, stale)
+            throw CocoaError(.fileWriteNoPermission)
+        }
+
+        do {
+            _ = try await client.downloadFolder(remotePath: "/data", localURL: staging, removesOtherItems: true)
+            XCTFail("A staged folder with obsolete files must not be returned for publication")
+        } catch {
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+        }
+        XCTAssertEqual(try Data(contentsOf: stale), Data("obsolete".utf8))
+    }
+
     /// 20 files of 40 chunks each: several are open at a time, and together
     /// they never ask for more than one file may.
     func testDownloadFetchesSeveralFilesAtOnceWithinOneRequestLimit() async throws {

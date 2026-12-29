@@ -93,6 +93,8 @@ public struct SFTPClient: Sendable {
     public var cleanupTimeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds
     /// Called after each read of a file on this device that is checked again. For tests.
     var onVerificationRead: @Sendable () -> Void = {}
+    /// Removes an item from private folder staging. Overridden for filesystem error tests.
+    var removeStagedItem: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
     /// Files and folders of one folder transfer that are handled at once.
     static let folderItemsAtOnce = 8
     /// Shared by the files of one folder transfer; nil for a single file.
@@ -826,8 +828,9 @@ public struct SFTPClient: Sendable {
     /// that the server names, so that another run into the same folder goes on
     /// with what is missing or has changed.
     ///
-    /// `removesOtherItems` is for a folder that holds nothing but this download. What
-    /// an earlier run brought and this one did not find or copy is deleted at the end.
+    /// `removesOtherItems` is for a folder that holds nothing but this download. Copies
+    /// whose types changed are removed before retrying them, and unused copies are removed at the end.
+    /// A removal failure ends the transfer so the caller cannot publish stale staged files.
     ///
     /// The size of the folder is not known before its end, so `progress`
     /// reports a total of 0 until then.
@@ -877,6 +880,11 @@ public struct SFTPClient: Sendable {
             items(of: root, order: [], in: localURL),
             atOnce: Self.folderItemsAtOnce,
             run: { item -> FolderDownloadOutcome in
+                if removesOtherItems {
+                    // A type conflict is in a private staging folder. A failed
+                    // removal must stop the whole download, not count as a skipped item.
+                    try client.prepareStagedItem(item)
+                }
                 do {
                     if item.entry.isDirectory {
                         let listing = try await client.folderListing(item.entry.path)
@@ -930,7 +938,12 @@ public struct SFTPClient: Sendable {
 
         if removesOtherItems {
             for path in try FileManager.default.subpathsOfDirectory(atPath: localURL.path) where !arrived.contains(path) {
-                try? FileManager.default.removeItem(at: localURL.appendingPathComponent(path))
+                try Task.checkCancellation()
+                do {
+                    try removeStagedItem(localURL.appendingPathComponent(path))
+                } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                    // Removing a directory already removed its unneeded descendants.
+                }
             }
         }
         let bytes = counter.bytes
@@ -963,6 +976,18 @@ public struct SFTPClient: Sendable {
         case listed(FolderDownload, FolderListing)
         case copied(FolderDownload, bytes: UInt64, hash: String)
         case failed(FolderDownload, message: String)
+    }
+
+    private func prepareStagedItem(_ item: FolderDownload) throws {
+        let expected: FileAttributeType = item.entry.isDirectory ? .typeDirectory : .typeRegular
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: item.local.path)
+            if attributes[.type] as? FileAttributeType != expected {
+                try removeStagedItem(item.local)
+            }
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // Nothing at this path needs to be replaced before the download.
+        }
     }
 
     /// One item of a folder on this device.
