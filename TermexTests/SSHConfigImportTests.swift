@@ -17,6 +17,66 @@ final class SSHConfigImportTests: XCTestCase {
 
     // MARK: Saved passwords
 
+    func testPreparedImportReturnsTheSameRowsWithoutReadingThePickedFolderAgain() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let source = sshConfig.folder.appendingPathComponent("picked", isDirectory: true)
+        let nested = source.appendingPathComponent("nested/config.d", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try "Include nested/inner\nHost entry\n  HostName entry.example\n"
+            .write(to: source.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "Include nested/config.d/hosts\n".write(
+            to: nested.deletingLastPathComponent().appendingPathComponent("inner"), atomically: true, encoding: .utf8
+        )
+        let generated = (0..<200).map { "Host host-\($0)\n  HostName target-\($0).example\n" }.joined()
+        try generated.write(to: nested.appendingPathComponent("hosts"), atomically: true, encoding: .utf8)
+
+        let prepared = try ConfigStore.prepareImport(from: source)
+        XCTAssertEqual(prepared.overview.hosts.count, 201)
+        XCTAssertEqual(Set(prepared.overview.hosts.map(\.hostAlias)), Set(["entry"] + (0..<200).map { "host-\($0)" }))
+        XCTAssertTrue(prepared.overview.notices.isEmpty)
+        // The provider need not keep its source open after preparation.
+        try FileManager.default.removeItem(at: source)
+        let committed = try ConfigStore.commitImport(prepared, in: context, storage: sshConfig.storage)
+
+        XCTAssertEqual(committed.overview.hosts, prepared.overview.hosts)
+        XCTAssertEqual(committed.overview.notices, prepared.overview.notices)
+        XCTAssertEqual(committed.location, source.path)
+        XCTAssertEqual(committed.importDate, ConfigStore.lastImportDate(storage: sshConfig.storage))
+        let reopened = try ConfigStore.overview(storage: sshConfig.storage)
+        XCTAssertEqual(reopened.hosts.map(\.hostAlias), prepared.overview.hosts.map(\.hostAlias))
+        XCTAssertEqual(reopened.hosts.map(\.hostName), prepared.overview.hosts.map(\.hostName))
+    }
+
+    func testSlowImportCannotReplaceAConfigCommittedWhileItWasReading() async throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let source = try sshConfig.writeSource("Host old\n  HostName old.example\n")
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let job = SSHConfigImportJob { url in
+            let prepared = Result { try ConfigStore.prepareImport(from: url) }
+            started.yield(())
+            release.wait()
+            return try prepared.get()
+        }
+        var outcome: Result<ConfigStore.CommittedImport, any Error>?
+        let task = job.start(from: source, in: context, storage: sshConfig.storage) { outcome = $0 }
+        var reader = entered.makeAsyncIterator()
+        _ = await reader.next()
+
+        do {
+            _ = try importConfig("Host newer\n  HostName new.example\n", in: context)
+        } catch {
+            release.signal()
+            throw error
+        }
+        release.signal()
+        await task.value
+        guard case .failure(ConfigStoreError.changedDuringImport)? = outcome else {
+            return XCTFail("The slow import may not overwrite another screen's change")
+        }
+        XCTAssertEqual(try ConfigStore.resolveHosts(storage: sshConfig.storage).map(\.hostAlias), ["newer"])
+    }
+
     func testImportThatRedirectsAServerUnlinksOnlyItsPassword() throws {
         let context = try ArchiveImportFixture.makeContext()
         let gateway = ServerProfile(name: "office", hostname: "office.example", username: "ops")

@@ -70,6 +70,22 @@ final class SSHConfigHostLoaderTests: XCTestCase {
         await settle()
     }
 
+    func testCommittedOverviewReplacesAnInFlightRefreshWithoutAnotherRead() async throws {
+        let reads = SuspendedReads()
+        let loader = SSHConfigHostLoader { try await reads.next() }
+        loader.refresh()
+        try await reads.waitForCount(1)
+
+        let committed = host("committed")
+        loader.presentCommitted(SSHConfigOverview(hosts: [committed], notices: []))
+        XCTAssertEqual(loader.hosts, [committed])
+        reads.finish(0, with: .failure(ConfigStoreError.configFileMissing))
+        await settle()
+        XCTAssertEqual(loader.hosts, [committed])
+        XCTAssertNil(loader.errorMessage)
+        try await reads.waitForCount(1)
+    }
+
     // MARK: Helpers
 
     private func host(_ alias: String) -> ResolvedHostConfig {

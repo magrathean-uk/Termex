@@ -72,6 +72,7 @@ struct EditServerView: View {
     @State private var password: String
     @State private var errorMessage: String?
     @State private var sshConfig = SSHConfigHostLoader()
+    @State private var configImportJob = SSHConfigImportJob()
     @State private var authMode: AuthMode
     @State private var selectedKeyIDs: Set<String>
     @State private var selectedCertificateIDs: Set<UUID>
@@ -463,14 +464,16 @@ struct EditServerView: View {
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
-                    do {
-                        // Names what the config changes for saved servers and what Termex does not use.
-                        errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
-                        // The new config can send the same details elsewhere, so an earlier result says nothing now.
-                        connectionTest.cancel()
-                        sshConfig.refresh()
-                    } catch {
-                        errorMessage = UserFacingMessage.config(error)
+                    configImportJob.start(from: url, in: modelContext) { result in
+                        switch result {
+                        case .success(let imported):
+                            errorMessage = imported.message
+                            // The new config can send the same details elsewhere.
+                            connectionTest.cancel()
+                            sshConfig.presentCommitted(imported.overview)
+                        case .failure(let error):
+                            errorMessage = UserFacingMessage.config(error)
+                        }
                     }
                 case .failure(let error):
                     errorMessage = UserFacingMessage.config(error)
@@ -481,6 +484,7 @@ struct EditServerView: View {
         .onDisappear {
             connectionTest.cancel()
             identityFileImport.cancel()
+            configImportJob.cancel()
         }
     }
 
@@ -560,6 +564,7 @@ struct EditServerView: View {
                 .foregroundStyle(.secondary)
             Button("Import SSH Config") {
                 identityFileImport.cancel()
+                configImportJob.cancel()
                 showingConfigImport = true
             }
         }
@@ -843,6 +848,7 @@ struct EditServerView: View {
 
     private func closeForm() {
         identityFileImport.cancel()
+        configImportJob.cancel()
         dismiss()
     }
 

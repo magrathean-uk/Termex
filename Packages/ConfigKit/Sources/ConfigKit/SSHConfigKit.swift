@@ -176,7 +176,7 @@ public enum SSHConfigError: Error, LocalizedError {
     }
 }
 
-public struct SSHConfigResolver {
+public struct SSHConfigResolver: Sendable {
     private let blocks: [ConfigBlock]
     /// The text has a Match block. Only `Match all` is evaluated, so the settings of any other are
     /// left out, and ForwardAgent resolves to no for every host (#33).
@@ -392,7 +392,7 @@ private let commandLineKeywords: Set<String> = [
     "updatehostkeys", "batchmode"
 ]
 
-private struct ConfigDirective {
+private struct ConfigDirective: Sendable {
     var name: String
     /// Everything after the keyword and an optional `=`. Empty when only a comment follows.
     var value: String
@@ -464,7 +464,7 @@ private func configLines(_ contents: String) -> [Substring] {
 }
 
 /// The lines under one Host or Match line, or those before the first.
-private struct ConfigBlock {
+private struct ConfigBlock: Sendable {
     /// Pattern lists that must all match: its own first, then those of the blocks that include it.
     var patterns: [[String]]
     /// The conditions of its own Match line and of those that include it. They cannot be checked
@@ -574,7 +574,7 @@ private func parsedConfig(
 }
 
 /// What one block sets for the settings whose values are read here.
-private struct HostValues {
+private struct HostValues: Sendable {
     var hostName: String?
     var user: String?
     var port: Int?

@@ -8,6 +8,7 @@ enum ConfigStoreError: Error, LocalizedError {
     case configFileMissing
     /// The imported config is still there and still used.
     case removalFailed
+    case changedDuringImport
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum ConfigStoreError: Error, LocalizedError {
             return "SSH config file not found."
         case .removalFailed:
             return "The imported SSH config could not be removed."
+        case .changedDuringImport:
+            return "The SSH config changed while this file was being read. Import it again to replace the newer change."
         }
     }
 }
@@ -54,9 +57,9 @@ struct ConfigStore {
     static let importedDirectoryName = "SSHConfig"
     private static let importedFileName = "config"
 
-    /// Without a look at the saved servers. A screen uses `importConfig(from:in:)`.
+    /// Without a look at the saved servers. Used when an older bookmark is migrated.
     static func saveBookmark(for url: URL, storage: ConfigStorage = .standard) throws {
-        try store(prepareImport(from: url), in: storage)
+        try store(prepareSource(from: url), in: storage)
     }
 
     /// Imports the config and returns what the user has to know about it, nil when there is nothing.
@@ -66,13 +69,34 @@ struct ConfigStore {
         in context: ModelContext,
         storage: ConfigStorage = .standard
     ) throws -> String? {
-        let prepared = try prepareImport(from: url)
-        let redirected = try changingConfig(to: prepared.resolver, in: context, storage: storage) {
-            try store(prepared, in: storage)
+        try commitImport(prepareImport(from: url), in: context, storage: storage).message
+    }
+
+    struct CommittedImport {
+        let overview: SSHConfigOverview
+        let location: String
+        let importDate: Date?
+        let message: String?
+    }
+
+    /// Apply route changes against the saved records and publish the checked copy as one main-actor operation.
+    /// Only a successful commit hands its prepared rows to the caller.
+    @MainActor
+    static func commitImport(
+        _ prepared: PreparedImport,
+        in context: ModelContext,
+        storage: ConfigStorage = .standard
+    ) throws -> CommittedImport {
+        let redirected = try changingConfig(to: prepared.source.resolver, in: context, storage: storage) {
+            try store(prepared.source, in: storage)
         }
-        let notices = redirectNotice(redirected)
-            + SSHConfigImportSupport.notices(for: prepared.resolver, hosts: prepared.resolver.resolveAllHosts())
-        return notices.isEmpty ? nil : notices.joined(separator: "\n\n")
+        let notices = redirectNotice(redirected) + prepared.overview.notices
+        return CommittedImport(
+            overview: prepared.overview,
+            location: prepared.source.description,
+            importDate: lastImportDate(storage: storage),
+            message: notices.isEmpty ? nil : notices.joined(separator: "\n\n")
+        )
     }
 
     /// Removes the config and returns what the user has to know about it, nil when there is nothing.
@@ -118,7 +142,10 @@ struct ConfigStore {
     }
 
     static func overview(storage: ConfigStorage = .standard) throws -> SSHConfigOverview {
-        let resolver = try loadResolver(in: storage)
+        makeOverview(for: try loadResolver(in: storage))
+    }
+
+    private static func makeOverview(for resolver: SSHConfigResolver) -> SSHConfigOverview {
         let hosts = resolver.resolveAllHosts()
         return SSHConfigOverview(
             hosts: hosts,
@@ -146,14 +173,25 @@ struct ConfigStore {
         return resolver.resolve(host: host, savedPort: savedPort)
     }
 
-    private struct PreparedImport {
+    fileprivate struct PreparedSource: Sendable {
         var contents: String
         var resolver: SSHConfigResolver
         var description: String
     }
 
+    struct PreparedImport: Sendable {
+        fileprivate let source: PreparedSource
+        let overview: SSHConfigOverview
+    }
+
+    /// Read, expand, validate and resolve the source once, on the importer's worker.
+    static func prepareImport(from url: URL) throws -> PreparedImport {
+        let source = try prepareSource(from: url)
+        return PreparedImport(source: source, overview: makeOverview(for: source.resolver))
+    }
+
     /// Reads and checks the picked file or folder. Nothing is stored yet.
-    private static func prepareImport(from url: URL) throws -> PreparedImport {
+    private static func prepareSource(from url: URL) throws -> PreparedSource {
         let expanded = try withSourceConfigURL(for: url) { sourceURL in
             try SSHConfigLoader().expandedContents(from: sourceURL)
         }
@@ -166,10 +204,10 @@ struct ConfigStore {
         guard resolver.hasHostBlocks else {
             throw SSHConfigError.invalidConfig("The file has no Host entries. Nothing was saved.")
         }
-        return PreparedImport(contents: expanded, resolver: resolver, description: url.path)
+        return PreparedSource(contents: expanded, resolver: resolver, description: url.path)
     }
 
-    private static func store(_ prepared: PreparedImport, in storage: ConfigStorage) throws {
+    private static func store(_ prepared: PreparedSource, in storage: ConfigStorage) throws {
         let destinationURL = importedConfigURL(in: storage)
         try FileManager.default.createDirectory(at: storage.directory, withIntermediateDirectories: true)
         try prepared.contents.write(to: destinationURL, atomically: true, encoding: .utf8)
@@ -189,11 +227,15 @@ struct ConfigStore {
         storage: ConfigStorage,
         _ change: () throws -> Void
     ) throws -> [String] {
+        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+        let withPasswords = servers.filter { $0.passwordKeychainID != nil }
+        guard !withPasswords.isEmpty else {
+            try change()
+            return []
+        }
         // No connection works with a config that cannot be read, so it counts as none.
         let oldResolver = try? loadResolver(in: storage)
-        let servers = try context.fetch(FetchDescriptor<ServerProfile>())
-        let redirected = servers.filter { server in
-            guard server.passwordKeychainID != nil else { return false }
+        let redirected = withPasswords.filter { server in
             let routes = [oldResolver, newResolver].map { resolver in
                 SSHConfigImportSupport.loginRoute(of: server, in: servers) { host, savedPort in
                     resolver?.resolve(host: host, savedPort: savedPort)

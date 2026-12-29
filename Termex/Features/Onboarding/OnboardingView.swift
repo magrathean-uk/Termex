@@ -123,6 +123,7 @@ struct OnboardingView: View {
     @State private var jumpIdentitiesOnly = false
 
     @State private var sshConfig = SSHConfigHostLoader()
+    @State private var configImportJob = SSHConfigImportJob()
     @State private var didLoadConfigHosts = false
 
     @State private var activeDocumentImport: OnboardingDocumentImportRequest?
@@ -169,6 +170,7 @@ struct OnboardingView: View {
                 connectionTest.cancel()
                 focusRequest.cancel()
                 identityFileImport.cancel()
+                configImportJob.cancel()
             }
     }
 
@@ -226,14 +228,16 @@ struct OnboardingView: View {
             switch result {
             case let .success(urls):
                 guard let url = urls.first else { return }
-                do {
-                    // Names what the config changes for saved servers and what Termex does not use.
-                    errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
-                    // The new config can send the same details elsewhere, so an earlier result says nothing now.
-                    connectionTest.cancel()
-                    sshConfig.refresh()
-                } catch {
-                    errorMessage = UserFacingMessage.config(error)
+                configImportJob.start(from: url, in: modelContext) { result in
+                    switch result {
+                    case .success(let imported):
+                        errorMessage = imported.message
+                        // The new config can send the same details elsewhere.
+                        connectionTest.cancel()
+                        sshConfig.presentCommitted(imported.overview)
+                    case .failure(let error):
+                        errorMessage = UserFacingMessage.config(error)
+                    }
                 }
             case let .failure(error):
                 errorMessage = UserFacingMessage.config(error)
@@ -273,6 +277,7 @@ struct OnboardingView: View {
 
     private func leave(_ exit: OnboardingExit) {
         identityFileImport.cancel()
+        configImportJob.cancel()
         switch exit {
         case .withoutServer:
             onComplete(nil)
@@ -747,6 +752,7 @@ struct OnboardingView: View {
 
         Button {
             identityFileImport.cancel()
+            configImportJob.cancel()
             showingConfigImport = true
         } label: {
             Label("Import", systemImage: "square.and.arrow.down")
@@ -1135,6 +1141,7 @@ struct OnboardingView: View {
 
     private func setStep(_ newStep: OnboardingStep, forward: Bool, focus: Field? = nil) {
         identityFileImport.cancel()
+        configImportJob.cancel()
         isAdvancing = forward
         focusRequest.cancel()
         if focus == nil {
