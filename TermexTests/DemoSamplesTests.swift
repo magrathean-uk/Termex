@@ -127,10 +127,22 @@ final class DemoSamplesTests: XCTestCase {
 
     func testLegacyRandomIDSamplesAreAdoptedNotDuplicated() throws {
         let context = try makeContext()
-        context.insert(ServerProfile(name: "Demo Server", hostname: "Demo.Termex.App", username: "demo"))
-        try DemoSamples.seed(in: context)
-        let demoHosts = try servers(context).filter { $0.hostname.lowercased() == "demo.termex.app" }
-        XCTAssertEqual(demoHosts.count, 1)
+        let legacy = ServerProfile(name: "Demo Server", hostname: "Demo.Termex.App", username: "demo")
+        let legacyID = legacy.id
+        context.insert(legacy)
+        for _ in 1...2 {
+            try DemoSamples.seed(in: context)
+
+            let demoHosts = try servers(context).filter { $0.hostname.lowercased() == "demo.termex.app" }
+            XCTAssertEqual(demoHosts.map(\.id), [legacyID])
+            XCTAssertEqual(demoHosts.map(\.hostname), ["Demo.Termex.App"])
+            // The other samples lead to the adopted server, not to the usual identifier.
+            let staging = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.stagingServerID })
+            XCTAssertEqual(staging.jumpHostID, legacyID)
+            let workplaces = try context.fetch(FetchDescriptor<Workplace>())
+            XCTAssertEqual(workplaces.map(\.serverIDs), [[legacyID, DemoSamples.stagingServerID]])
+            XCTAssertEqual(try servers(context).count, 2)
+        }
     }
 
     func testSampleHostnameMatchIsCaseInsensitiveAndIncludesSubdomains() {
