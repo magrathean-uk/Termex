@@ -46,8 +46,6 @@ struct TranscriptSnapshot: Sendable {
         self.startOffset = startOffset
         self.historyStart = historyStart ?? startOffset
     }
-
-    var endOffset: Int { startOffset + chunks.reduce(0) { $0 + $1.count } }
 }
 
 /// Splits raw terminal output into readable lines (escape sequences and control characters removed), each
