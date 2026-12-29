@@ -136,7 +136,8 @@ release metadata, not here.
   start script into your shell. The server needs tmux 2.2 or later.
 - Leaving tmux with its detach key, or typing `exit` in a plain shell, ends the session quietly instead of being reported
   as a lost connection. A session that you renamed on the server is found again.
-- Startup Environment values reach every window of a new tmux session and no longer leak into others.
+- Startup Environment values reach every window of a new tmux session and no longer leak into others. The server form
+  preserves trailing spaces and tabs in a value.
 - Idle Session Timeout works in tmux sessions: only your own input counts there.
 - After a restart every window returns to its own screen, also on iPhone after the app was swiped away. tmux sessions that
   no window opened again are listed under Sessions to Resume.

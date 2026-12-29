@@ -77,10 +77,11 @@ enum StartupCommandPlan {
     private static func environmentLines(_ text: String) -> [EnvironmentLine] {
         text
             .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .map { environmentLine($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            // Allow indentation before a name or comment, and keep every byte after "=".
+            .map { environmentLine($0.drop(while: \.isWhitespace)) }
     }
 
-    private static func environmentLine(_ line: String) -> EnvironmentLine {
+    private static func environmentLine(_ line: Substring) -> EnvironmentLine {
         guard !line.isEmpty else { return .ignored }
         let isComment = line.hasPrefix("#")
         let content = isComment ? line.dropFirst() : line[...]

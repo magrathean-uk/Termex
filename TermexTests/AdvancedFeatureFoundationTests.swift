@@ -522,6 +522,21 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(variables.map { "\($0.key)=\($0.value)" }, ["A_MODE=prod", "B_MODE=test"])
     }
 
+    func testEnvironmentEditorPreservesTrailingWhitespaceInValues() {
+        let text = "A=value  \r\n  #B=disabled\t  \r\n  \r\nC=  "
+        XCTAssertNil(StartupCommandPlan.environmentProblem(in: text))
+        let variables = StartupCommandPlan.parseEnvironmentLines(text)
+        XCTAssertEqual(variables.map(\.key), ["A", "B", "C"])
+        XCTAssertEqual(variables.map(\.value), ["value  ", "disabled\t  ", "  "])
+        XCTAssertEqual(variables.map(\.enabled), [true, false, true])
+
+        let rendered = StartupCommandPlan.environmentText(from: variables)
+        XCTAssertEqual(rendered, "A=value  \n#B=disabled\t  \nC=  ")
+        let restored = StartupCommandPlan.parseEnvironmentLines(rendered)
+        XCTAssertEqual(restored.map(\.value), variables.map(\.value))
+        XCTAssertEqual(StartupCommandPlan.environmentDictionary(from: restored), ["A": "value  ", "C": "  "])
+    }
+
     func testEnvironmentTextNamesTheFirstLineThatCannotBeSaved() {
         XCTAssertNil(StartupCommandPlan.environmentProblem(in: "A=1\n\n# a note\n_B = x=y\n"))
         XCTAssertEqual(
