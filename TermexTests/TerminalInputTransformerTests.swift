@@ -904,6 +904,20 @@ final class TerminalInputTransformerTests: XCTestCase {
         _ = typed([0x7F], &altEscape)
         XCTAssertEqual(typed([0x0D], &altEscape), Array("ab".utf8) + [0x1B, 0x1B, 0x0D])
 
+        // Nor does a letter typed after Alt+Esc, alone or with a pasted accent. An Alt key after it goes whole,
+        // and so does Alt+Esc itself.
+        for (key, accent) in [("e", ""), ("e", "\u{301}"), ("\u{1B}e", ""), ("\u{1B}e", "\u{301}")] {
+            var state = TerminalInputModifierState()
+            _ = typed("ab", &state)
+            _ = typed([0x1B, 0x1B], &state)
+            _ = typed(key, &state)
+            enter(accent, pasted: true, &state)
+            _ = typed([0x7F], &state)
+            XCTAssertEqual(state.heldBytes, Array("ab".utf8) + [0x1B, 0x1B])
+            _ = typed([0x7F], &state)
+            XCTAssertEqual(state.heldBytes, Array("ab".utf8))
+        }
+
         // Bytes that are no text do not keep a character after them from going whole, and stay themselves.
         var broken = TerminalInputModifierState()
         enter("a", pasted: true, &broken)

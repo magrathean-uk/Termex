@@ -336,7 +336,8 @@ struct PendingLine: Equatable {
             let count = min(remaining, runs[last].bytes.count)
             runs[last].bytes.removeLast(count)
             remaining -= count
-            if remaining == 0, runs[last].bytes.last == 0x1B {
+            // Alt+Esc before the character is a pair, ESC ESC, and stays. An odd ESC is the character's own.
+            if remaining == 0, runs[last].bytes.reversed().prefix(while: { $0 == 0x1B }).count % 2 == 1 {
                 runs[last].bytes.removeLast()
             }
             if runs[last].bytes.isEmpty {
