@@ -398,6 +398,17 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(items.first { $0.category == .sessionEvent }?.subtitle, "Session event · connected")
     }
 
+    func testCommandPaletteRanksKeywordAndSubtitleMatches() {
+        let items = [
+            CommandPaletteItem(id: "a", title: "Unrelated", subtitle: "", category: .server, keywords: []),
+            CommandPaletteItem(id: "b", title: "My host", subtitle: "", category: .server, keywords: []),
+            CommandPaletteItem(id: "c", title: "Open", subtitle: "Hosts", category: .forward, keywords: []),
+            CommandPaletteItem(id: "d", title: "Edit", subtitle: "", category: .setting, keywords: ["höst"]),
+        ]
+        let ranked = CommandPaletteRanker.rankedItems(query: " HOST ", items: items)
+        XCTAssertEqual(ranked.map(\.id), ["d", "c", "b"])
+    }
+
     func testCommandPaletteDropsDuplicateIDs() {
         let item = CommandPaletteItem(id: "x", title: "Same", subtitle: "", category: .setting, keywords: [])
         XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "same", items: [item, item]).count, 1)

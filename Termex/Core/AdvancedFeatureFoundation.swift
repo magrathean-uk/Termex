@@ -136,8 +136,8 @@ enum CommandPaletteRanker {
         return items
             .filter { seen.insert($0.id).inserted }
             .compactMap { item -> (CommandPaletteItem, Double)? in
-                guard matches(item: item, query: normalizedQuery) else { return nil }
-                return (item, score(item: item, query: normalizedQuery, now: now))
+                guard let score = score(item: item, query: normalizedQuery, now: now) else { return nil }
+                return (item, score)
             }
             .sorted {
                 if $0.1 != $1.1 { return $0.1 > $1.1 }
@@ -148,17 +148,12 @@ enum CommandPaletteRanker {
 
     /// A non-empty query must appear in the title, subtitle or a keyword
     /// before category and recency weights are allowed to rank the item.
-    static func matches(item: CommandPaletteItem, query: String) -> Bool {
-        ([item.title, item.subtitle] + item.keywords)
-            .contains { $0.normalizedPaletteToken.contains(query) }
-    }
-
-    private static func score(item: CommandPaletteItem, query: String, now: Date) -> Double {
+    private static func score(item: CommandPaletteItem, query: String, now: Date) -> Double? {
         let haystack = ([item.title, item.subtitle] + item.keywords).map(\.normalizedPaletteToken)
-        var score = 0.0
+        guard haystack.contains(where: { $0.contains(query) }) else { return nil }
+        var score = 25.0
         if haystack.contains(query) { score += 100 }
         if haystack.contains(where: { $0.hasPrefix(query) }) { score += 60 }
-        if haystack.contains(where: { $0.contains(query) }) { score += 25 }
         score += itemSortKey(item, now: now) / 100
         return score
     }
