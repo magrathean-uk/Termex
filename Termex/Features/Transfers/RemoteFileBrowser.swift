@@ -121,6 +121,8 @@ final class RemoteFileBrowserViewModel {
     /// Reasons for items left selected after a partial batch action.
     private(set) var itemFailures: [String: String] = [:]
     private var loadGeneration = 0
+    /// Where "~" leads, once a listing of it was shown.
+    private var homeFolder: String?
     @ObservationIgnored private var snapshotWrite: Task<Void, Never>?
     var errorMessage: String?
     var pendingDeletion: RemoteBrowserPendingDeletion?
@@ -184,13 +186,27 @@ final class RemoteFileBrowserViewModel {
         listingState == .live
     }
 
-    /// Operations that depend on metadata call this first; a cached listing is refreshed.
-    private func ensureConfirmedMetadata(action: String) async -> Bool {
-        if hasConfirmedMetadata { return true }
-        await load(path: currentPath)
-        if hasConfirmedMetadata { return true }
-        errorMessage = "\(action) needs details from the server, and this folder could not be refreshed. Try again when the connection is back."
-        return false
+    /// Operations that depend on metadata call this first; a cached listing is refreshed. Returns the folder that the
+    /// server has confirmed. When the user opens another folder meanwhile, that one does not count, and the operation
+    /// is cancelled with a message.
+    private func confirmedFolder(_ folder: String, action: String) async -> String? {
+        var movedOn = !isOnScreen(folder)
+        if !movedOn {
+            if hasConfirmedMetadata { return currentPath }
+            let path = currentPath
+            await load(path: path)
+            if hasConfirmedMetadata, isOnScreen(folder) { return currentPath }
+            movedOn = requestedPath != path
+        }
+        errorMessage = movedOn
+            ? "\(action) was cancelled because another folder was opened."
+            : "\(action) needs details from the server, and this folder could not be refreshed. Try again when the connection is back."
+        return nil
+    }
+
+    /// "~" is the same folder before and after its real name is known.
+    private func isOnScreen(_ folder: String) -> Bool {
+        currentPath == (folder == "~" ? homeFolder ?? folder : folder)
     }
 
     /// Opens a folder, or the editor for a file. The listing does not say where a link leads, so that is looked up first.
@@ -223,11 +239,12 @@ final class RemoteFileBrowserViewModel {
         await load(path: parent.isEmpty ? "/" : parent)
     }
 
-    func createFolder(named name: String) async {
+    /// `folder` is the one that was on screen when the user confirmed; without it, the one on screen now.
+    func createFolder(named name: String, in folder: String? = nil) async {
         guard let trimmed = validatedName(name) else { return }
-        guard await ensureConfirmedMetadata(action: "Creating a folder") else { return }
+        guard let parent = await confirmedFolder(folder ?? currentPath, action: "Creating a folder") else { return }
         do {
-            try await backend.createDirectory(path: join(currentPath, trimmed))
+            try await backend.createDirectory(path: join(parent, trimmed))
             await refresh()
         } catch {
             errorMessage = error.localizedDescription
@@ -236,7 +253,7 @@ final class RemoteFileBrowserViewModel {
 
     func rename(_ entry: SFTPClient.DirectoryEntry, to name: String) async {
         guard let trimmed = validatedName(name) else { return }
-        guard await ensureConfirmedMetadata(action: "Renaming") else { return }
+        guard await confirmedFolder(currentPath, action: "Renaming") != nil else { return }
         guard entries.contains(where: { $0.path == entry.path }) else {
             errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
             return
@@ -250,7 +267,7 @@ final class RemoteFileBrowserViewModel {
     }
 
     func delete(_ entry: SFTPClient.DirectoryEntry) async {
-        guard await ensureConfirmedMetadata(action: "Deleting") else { return }
+        guard await confirmedFolder(currentPath, action: "Deleting") != nil else { return }
         // Use the refreshed entry so a file replaced by a folder is not removed as a file.
         guard let current = entries.first(where: { $0.path == entry.path }) else {
             errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
@@ -279,7 +296,7 @@ final class RemoteFileBrowserViewModel {
 
     func deleteEntries(matching paths: Set<String>) async -> RemoteBrowserDeleteResult {
         let shownKinds = Dictionary(entries.map { ($0.path, $0.kind) }, uniquingKeysWith: { first, _ in first })
-        guard await ensureConfirmedMetadata(action: "Deleting") else {
+        guard await confirmedFolder(currentPath, action: "Deleting") != nil else {
             return RemoteBrowserDeleteResult(
                 deletedPaths: [],
                 failedPaths: paths,
@@ -536,7 +553,11 @@ final class RemoteFileBrowserViewModel {
             errorMessage = "Enter an octal mode like 644 or 755."
             return
         }
-        guard await ensureConfirmedMetadata(action: "Changing the mode") else { return }
+        guard await confirmedFolder(currentPath, action: "Changing the mode") != nil else { return }
+        guard entries.contains(where: { $0.path == entry.path }) else {
+            errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
+            return
+        }
         do {
             try await backend.chmod(path: entry.path, permissions: permissions)
             await refresh()
@@ -557,7 +578,7 @@ final class RemoteFileBrowserViewModel {
             )
         }
 
-        guard await ensureConfirmedMetadata(action: "Changing the mode") else {
+        guard await confirmedFolder(currentPath, action: "Changing the mode") != nil else {
             return RemoteBrowserChmodResult(
                 updatedPaths: [],
                 failedPaths: paths,
@@ -757,7 +778,10 @@ final class RemoteFileBrowserViewModel {
             requestedPath = resolvedPath
             listingState = .live
             isLoading = false
-            if path == "~" { saveOfflineHome(resolvedPath) }
+            if path == "~" {
+                homeFolder = resolvedPath
+                saveOfflineHome(resolvedPath)
+            }
             // A newer load can have started when this is done, so it is the last step.
             await saveOfflineSnapshot(path: resolvedPath, entries: listed)
             return
@@ -772,6 +796,8 @@ final class RemoteFileBrowserViewModel {
             let cachedPath = resolvedPath == "~" ? offlineHome() ?? resolvedPath : resolvedPath
             if !loadOfflineSnapshot(path: cachedPath, reason: reason) {
                 listingState = .unavailable(path: path, reason: reason)
+            } else if path == "~" {
+                homeFolder = currentPath
             }
         }
         isLoading = false
@@ -1224,8 +1250,9 @@ struct RemoteFileBrowserSheet: View {
                 TextField("Name", text: $newFolderName)
                 Button("Create") {
                     let name = newFolderName
+                    let folder = viewModel.currentPath
                     newFolderName = ""
-                    Task { await viewModel.createFolder(named: name) }
+                    Task { await viewModel.createFolder(named: name, in: folder) }
                 }
                 Button("Cancel", role: .cancel) {}
             }

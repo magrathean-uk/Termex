@@ -145,6 +145,8 @@ release metadata, not here.
 - When transfers with two servers finish in the background, Termex gives the rest of its background time back to iOS after
   the last one.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
+- A new folder is created only in the folder where you confirmed it. If you open another folder while Termex refreshes a
+  cached one, New Folder, Rename, Delete and Mode are cancelled with a message.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane.
 - Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
