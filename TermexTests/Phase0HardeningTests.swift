@@ -77,6 +77,26 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertNotNil(store.claim(requestID: envelope.id, serverID: target))
     }
 
+    func testNewerSnippetForTheSameServerReplacesTheActiveOne() {
+        let store = makeShortcutStore()
+        let serverID = UUID()
+        store.request(.runSnippet(serverID: serverID, snippetID: UUID()))
+        guard case .request(let older) = store.consumePending() else { return XCTFail("expected request") }
+        store.activate(older)
+        let newerSnippetID = UUID()
+        store.request(.runSnippet(serverID: serverID, snippetID: newerSnippetID))
+        guard case .request(let newer) = store.consumePending() else { return XCTFail("expected newer request") }
+        store.activate(newer)
+
+        // Only the request ID tells the two apart. The refused claim must not use up the newer request.
+        XCTAssertEqual(store.activeStatus(for: serverID, requestID: older.id), .unavailable)
+        XCTAssertNil(store.claim(requestID: older.id, serverID: serverID))
+        let claimed = store.claim(requestID: newer.id, serverID: serverID)
+        XCTAssertEqual(claimed?.id, newer.id)
+        XCTAssertEqual(claimed?.request.snippetID, newerSnippetID)
+        XCTAssertNil(store.claim(requestID: newer.id, serverID: serverID))
+    }
+
     func testDiscardActiveOnlyMatchesItsOwnRequestID() {
         let store = makeShortcutStore()
         let serverID = UUID()
@@ -166,21 +186,69 @@ final class Phase0HardeningTests: XCTestCase {
 
     @MainActor
     func testCancelAllAndWaitEndsTheRunningUploadAndNeverStartsTheQueuedOne() async throws {
-        let backend = HeldUploadBackend()
+        let backend = HeldUploadBackend(holdsCancelledUploads: true)
         let engine = try makeUploadEngine(backend: backend, network: NetworkSwitch())
-        defer { engine.testTearDown() }
-        engine.enqueueUpload(
-            localFiles: [try makeUploadFile("one.txt"), try makeUploadFile("two.txt")],
-            to: "/remote"
-        )
-        try await waitUntil { backend.startedPaths == ["/remote/one.txt"] }
+        defer {
+            backend.letCancelledUploadsEnd()
+            engine.testTearDown()
+        }
+        try await startOneUploadAndQueueAnother(in: engine, backend: backend)
 
-        let stopped = await engine.cancelAllAndWait()
+        var hasReturned = false
+        let waiting = Task {
+            let stopped = await engine.cancelAllAndWait()
+            hasReturned = true
+            return stopped
+        }
+        try await waitUntil { backend.cancelledPaths == ["/remote/one.txt"] }
+        // Long enough for several checks of the worker.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(hasReturned, "the cancelled upload still holds its file")
+        XCTAssertEqual(backend.endedPaths, [])
+
+        backend.letCancelledUploadsEnd()
+        let stopped = await waiting.value
 
         XCTAssertTrue(stopped)
+        XCTAssertEqual(backend.endedPaths, ["/remote/one.txt"])
         XCTAssertFalse(engine.isWorkerRunning)
         XCTAssertTrue(engine.active.isEmpty)
         XCTAssertEqual(backend.startedPaths, ["/remote/one.txt"])
+    }
+
+    @MainActor
+    func testCancelAllAndWaitReportsAnUploadThatDoesNotEndInTime() async throws {
+        let backend = HeldUploadBackend(holdsCancelledUploads: true)
+        let engine = try makeUploadEngine(backend: backend, network: NetworkSwitch())
+        defer {
+            backend.letCancelledUploadsEnd()
+            engine.testTearDown()
+        }
+        try await startOneUploadAndQueueAnother(in: engine, backend: backend)
+
+        let stoppedInTime = await engine.cancelAllAndWait(timeout: 0.2)
+
+        XCTAssertFalse(stoppedInTime)
+        XCTAssertTrue(engine.isWorkerRunning)
+        try await waitUntil { backend.cancelledPaths == ["/remote/one.txt"] }
+        XCTAssertEqual(backend.endedPaths, [])
+
+        // Trying again works once the upload has ended.
+        backend.letCancelledUploadsEnd()
+        let stopped = await engine.cancelAllAndWait()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(backend.endedPaths, ["/remote/one.txt"])
+        XCTAssertEqual(backend.startedPaths, ["/remote/one.txt"])
+    }
+
+    /// One after the other: two files queued together can become ready in either order.
+    @MainActor
+    private func startOneUploadAndQueueAnother(in engine: TransferEngine, backend: HeldUploadBackend) async throws {
+        engine.enqueueUpload(localFiles: [try makeUploadFile("one.txt")], to: "/remote")
+        try await waitUntil { backend.startedPaths == ["/remote/one.txt"] }
+        engine.enqueueUpload(localFiles: [try makeUploadFile("two.txt")], to: "/remote")
+        // The queued file is ready, so only the cancellation keeps it from starting.
+        try await waitUntil { engine.active.last.map { FileManager.default.fileExists(atPath: $0.localPath) } == true }
     }
 
     @MainActor
@@ -230,14 +298,25 @@ private final class NetworkSwitch {
     var isOnline = true
 }
 
-/// Keeps every upload in flight until it is cancelled or released.
+/// Keeps every upload in flight until it is cancelled or released. With `holdsCancelledUploads`
+/// a cancelled one keeps its file, too, until `letCancelledUploadsEnd`.
 private final class HeldUploadBackend: TransferBackend, @unchecked Sendable {
     private let lock = NSLock()
-    private var paths: [String] = []
+    private var started: [String] = []
+    private var cancelled: [String] = []
+    private var ended: [String] = []
     private var released = false
+    private var holdsCancelledUploads: Bool
 
-    var startedPaths: [String] { lock.withLock { paths } }
+    init(holdsCancelledUploads: Bool = false) {
+        self.holdsCancelledUploads = holdsCancelledUploads
+    }
+
+    var startedPaths: [String] { lock.withLock { started } }
+    var cancelledPaths: [String] { lock.withLock { cancelled } }
+    var endedPaths: [String] { lock.withLock { ended } }
     func release() { lock.withLock { released = true } }
+    func letCancelledUploadsEnd() { lock.withLock { holdsCancelledUploads = false } }
 
     func uploadFile(
         local: URL,
@@ -247,9 +326,19 @@ private final class HeldUploadBackend: TransferBackend, @unchecked Sendable {
         overwrite: Bool,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
-        lock.withLock { paths.append(remoteFinal) }
-        while !lock.withLock({ released }) {
-            try await Task.sleep(nanoseconds: 10_000_000)
+        lock.withLock { started.append(remoteFinal) }
+        defer { lock.withLock { ended.append(remoteFinal) } }
+        do {
+            while !lock.withLock({ released }) {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+        } catch {
+            lock.withLock { cancelled.append(remoteFinal) }
+            while lock.withLock({ holdsCancelledUploads }) {
+                // A sleep in this cancelled task would end at once.
+                await Task.detached { try? await Task.sleep(nanoseconds: 10_000_000) }.value
+            }
+            throw error
         }
         return UploadTransferResult(localHash: "abc123", verification: .verified)
     }
