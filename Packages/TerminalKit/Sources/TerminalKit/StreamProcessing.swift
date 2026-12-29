@@ -276,21 +276,27 @@ public enum BracketedPaste {
 public struct TerminalPaste: Equatable, Sendable {
     public let text: String
     public let bracketed: Bool
+    /// The pasted text with controls stripped and each line ending as one CR.
+    public let sanitizedBytes: [UInt8]
 
     public init(text: String, bracketed: Bool) {
-        self.text = text
-        self.bracketed = bracketed
+        self.init(text: text, bracketed: bracketed, sanitizedBytes: PasteSanitizer.payload(for: text))
     }
 
-    /// The pasted text with escape sequences and control characters stripped (no ESC byte survives) and
-    /// each line end as one CR.
-    public var sanitizedBytes: [UInt8] {
-        PasteSanitizer.payload(for: text)
+    private init(text: String, bracketed: Bool, sanitizedBytes: [UInt8]) {
+        self.text = text
+        self.bracketed = bracketed
+        self.sanitizedBytes = sanitizedBytes
+    }
+
+    /// A paste that waited for confirmation may encounter a different terminal mode on delivery.
+    public func withBracketedMode(_ bracketed: Bool) -> Self {
+        Self(text: text, bracketed: bracketed, sanitizedBytes: sanitizedBytes)
     }
 
     /// The bytes to send to the session right away: sanitised, and bracketed when `bracketed`.
     public var encoded: [UInt8] {
-        BracketedPaste.encodePaste(text, bracketed: bracketed)
+        bracketed ? BracketedPaste.wrap(sanitizedBytes[...], sanitize: false) : sanitizedBytes
     }
 }
 
@@ -325,12 +331,13 @@ public struct TerminalInputForwarder {
     /// to the session now, false when it was dropped or held for later.
     @discardableResult
     public func paste(_ paste: TerminalPaste) -> Bool {
+        if let onPaste {
+            if let shouldForward, !shouldForward(paste.encoded[...]) { return false }
+            return onPaste(paste)
+        }
         let encoded = paste.encoded
         guard shouldForward?(encoded[...]) ?? true else { return false }
-        guard let onPaste else {
-            onInput(encoded[...])
-            return true
-        }
-        return onPaste(paste)
+        onInput(encoded[...])
+        return true
     }
 }
