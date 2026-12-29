@@ -3,7 +3,7 @@ import Foundation
 final class LocalTerminalSession {
     private let fileManager: FileManager
     private let rootURL: URL
-    private let homeURL: URL
+    let homeURL: URL
     private let shellName: String
     let username: String
     private(set) var currentDirectoryURL: URL

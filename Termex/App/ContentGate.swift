@@ -150,7 +150,7 @@ struct ContentGate: View {
     }
 
     private func seedDemoData() {
-        DemoServer.prepareSandbox()
+        DemoSandbox.app.prepare()
         do {
             try DemoSamples.seed(in: modelContext)
         } catch {

@@ -3,7 +3,7 @@ import XCTest
 
 final class LocalTerminalSessionTests: XCTestCase {
     func testBuiltinsStayInsideSandboxRoot() throws {
-        let root = try makeRoot()
+        let root = try makeOwnedFolder()
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
 
         XCTAssertTrue(shell.execute("pwd").contains("~"))
@@ -20,7 +20,7 @@ final class LocalTerminalSessionTests: XCTestCase {
     }
 
     func testCatEchoEnvDateWhoamiAndClear() throws {
-        let root = try makeRoot()
+        let root = try makeOwnedFolder()
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
         try Data("hello\n".utf8).write(to: root.appendingPathComponent("note.txt"))
 
@@ -55,7 +55,7 @@ final class LocalTerminalSessionTests: XCTestCase {
     }
 
     func testRmDoesNotRemoveDirectories() throws {
-        let root = try makeRoot()
+        let root = try makeOwnedFolder()
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("dir"), withIntermediateDirectories: true)
 
@@ -66,7 +66,7 @@ final class LocalTerminalSessionTests: XCTestCase {
     }
 
     func testTouchReportsAMissingParent() throws {
-        let root = try makeRoot()
+        let root = try makeOwnedFolder()
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
         try Data("note".utf8).write(to: root.appendingPathComponent("note.txt"))
 
@@ -78,7 +78,7 @@ final class LocalTerminalSessionTests: XCTestCase {
     }
 
     func testTouchReportsAFileThatCannotBeCreated() throws {
-        let root = try makeRoot()
+        let root = try makeOwnedFolder()
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
         let folder = root.appendingPathComponent("readonly")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -93,7 +93,7 @@ final class LocalTerminalSessionTests: XCTestCase {
     }
 
     func testTouchCreatesAnEmptyFileAndKeepsAnExistingOne() throws {
-        let root = try makeRoot()
+        let root = try makeOwnedFolder()
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
         let existing = root.appendingPathComponent("note.txt")
         try Data("note".utf8).write(to: existing)
@@ -106,13 +106,5 @@ final class LocalTerminalSessionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: existing), Data("note".utf8))
         let modified = try FileManager.default.attributesOfItem(atPath: existing.path)[.modificationDate] as? Date
         XCTAssertGreaterThan(try XCTUnwrap(modified), old)
-    }
-
-    private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TermexLocalTerminalTests")
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
     }
 }

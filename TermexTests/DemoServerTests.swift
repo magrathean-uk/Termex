@@ -4,25 +4,22 @@ import XCTest
 @testable import Termex
 
 final class DemoServerTests: XCTestCase {
-    override func setUpWithError() throws {
-        try? FileManager.default.removeItem(at: DemoServer.rootURL.deletingLastPathComponent())
-        DemoServer.prepareSandbox()
-    }
-
     func testRemotePathsMapIntoSandbox() throws {
-        let home = DemoServer.homeURL.standardizedFileURL
-        XCTAssertEqual(try DemoServer.localURL(forRemotePath: "~"), home)
-        XCTAssertEqual(try DemoServer.localURL(forRemotePath: "."), home)
-        XCTAssertEqual(try DemoServer.localURL(forRemotePath: "README.md"), home.appendingPathComponent("README.md"))
-        XCTAssertEqual(try DemoServer.localURL(forRemotePath: "/home/demo/notes"), home.appendingPathComponent("notes"))
-        XCTAssertThrowsError(try DemoServer.localURL(forRemotePath: "/../../etc"))
-        XCTAssertEqual(DemoServer.remotePath(for: home.appendingPathComponent("logs")), "/home/demo/logs")
+        let sandbox = try makeSandbox()
+        let home = sandbox.homeURL.standardizedFileURL
+        XCTAssertEqual(try sandbox.localURL(forRemotePath: "~"), home)
+        XCTAssertEqual(try sandbox.localURL(forRemotePath: "."), home)
+        XCTAssertEqual(try sandbox.localURL(forRemotePath: "README.md"), home.appendingPathComponent("README.md"))
+        XCTAssertEqual(try sandbox.localURL(forRemotePath: "/home/demo/notes"), home.appendingPathComponent("notes"))
+        XCTAssertThrowsError(try sandbox.localURL(forRemotePath: "/../../etc"))
+        XCTAssertEqual(sandbox.remotePath(for: home.appendingPathComponent("logs")), "/home/demo/logs")
     }
 
     func testShellWritesFilesTheBrowserCanSee() async throws {
+        let sandbox = try makeSandbox()
         let shell = LocalTerminalSession(
-            rootURL: DemoServer.rootURL,
-            homeURL: DemoServer.homeURL,
+            rootURL: sandbox.rootURL,
+            homeURL: sandbox.homeURL,
             username: DemoServer.username,
             shellName: "bash"
         )
@@ -39,24 +36,25 @@ final class DemoServerTests: XCTestCase {
             return XCTFail("exit should end the session")
         }
 
-        let names = try await DemoRemoteFileBrowserBackend().listDirectory("~").map(\.filename)
+        let names = try await DemoRemoteFileBrowserBackend(sandbox: sandbox).listDirectory("~").map(\.filename)
         XCTAssertTrue(names.contains("hello.txt"))
         XCTAssertFalse(names.contains { $0.hasPrefix(".termex-demo") })
     }
 
-    private func makeDemoShell() -> LocalTerminalSession {
+    private func makeDemoShell(in sandbox: DemoSandbox) -> LocalTerminalSession {
         LocalTerminalSession(
-            rootURL: DemoServer.rootURL,
-            homeURL: DemoServer.homeURL,
+            rootURL: sandbox.rootURL,
+            homeURL: sandbox.homeURL,
             username: DemoServer.username,
             shellName: "bash"
         )
     }
 
     func testAppendAddsToAnExistingAndANewFile() throws {
-        let shell = makeDemoShell()
+        let sandbox = try makeSandbox()
+        let shell = makeDemoShell(in: sandbox)
         let commands = DemoShellCommands()
-        let file = DemoServer.homeURL.appendingPathComponent("list.txt")
+        let file = sandbox.homeURL.appendingPathComponent("list.txt")
 
         XCTAssertEqual(output(commands.run("echo one >> list.txt", in: shell)), "")
         XCTAssertEqual(try Data(contentsOf: file), Data("one\n".utf8))
@@ -65,9 +63,10 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testAppendKeepsAFileThatCannotBeRead() throws {
-        let shell = makeDemoShell()
+        let sandbox = try makeSandbox()
+        let shell = makeDemoShell(in: sandbox)
         let commands = DemoShellCommands()
-        let file = DemoServer.homeURL.appendingPathComponent("locked.txt")
+        let file = sandbox.homeURL.appendingPathComponent("locked.txt")
         try Data("original\n".utf8).write(to: file)
 
         XCTAssertEqual(output(commands.run("chmod 000 locked.txt", in: shell)), "")
@@ -80,9 +79,10 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testFailedAppendKeepsTheFile() throws {
-        let shell = makeDemoShell()
+        let sandbox = try makeSandbox()
+        let shell = makeDemoShell(in: sandbox)
         let commands = DemoShellCommands()
-        let file = DemoServer.homeURL.appendingPathComponent("notes/kept.txt")
+        let file = sandbox.homeURL.appendingPathComponent("notes/kept.txt")
         try Data("original\n".utf8).write(to: file)
 
         // The file can be read, but its folder takes no new version of it.
@@ -95,7 +95,8 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testWritesReportAMissingParent() throws {
-        let shell = makeDemoShell()
+        let sandbox = try makeSandbox()
+        let shell = makeDemoShell(in: sandbox)
         let commands = DemoShellCommands()
 
         for marker in [">", ">>"] {
@@ -105,13 +106,16 @@ final class DemoServerTests: XCTestCase {
             )
         }
         XCTAssertEqual(output(commands.run("touch absent/item", in: shell)), "bash: ~/absent: no such directory\n")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: DemoServer.homeURL.appendingPathComponent("absent").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.homeURL.appendingPathComponent("absent").path))
     }
 
     func testBackupReportsWhetherItWasWritten() throws {
-        let shell = makeDemoShell()
+        let sandbox = try makeSandbox()
+        let shell = makeDemoShell(in: sandbox)
         let commands = DemoShellCommands()
-        let backups = DemoServer.homeURL.appendingPathComponent("backups")
+        let backups = sandbox.homeURL.appendingPathComponent("backups")
+        try FileManager.default.removeItem(at: backups)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: false)
         let before = try FileManager.default.contentsOfDirectory(atPath: backups.path).sorted()
 
         XCTAssertEqual(output(commands.run("chmod 555 backups", in: shell)), "")
@@ -204,7 +208,7 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testBrowserBackendEditsRenamesAndDeletes() async throws {
-        let backend = DemoRemoteFileBrowserBackend()
+        let backend = DemoRemoteFileBrowserBackend(sandbox: try makeSandbox())
         let home = try await backend.homeDirectory()
         XCTAssertEqual(home, "/home/demo")
 
@@ -226,10 +230,8 @@ final class DemoServerTests: XCTestCase {
     }
 
     func testTransferBackendRoundTripsAndVerifies() async throws {
-        let backend = DemoTransferBackend()
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
+        let backend = DemoTransferBackend(sandbox: try makeSandbox())
+        let scratch = try makeOwnedFolder()
 
         let downloaded = scratch.appendingPathComponent("todo.md")
         let downloadHash = try await backend.downloadFile(
@@ -280,20 +282,24 @@ final class DemoServerTests: XCTestCase {
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
-        let destinationFolder = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            .appendingPathComponent("Downloads", isDirectory: true)
+        let sandbox = try makeSandbox()
+        let folder = try makeOwnedFolder()
+        let destinationFolder = folder.appendingPathComponent("Downloads", isDirectory: true)
         let engine = TransferEngine(
             serverID: "demo-engine-test",
             host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
             auth: .none,
             modelContext: container.mainContext,
-            backendFactory: { _ in DemoTransferBackend() },
+            backendFactory: { _ in DemoTransferBackend(sandbox: sandbox) },
             livenessGuard: LivenessGuard(),
-            downloadRoots: [destinationFolder]
+            downloadRoots: [destinationFolder],
+            downloadStagingRoot: folder.appendingPathComponent("Staging", isDirectory: true)
         )
-        defer { engine.testTearDown() }
-        defer { try? FileManager.default.removeItem(at: destinationFolder.deletingLastPathComponent()) }
+        addTeardownBlock {
+            await engine.shutDown()
+            await engine.waitUntilStopped()
+            withExtendedLifetime(container) {}
+        }
         let destination = destinationFolder.appendingPathComponent("site-backup-2026-09-30.tar.gz")
 
         engine.enqueueDownload(remotePath: "/home/demo/backups/site-backup-2026-09-30.tar.gz", to: destination)
@@ -319,18 +325,34 @@ final class DemoServerTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let registry = TransferEngineRegistry()
+        // The app saves to Documents/Downloads. The test uses the same layout
+        // in its own folder and only looks at the real one.
+        XCTAssertEqual(registry.downloadRoots.first, TransferEngine.downloadsFolder)
+        XCTAssertEqual(TransferEngine.downloadsFolder.pathComponents.suffix(2), ["Documents", "Downloads"])
+        let realFile = TransferEngine.downloadsFolder.appendingPathComponent("todo.md")
+        let realFileBefore = fileState(realFile)
+
+        let sandbox = try makeSandbox()
+        let folder = try makeOwnedFolder()
+        let downloads = folder.appendingPathComponent("Documents/Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let unrelated = downloads.appendingPathComponent("unrelated.md")
+        try Data("keep".utf8).write(to: unrelated)
+        registry.downloadRoots = [downloads]
+        registry.downloadStagingRoot = folder.appendingPathComponent("Staging", isDirectory: true)
+        registry.demoBackend = { _ in DemoTransferBackend(sandbox: sandbox) }
+        addTeardownBlock {
+            await registry.stopAndRemoveAllEngines()
+            withExtendedLifetime(container) {}
+        }
         let engine = registry.engine(
             forServerID: UUID().uuidString,
             host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
             auth: .none,
             modelContext: container.mainContext
         )
-        defer { engine.testTearDown() }
-        let downloads = TransferEngine.downloadsFolder
         // A download lands directly in Downloads under its remote name.
         let destination = downloads.appendingPathComponent("todo.md")
-        try? FileManager.default.removeItem(at: destination)
-        defer { try? FileManager.default.removeItem(at: destination) }
 
         engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: destination)
         let deadline = Date().addingTimeInterval(10)
@@ -339,7 +361,65 @@ final class DemoServerTests: XCTestCase {
         }
         let record = try XCTUnwrap(engine.recent.first, "active: \(engine.active.map { "\($0.state)" })")
         XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
+        XCTAssertEqual(record.localPath, destination.path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: record.localPath))
+        XCTAssertEqual(try String(contentsOf: unrelated, encoding: .utf8), "keep")
+        XCTAssertEqual(fileState(realFile), realFileBefore)
+    }
+
+    /// Sandboxes used at the same time, and one after the other, must not reach
+    /// each other, the app's own sandbox or a file beside them.
+    func testSandboxesInParallelLeaveOtherFilesAlone() async throws {
+        let folder = try makeOwnedFolder()
+        let sentinel = folder.appendingPathComponent("sentinel.txt")
+        try Data("keep".utf8).write(to: sentinel)
+        let appRootBefore = fileState(DemoSandbox.app.rootURL)
+        let appBackupsBefore = fileState(DemoSandbox.app.homeURL.appendingPathComponent("backups"))
+
+        for round in 1...2 {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for index in 1...4 {
+                    let sandbox = DemoSandbox(rootURL: folder.appendingPathComponent("\(round)-\(index)/root", isDirectory: true))
+                    group.addTask {
+                        let session = DemoServer.makeTerminalSession(in: sandbox)
+                        try await session.send("echo \(index) > own.txt\r./scripts/backup.sh\rrm -r notes\r")
+                        await session.close()
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+
+        for round in 1...2 {
+            for index in 1...4 {
+                let sandbox = DemoSandbox(rootURL: folder.appendingPathComponent("\(round)-\(index)/root", isDirectory: true))
+                let own = sandbox.homeURL.appendingPathComponent("own.txt")
+                XCTAssertEqual(try String(contentsOf: own, encoding: .utf8), "\(index)\n")
+                let names = try await DemoRemoteFileBrowserBackend(sandbox: sandbox).listDirectory("~").map(\.filename)
+                XCTAssertFalse(names.contains("notes"), "rm must reach the shell's own home")
+                let backups = try FileManager.default.contentsOfDirectory(
+                    atPath: sandbox.homeURL.appendingPathComponent("backups").path
+                )
+                let samples = DemoServerContent.files.filter { $0.0.hasPrefix("home/demo/backups/") }
+                XCTAssertEqual(backups.count, samples.count + 1, "The backup must land in the shell's own home")
+            }
+        }
+        XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "keep")
+        XCTAssertEqual(fileState(DemoSandbox.app.rootURL), appRootBefore)
+        XCTAssertEqual(fileState(DemoSandbox.app.homeURL.appendingPathComponent("backups")), appBackupsBefore)
+    }
+
+    /// The demo files in a folder of this test, apart from those of the app.
+    private func makeSandbox() throws -> DemoSandbox {
+        let sandbox = DemoSandbox(rootURL: try makeOwnedFolder().appendingPathComponent("root", isDirectory: true))
+        sandbox.prepare()
+        return sandbox
+    }
+
+    /// Changes when the item is made, replaced, written or deleted.
+    private func fileState(_ url: URL) -> [String] {
+        guard let values = try? FileManager.default.attributesOfItem(atPath: url.path) else { return ["missing"] }
+        return [.systemFileNumber, .size, .modificationDate].map { (key: FileAttributeKey) in "\(values[key] ?? "none")" }
     }
 
     func testCopyAndMoveOntoTheSourceKeepIt() throws {
@@ -524,11 +604,12 @@ final class DemoServerTests: XCTestCase {
 
     /// A demo shell whose home holds `lines.txt` with the lines 1 to 12.
     private func makeShellWithNumberedLines() throws -> LocalTerminalSession {
+        let sandbox = try makeSandbox()
         let text = (1...12).map { "\($0)\n" }.joined()
-        try Data(text.utf8).write(to: DemoServer.homeURL.appendingPathComponent("lines.txt"))
+        try Data(text.utf8).write(to: sandbox.homeURL.appendingPathComponent("lines.txt"))
         return LocalTerminalSession(
-            rootURL: DemoServer.rootURL,
-            homeURL: DemoServer.homeURL,
+            rootURL: sandbox.rootURL,
+            homeURL: sandbox.homeURL,
             username: DemoServer.username,
             shellName: "bash"
         )

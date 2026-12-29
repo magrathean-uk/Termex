@@ -10,24 +10,31 @@ enum DemoServer {
     static let username = "demo"
     static let machineName = "demo-server"
     static let remoteHome = "/home/demo"
+}
 
-    private static let sandboxVersion = "1"
+/// The folder that holds the demo server's files. The app has one, tests make
+/// their own, so that they never touch it.
+struct DemoSandbox: Sendable {
+    /// Everything in this folder belongs to the sandbox, which can replace it.
+    let rootURL: URL
 
-    static var rootURL: URL {
+    private static let version = "1"
+
+    static var app: DemoSandbox {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("TermexDemoServer/root", isDirectory: true)
+        return DemoSandbox(rootURL: base.appendingPathComponent("TermexDemoServer/root", isDirectory: true))
     }
 
-    static var homeURL: URL {
+    var homeURL: URL {
         rootURL.appendingPathComponent("home/demo", isDirectory: true)
     }
 
     /// Creates the sample filesystem once. Later runs keep whatever the
     /// reviewer created, renamed or uploaded.
     @discardableResult
-    static func prepareSandbox(fileManager: FileManager = .default) -> URL {
-        let marker = rootURL.appendingPathComponent(".termex-demo-\(sandboxVersion)")
+    func prepare(fileManager: FileManager = .default) -> URL {
+        let marker = rootURL.appendingPathComponent(".termex-demo-\(Self.version)")
         if fileManager.fileExists(atPath: marker.path) {
             return homeURL
         }
@@ -54,17 +61,17 @@ enum DemoServer {
     }
 
     /// Maps a remote path (`/home/demo/x`, `~/x`, `x`) onto the sandbox.
-    static func localURL(forRemotePath remotePath: String, in rootURL: URL = rootURL) throws -> URL {
+    func localURL(forRemotePath remotePath: String) throws -> URL {
         let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let absolute: String
         if trimmed.isEmpty || trimmed == "." || trimmed == "~" {
-            absolute = remoteHome
+            absolute = DemoServer.remoteHome
         } else if trimmed.hasPrefix("~/") {
-            absolute = remoteHome + "/" + trimmed.dropFirst(2)
+            absolute = DemoServer.remoteHome + "/" + trimmed.dropFirst(2)
         } else if trimmed.hasPrefix("/") {
             absolute = trimmed
         } else {
-            absolute = remoteHome + "/" + trimmed
+            absolute = DemoServer.remoteHome + "/" + trimmed
         }
         let root = rootURL.standardizedFileURL
         let url = root.appendingPathComponent(String(absolute.drop { $0 == "/" })).standardizedFileURL
@@ -74,18 +81,20 @@ enum DemoServer {
         return url
     }
 
-    static func remotePath(for url: URL) -> String {
+    func remotePath(for url: URL) -> String {
         let root = rootURL.standardizedFileURL.path
         let path = url.standardizedFileURL.path
         guard path.hasPrefix(root + "/") else { return "/" }
         return "/" + path.dropFirst(root.count + 1)
     }
+}
 
-    static func makeTerminalSession() -> LocalTerminalTransportSession {
-        prepareSandbox()
+extension DemoServer {
+    static func makeTerminalSession(in sandbox: DemoSandbox = .app) -> LocalTerminalTransportSession {
+        sandbox.prepare()
         let shell = LocalTerminalSession(
-            rootURL: rootURL,
-            homeURL: homeURL,
+            rootURL: sandbox.rootURL,
+            homeURL: sandbox.homeURL,
             username: username,
             shellName: "bash"
         )
@@ -155,10 +164,12 @@ enum DemoServerError: LocalizedError, CustomStringConvertible {
 // MARK: - SFTP browser
 
 final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked Sendable {
+    private let sandbox: DemoSandbox
     private let fileManager = FileManager.default
 
-    init() {
-        DemoServer.prepareSandbox()
+    init(sandbox: DemoSandbox = .app) {
+        self.sandbox = sandbox
+        sandbox.prepare()
     }
 
     func homeDirectory() async throws -> String {
@@ -167,8 +178,8 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
 
     func listDirectory(_ path: String) async throws -> [SFTPClient.DirectoryEntry] {
         let url = try existingURL(path)
-        let remoteBase = DemoServer.remotePath(for: url)
-        lazy var formatter = DemoShellCommands.listingDateFormatter()
+        let remoteBase = sandbox.remotePath(for: url)
+        let formatter = DemoShellCommands.listingDateFormatter()
         return try fileManager.contentsOfDirectory(atPath: url.path)
             .filter { !$0.hasPrefix(".termex-demo") }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -193,13 +204,13 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     }
 
     func saveFile(path: String, contents: Data) async throws -> String {
-        let url = try DemoServer.localURL(forRemotePath: path)
+        let url = try sandbox.localURL(forRemotePath: path)
         try contents.write(to: url, options: .atomic)
         return DemoServer.sha256Hex(of: contents)
     }
 
     func saveNewFile(path: String, contents: Data) async throws -> String {
-        let url = try DemoServer.localURL(forRemotePath: path)
+        let url = try sandbox.localURL(forRemotePath: path)
         guard !fileManager.fileExists(atPath: url.path) else {
             throw RemoteFileAlreadyExistsError(path: path)
         }
@@ -207,13 +218,13 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     }
 
     func createDirectory(path: String) async throws {
-        try fileManager.createDirectory(at: try DemoServer.localURL(forRemotePath: path), withIntermediateDirectories: false)
+        try fileManager.createDirectory(at: try sandbox.localURL(forRemotePath: path), withIntermediateDirectories: false)
     }
 
     func rename(oldPath: String, newPath: String) async throws {
         try fileManager.moveItem(
             at: try existingURL(oldPath),
-            to: try DemoServer.localURL(forRemotePath: newPath)
+            to: try sandbox.localURL(forRemotePath: newPath)
         )
     }
 
@@ -239,7 +250,7 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
     func close() async {}
 
     private func existingURL(_ path: String) throws -> URL {
-        let url = try DemoServer.localURL(forRemotePath: path)
+        let url = try sandbox.localURL(forRemotePath: path)
         guard fileManager.fileExists(atPath: url.path) else {
             throw DemoServerError.noSuchFile(path)
         }
@@ -250,22 +261,21 @@ final class DemoRemoteFileBrowserBackend: RemoteFileBrowserBackend, @unchecked S
 // MARK: - Transfers
 
 final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
+    private let sandbox: DemoSandbox
     private let fileManager = FileManager.default
     /// Small chunks with a pause, so progress stays on screen long enough to
     /// see (about five seconds for the 2 MB sample archive).
     private let chunkSize = 64 * 1024
     private let chunkDelay: UInt64 = 150_000_000
 
-    private let rootURL: URL
-
-    init() {
-        rootURL = DemoServer.rootURL
-        DemoServer.prepareSandbox()
+    init(sandbox: DemoSandbox = .app) {
+        self.sandbox = sandbox
+        sandbox.prepare()
     }
 
     /// Works on the files that `rootURL` already holds, for tests.
     init(rootURL: URL) {
-        self.rootURL = rootURL
+        self.sandbox = DemoSandbox(rootURL: rootURL)
     }
 
     func homeDirectory() async throws -> String {
@@ -379,7 +389,7 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
     func close() async {}
 
     private func localURL(_ remotePath: String) throws -> URL {
-        try DemoServer.localURL(forRemotePath: remotePath, in: rootURL)
+        try sandbox.localURL(forRemotePath: remotePath)
     }
 
     /// Whether an upload may go to `url`. Changes nothing.
