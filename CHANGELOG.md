@@ -92,6 +92,7 @@ release metadata, not here.
 - After saving an editor copy, changes to its exact UTF-8 bytes still count as unsaved edits.
 - A cancelled shortcut no longer interferes with a replacement request. Key generation locks the inputs after
   saving, and credential repair refuses to replace an existing secret it cannot read.
+- Unused Secrets offers a retry when it cannot list Keychain items.
 
 ### Connections and login
 

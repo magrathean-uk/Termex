@@ -226,10 +226,13 @@ final class TermexUITests: XCTestCase {
             openSheet()
             let nameField = app.textFields["Name (optional)"]
             XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+            XCTAssertTrue(nameField.isEnabled)
             nameField.tap()
             nameField.typeText(name)
             sheet.buttons["Generate"].tap()
             XCTAssertTrue(sheet.buttons["Done"].waitForExistence(timeout: 5))
+            XCTAssertFalse(nameField.isEnabled)
+            XCTAssertTrue(app.buttons["Copy Public Key"].isEnabled)
             sheet.buttons["Done"].tap()
             XCTAssertTrue(waitForVisibility(of: sheet, visible: false))
         }
