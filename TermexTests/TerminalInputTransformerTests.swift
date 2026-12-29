@@ -126,6 +126,17 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(state.altMode, .inactive)
     }
 
+    func testTypedInputUsesOnlyTheSelectedBytesAndReturnsZeroBasedOutput() {
+        let bytes: [UInt8] = [0x7F, 0x61, 0x7F, 0x7F]
+        for backspace in [false, true] {
+            var state = TerminalInputModifierState()
+            let settings = TerminalRuntimeSettings(deleteSendsBackspace: backspace)
+            let output = TerminalInputRouter.applyTypedInput(bytes[1...2], state: &state, settings: settings)
+            XCTAssertEqual(output.startIndex, 0)
+            XCTAssertEqual(Array(output), [0x61, backspace ? 0x08 : 0x7F])
+        }
+    }
+
     func testDeleteCanSendBackspaceWhenRuntimeRequestsIt() {
         var state = TerminalInputModifierState()
         let output = TerminalInputRouter.applyTypedInput(
@@ -320,6 +331,15 @@ final class TerminalInputTransformerTests: XCTestCase {
         typed(Array(text.utf8), &state)
     }
 
+    /// Puts text into the held line, typed or as a paste.
+    private func enter(_ text: String, pasted: Bool, _ state: inout TerminalInputModifierState) {
+        if pasted {
+            _ = TerminalInputRouter.applyPaste(TerminalPaste(text: text, bracketed: true), state: &state, settings: lineMode)
+        } else {
+            _ = typed(text, &state)
+        }
+    }
+
     private func bracket(_ text: String) -> [UInt8] {
         BracketedPaste.startSequence + Array(text.utf8) + BracketedPaste.endSequence
     }
@@ -351,14 +371,17 @@ final class TerminalInputTransformerTests: XCTestCase {
             for bracketedAtEnter in [false, true] {
                 let expected = (bracketedAtEnter ? bracket("a\rb") : Array("a\rb".utf8)) + [0x0D]
                 var pasted = TerminalInputModifierState()
-                _ = TerminalInputRouter.applyPaste(
+                let mode = "bracketed at paste \(bracketedAtPaste), at Enter \(bracketedAtEnter)"
+                let sentByPaste = TerminalInputRouter.applyPaste(
                     TerminalPaste(text: "a\nb", bracketed: bracketedAtPaste), state: &pasted, settings: lineMode
                 )
-                XCTAssertEqual(typed([0x0D], &pasted, bracketedPaste: bracketedAtEnter), expected)
+                XCTAssertEqual(Array(sentByPaste), [], "the paste went out before Enter, \(mode)")
+                XCTAssertEqual(typed([0x0D], &pasted, bracketedPaste: bracketedAtEnter), expected, mode)
 
                 var arrivedAsInput = TerminalInputModifierState()
-                _ = typed(inBand, &arrivedAsInput, bracketedPaste: bracketedAtPaste)
-                XCTAssertEqual(typed([0x0D], &arrivedAsInput, bracketedPaste: bracketedAtEnter), expected)
+                let sentAsInput = typed(inBand, &arrivedAsInput, bracketedPaste: bracketedAtPaste)
+                XCTAssertEqual(sentAsInput, [], "the paste in the input went out before Enter, \(mode)")
+                XCTAssertEqual(typed([0x0D], &arrivedAsInput, bracketedPaste: bracketedAtEnter), expected, mode)
             }
         }
     }
@@ -830,6 +853,97 @@ final class TerminalInputTransformerTests: XCTestCase {
         XCTAssertEqual(typed([0x0D], &broken), Array("ab\r".utf8))
     }
 
+    func testLineModeBackspaceDeletesWholeCharactersSplitBetweenTypedAndPastedText() {
+        // The text before the split, the text after it, and the number of characters in both.
+        let splits = [
+            ("abe", "\u{301}", 3),                                      // letter, then its accent
+            ("ab\u{1F1EC}", "\u{1F1E7}", 3),                            // the halves of one flag
+            ("a\u{1F1EC}", "\u{1F1E7}\u{1F1EB}\u{1F1F7}", 3),           // two flags, split inside the first
+            ("ab\u{1F469}\u{200D}", "\u{1F4BB}", 3),                    // joined emoji
+            ("ab\u{0E17}", "\u{0E35}\u{0E48}", 3),                      // Thai vowel and tone mark
+            ("abe", "\u{301}c", 4),                                     // a character after the split one
+        ]
+        for (first, second, count) in splits {
+            for pastesFirst in [false, true] {
+                var single = TerminalInputModifierState()
+                _ = typed(first + second, &single)
+                var split = TerminalInputModifierState()
+                enter(first, pasted: pastesFirst, &split)
+                enter(second, pasted: !pastesFirst, &split)
+
+                for step in 1...count {
+                    XCTAssertTrue(typed([0x7F], &single).isEmpty)
+                    XCTAssertTrue(typed([0x7F], &split).isEmpty)
+                    XCTAssertEqual(
+                        split.heldBytes, single.heldBytes,
+                        "Backspace \(step) in \(first)|\(second), first part pasted: \(pastesFirst)"
+                    )
+                }
+                XCTAssertFalse(split.isHoldingLine, "\(first)|\(second) left an empty run")
+            }
+        }
+    }
+
+    func testLineModeBackspaceAcrossTypedAndPastedTextKeepsTheOtherBrackets() {
+        // An accent typed after a paste takes its letter out of the paste; the rest stays bracketed.
+        var pasted = TerminalInputModifierState()
+        enter("abe", pasted: true, &pasted)
+        enter("\u{301}", pasted: false, &pasted)
+        _ = typed([0x7F], &pasted)
+        _ = typed("c", &pasted)
+        XCTAssertEqual(typed([0x0D], &pasted, bracketedPaste: true), bracket("ab") + Array("c\r".utf8))
+
+        // One character over three runs. The runs that it empties send no bracket.
+        var three = TerminalInputModifierState()
+        enter("x", pasted: true, &three)
+        enter("e", pasted: false, &three)
+        enter("\u{301}", pasted: true, &three)
+        enter("\u{302}", pasted: false, &three)
+        _ = typed([0x7F], &three)
+        XCTAssertEqual(typed([0x0D], &three, bracketedPaste: true), bracket("x") + [0x0D])
+
+        // An Alt key goes whole with the accent that was pasted after it.
+        var alt = TerminalInputModifierState()
+        _ = typed("ab", &alt)
+        _ = typed([0x1B] + Array("e".utf8), &alt)
+        enter("\u{301}", pasted: true, &alt)
+        _ = typed([0x7F], &alt)
+        XCTAssertEqual(typed([0x0D], &alt, bracketedPaste: true), Array("ab\r".utf8))
+
+        // A character pasted after Alt+Esc does not take that key with it.
+        var altEscape = TerminalInputModifierState()
+        _ = typed("ab", &altEscape)
+        _ = typed([0x1B, 0x1B], &altEscape)
+        enter("c", pasted: true, &altEscape)
+        _ = typed([0x7F], &altEscape)
+        XCTAssertEqual(typed([0x0D], &altEscape), Array("ab".utf8) + [0x1B, 0x1B, 0x0D])
+
+        // Nor does a letter typed after Alt+Esc, alone or with a pasted accent. An Alt key after it goes whole,
+        // and so does Alt+Esc itself.
+        for (key, accent) in [("e", ""), ("e", "\u{301}"), ("\u{1B}e", ""), ("\u{1B}e", "\u{301}")] {
+            var state = TerminalInputModifierState()
+            _ = typed("ab", &state)
+            _ = typed([0x1B, 0x1B], &state)
+            _ = typed(key, &state)
+            enter(accent, pasted: true, &state)
+            _ = typed([0x7F], &state)
+            XCTAssertEqual(state.heldBytes, Array("ab".utf8) + [0x1B, 0x1B])
+            _ = typed([0x7F], &state)
+            XCTAssertEqual(state.heldBytes, Array("ab".utf8))
+        }
+
+        // Bytes that are no text do not keep a character after them from going whole, and stay themselves.
+        var broken = TerminalInputModifierState()
+        enter("a", pasted: true, &broken)
+        _ = typed([0xFF], &broken)
+        enter("e", pasted: true, &broken)
+        enter("\u{301}", pasted: false, &broken)
+        _ = typed([0x7F], &broken)
+        XCTAssertEqual(broken.heldBytes, Array("a".utf8) + [0xFF])
+        _ = typed([0x7F], &broken)
+        XCTAssertEqual(typed([0x0D], &broken, bracketedPaste: true), bracket("a") + [0x0D])
+    }
+
     func testLineModeEightBitStringReplyKeepsUTF8PayloadWhole() {
         // 0x9C is also a UTF-8 continuation byte (U+011C is C4 9C): it must not end a C1 OSC early.
         let reply: [UInt8] = [0x9D] + Array("2;\u{011C}".utf8) + [0x07]
@@ -1032,6 +1146,21 @@ final class ExtraKeyLayoutTests: XCTestCase {
         XCTAssertEqual(keys, [.tab, .esc, .up])
     }
 
+    func testEnabledSummaryCountsTheKeysTheTrayShows() {
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: ["tab", "bogus", "tab"]), "1 enabled")
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: ["bogus"]), "0 enabled")
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: []), "0 enabled")
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: ExtraKey.defaultKeys.map(\.rawValue)), "9 enabled")
+    }
+
+    func testEveryKeyHasItsOwnSpokenName() {
+        let names = ExtraKey.allCases.map(\.accessibilityName)
+        XCTAssertEqual(Set(names).count, ExtraKey.allCases.count)
+        for name in names {
+            XCTAssertTrue(name.contains(where: \.isLetter), name)
+        }
+    }
+
     func testOnlyCtrlAndAltLock() {
         for key in ExtraKey.allCases {
             XCTAssertEqual(ExtraKeyLayout.isLockable(key), key == .ctrl || key == .alt, "\(key)")
@@ -1051,6 +1180,24 @@ final class ExtraKeyLayoutTests: XCTestCase {
             let bytes = TerminalInputRouter.applyExtraKey(.up, lock: false, state: &state)
             XCTAssertEqual(Array(bytes ?? []), [0x1B, 0x5B, 0x41])
         }
+    }
+
+    func testArrowTapAfterScrollCancelsARepeatingHold() {
+        var press = RepeatingKeyPress()
+        press.begin(.up)
+        press.didRepeat(at: 10)
+        // Scrolling cancelled the hold without a button action. The next tap is a different press.
+        press.begin(.up)
+        XCTAssertFalse(press.consumesRelease(for: .up, at: 10.15))
+    }
+
+    func testRepeatingHoldConsumesOnlyItsOwnReleaseAction() {
+        var press = RepeatingKeyPress()
+        press.begin(.up)
+        press.didRepeat(at: 10)
+        XCTAssertFalse(press.consumesRelease(for: .down, at: 10.1))
+        XCTAssertTrue(press.consumesRelease(for: .up, at: 10.1))
+        XCTAssertFalse(press.consumesRelease(for: .up, at: 10.1))
     }
 
     func testLineModeStatusAndHeldLine() {

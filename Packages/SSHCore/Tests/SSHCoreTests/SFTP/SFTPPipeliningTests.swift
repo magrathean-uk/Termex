@@ -11,7 +11,6 @@ final class SFTPPipeliningTests: XCTestCase {
     func testPipelinedDownloadReassemblesOutOfOrderReplies() async throws {
         let writer = ManualPipelineWriter()
         let session = SFTPSession(writer: writer)
-        await writer.attach(session)
         let sftp = SFTPClient(session: session)
 
         let directory = FileManager.default.temporaryDirectory
@@ -22,6 +21,7 @@ final class SFTPPipeliningTests: XCTestCase {
 
         // 8 bytes, 4-byte chunks, window of 4 → two reads issued concurrently.
         let expected = Data([10, 11, 12, 13, 20, 21, 22, 23])
+        endWithTest(session)
         let task = Task {
             try await sftp.download(
                 remotePath: "/remote/source.bin",
@@ -69,7 +69,6 @@ final class SFTPPipeliningTests: XCTestCase {
     func testDownloadStopsRequestingWhileOneReplyIsWithheld() async throws {
         let writer = ManualPipelineWriter()
         let session = SFTPSession(writer: writer)
-        await writer.attach(session)
         let sftp = SFTPClient(session: session)
 
         let directory = FileManager.default.temporaryDirectory
@@ -78,6 +77,7 @@ final class SFTPPipeliningTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let destination = directory.appendingPathComponent("download.bin")
 
+        endWithTest(session)
         let task = Task {
             try await sftp.download(
                 remotePath: "/remote/source.bin",
@@ -95,30 +95,45 @@ final class SFTPPipeliningTests: XCTestCase {
         }
         await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 1_000)))
 
-        // Answer every READ but the first, for as long as new ones arrive.
-        var requested = 0
-        while let packet = try await writer.nextPacketIfAny() {
-            guard case .read(let id, _, let offset, _) = packet else {
-                return XCTFail("Expected READ, got \(packet)")
+        // Both slots must be filled before a reply, regardless of wire order.
+        var initial: [UInt64: UInt32] = [:]
+        for _ in 0..<2 {
+            guard case .read(let id, _, let offset, 1) = try await writer.nextPacket() else {
+                return XCTFail("Expected two concurrent one-byte READs")
             }
-            requested += 1
-            if offset > 0 {
-                await session.receive(.data(requestID: id, data: Data([1])))
-            }
+            XCTAssertNil(initial.updateValue(id, forKey: offset))
         }
-        XCTAssertLessThan(requested, 100)
+        XCTAssertEqual(initial.keys.sorted(), [0, 1])
+        let ahead = try XCTUnwrap(initial[1])
+        await session.receive(.data(requestID: ahead, data: Data([1])))
+
+        // The unanswered offset zero allows only four windows of read-ahead.
+        for offset in UInt64(2)..<8 {
+            guard case .read(let id, _, let received, 1) = try await writer.nextPacket() else {
+                return XCTFail("Expected READ at offset \(offset)")
+            }
+            XCTAssertEqual(received, offset)
+            await session.receive(.data(requestID: id, data: Data([UInt8(offset)])))
+        }
+        if let extra = try await writer.nextPacketIfAny() {
+            task.cancel()
+            return XCTFail("Unexpected packet while the first READ is unanswered: \(extra)")
+        }
 
         task.cancel()
-        if case .close(let closeID, _)? = try await writer.nextPacketIfAny() {
-            await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE after cancellation")
         }
-        _ = try? await task.value
+        XCTAssertEqual(handle, Data([1]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        let result = await task.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
     func testPipelinedUploadKeepsMultipleWritesInFlight() async throws {
         let writer = ManualPipelineWriter()
         let session = SFTPSession(writer: writer)
-        await writer.attach(session)
         let sftp = SFTPClient(session: session)
 
         let directory = FileManager.default.temporaryDirectory
@@ -129,6 +144,7 @@ final class SFTPPipeliningTests: XCTestCase {
         let payload = Data([0, 1, 2, 3, 4, 5, 6, 7])
         try payload.write(to: source)
 
+        endWithTest(session)
         let task = Task {
             try await sftp.uploadResumable(
                 localURL: source,
@@ -180,38 +196,19 @@ final class SFTPPipeliningTests: XCTestCase {
 }
 
 private actor ManualPipelineWriter: SFTPWriter {
-    private weak var session: SFTPSession?
-    private var packets: [SFTPPacket] = []
-    private var waiters: [CheckedContinuation<SFTPPacket, Error>] = []
-
-    func attach(_ session: SFTPSession) {
-        self.session = session
-    }
+    private let queue = SFTPPacketQueue()
 
     func write(_ packet: SFTPPacket) async throws {
-        if waiters.isEmpty {
-            packets.append(packet)
-        } else {
-            waiters.removeFirst().resume(returning: packet)
-        }
+        await queue.append(packet)
     }
 
     /// The next packet, or nil when none arrives for 300 ms.
     func nextPacketIfAny() async throws -> SFTPPacket? {
-        for _ in 0..<30 {
-            if !packets.isEmpty { return packets.removeFirst() }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return nil
+        try await queue.nextIfAny(within: 0.3)
     }
 
     func nextPacket() async throws -> SFTPPacket {
-        if !packets.isEmpty {
-            return packets.removeFirst()
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            waiters.append(continuation)
-        }
+        try await queue.next()
     }
 }
 

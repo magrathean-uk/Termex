@@ -170,7 +170,7 @@ struct SnippetFillSheet: View {
                 Text("Send to")
             } footer: {
                 if scope == .allConnected {
-                    Text("Every connected session will receive the text: \(recipients.map(\.label).joined(separator: ", ")). Sessions that are not connected when you confirm are skipped.")
+                    Text("Every connected session will receive the text: \(recipients.map(\.label).joined(separator: ", ")). Sessions that are not connected, moved, closed or restarted when you confirm are skipped.")
                 } else if scope == nil {
                     Text("No session has the keyboard focus. Choose where to send the text.")
                 }

@@ -69,6 +69,119 @@ final class SessionStoreTests: XCTestCase {
         }
     }
 
+    func testDisconnectQuestionEndsOnlyTheSessionItWasAskedAbout() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        let other = try makeServer(in: context)
+        for profile in [server, other] { try await connect(profile, in: store, using: context) }
+        var disconnects = 0
+        func disconnect(_ id: UUID) {
+            disconnects += 1
+            store.remove(serverID: id)
+        }
+
+        let question = try XCTUnwrap(store.requestDisconnect(of: server.id) { disconnect(server.id) })
+        XCTAssertEqual(question.serverID, server.id)
+        XCTAssertEqual(question.serverName, server.displayName)
+        XCTAssertEqual(disconnects, 0, "nothing ends before the answer, and Cancel gives none")
+        XCTAssertEqual(store.sessionServerIDs, [server.id, other.id])
+
+        // The other pane takes over the focus and is asked about too: each answer keeps its own session.
+        let otherQuestion = try XCTUnwrap(store.requestDisconnect(of: other.id) { disconnect(other.id) })
+        store.confirmDisconnect(question) { disconnect(question.serverID) }
+        XCTAssertEqual(store.sessionServerIDs, [other.id])
+        store.confirmDisconnect(question) { disconnect(question.serverID) }
+        XCTAssertEqual(disconnects, 1, "a second yes does nothing")
+
+        // The session ends elsewhere and a new one starts while the question is on screen.
+        store.remove(serverID: other.id)
+        store.confirmDisconnect(otherQuestion) { disconnect(other.id) }
+        XCTAssertEqual(disconnects, 1, "the session has ended already")
+        try await connect(other, in: store, using: context)
+        store.confirmDisconnect(otherQuestion) { disconnect(other.id) }
+        XCTAssertEqual(disconnects, 1)
+        XCTAssertEqual(store.sessionServerIDs, [other.id], "the new session was never asked about")
+    }
+
+    func testDisconnectQuestionDoesNotReachAShellThatStartedLater() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        try await connect(server, in: store, using: context)
+        let viewModel = try XCTUnwrap(store.existingViewModel(for: server.id))
+        let question = try XCTUnwrap(store.requestDisconnect(of: server.id) {})
+        var disconnects = 0
+
+        driver.sessions.first?.endOutput()
+        let dropped = await eventually { !viewModel.isConnected }
+        XCTAssertTrue(dropped)
+        store.confirmDisconnect(question) { disconnects += 1 }
+        XCTAssertEqual(disconnects, 0, "the shell in question has ended")
+
+        viewModel.recoveryActions(using: context).reconnect()
+        let reconnected = await eventually(timeout: 4) { viewModel.isConnected }
+        XCTAssertTrue(reconnected)
+        XCTAssertTrue(store.disconnectStopsCommands(for: server.id))
+        store.confirmDisconnect(question) { disconnects += 1 }
+        XCTAssertEqual(disconnects, 0, "the new shell was never asked about")
+    }
+
+    func testClosePaneCommandAndSessionListAskBeforeAShellEnds() async throws {
+        for usesList in [true, false] {
+            let store = makeStore()
+            let context = ModelContext(try makeContainer())
+            let server = try makeServer(in: context)
+            try await connect(server, in: store, using: context)
+            let viewModel = try XCTUnwrap(store.existingViewModel(for: server.id))
+            let shown = ShownQuestion()
+            if usesList {
+                SessionListDisconnectButton(server: server, store: store, question: Bindable(shown).question).disconnect()
+            } else {
+                WorkspacePaneCommands.handlers(
+                    for: viewModel,
+                    in: store,
+                    using: context,
+                    ask: { shown.question = $0 },
+                    close: { store.remove(serverID: server.id) }
+                )[.closeTerminal]?()
+            }
+            XCTAssertEqual(store.sessionServerIDs, [server.id], "list: \(usesList)")
+            XCTAssertTrue(viewModel.isConnected)
+            store.confirmDisconnect(try XCTUnwrap(shown.question)) { store.remove(serverID: server.id) }
+            XCTAssertTrue(store.sessionServerIDs.isEmpty)
+        }
+    }
+
+    func testDisconnectAsksNothingWhenNoCommandWouldStop() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let persistent = try makeServer(in: context, persistentTmux: true)
+        let local = try makeServer(in: context, local: true)
+        let ended = try makeServer(in: context)
+
+        try await connect(local, in: store, using: context)
+        let viewModel = try XCTUnwrap(store.viewModel(for: persistent))
+        viewModel.connect(using: context)
+        let attaching = await eventually { viewModel.connectionPhase == .attachingTmux }
+        XCTAssertTrue(attaching)
+        driver.sessions.last?.emit(TmuxAttachResult.created.marker + "\r\n")
+        let attached = await eventually { viewModel.isConnected }
+        XCTAssertTrue(attached)
+        try await connect(ended, in: store, using: context)
+        driver.sessions.last?.endOutput()
+        let dropped = await eventually { store.existingViewModel(for: ended.id)?.isConnected == false }
+        XCTAssertTrue(dropped)
+
+        for server in [ended, persistent, local] {
+            XCTAssertNil(store.requestDisconnect(of: server.id) { store.remove(serverID: server.id) })
+            XCTAssertNil(store.existingViewModel(for: server.id), "the session ends at once")
+        }
+    }
+
     func testRestoredWorkspaceStartsWithTheTerminalInUse() throws {
         let context = ModelContext(try makeContainer())
         let servers = try (0..<3).map { _ in try makeServer(in: context, persistentTmux: true) }
@@ -294,6 +407,77 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(moved)
     }
 
+    /// The window became active while the device was locked, and left before the Keychain could be read.
+    func testAWindowThatLeftWhileWaitingForProtectedDataResumesNothing() async throws {
+        for closes in [false, true] {
+            let protectedData = ProtectedData()
+            let store = makeStore(protectedData: protectedData)
+            let context = ModelContext(try makeContainer())
+            let server = try makeServer(in: context, local: true)
+            let viewModel = try XCTUnwrap(store.viewModel(for: server))
+            store.registerScene(id: "A", sessionIdentifier: "session-A")
+            store.registerScene(id: "B", sessionIdentifier: "session-B")
+            store.noteSceneActive("A")
+            viewModel.connect(using: context)
+            store.sceneDidEnterBackground("A")
+            XCTAssertEqual(viewModel.connectionPhase, .suspended)
+
+            protectedData.isAvailable = false
+            store.sceneDidBecomeActive("A", using: context)
+            if closes {
+                store.sceneSessionDidDisconnect(sessionIdentifier: "session-A")
+            } else {
+                store.sceneDidEnterBackground("A")
+            }
+            protectedData.isAvailable = true
+            store.protectedDataDidBecomeAvailable()
+            let resumed = await eventually(timeout: 0.3) { viewModel.connectionPhase != .suspended }
+            XCTAssertFalse(resumed, "closes: \(closes)")
+
+            // The window that left does not count as active: B is the last one and suspends the session.
+            store.sceneDidBecomeActive("B", using: context)
+            let connected = await eventually { viewModel.connectionPhase == .connected }
+            XCTAssertTrue(connected)
+            store.sceneDidEnterBackground("B")
+            XCTAssertEqual(viewModel.connectionPhase, .suspended, "closes: \(closes)")
+        }
+    }
+
+    func testOnlyWindowsThatAreStillActiveResumeAfterProtectedDataReturns() async throws {
+        let protectedData = ProtectedData()
+        let store = makeStore(protectedData: protectedData)
+        let context = ModelContext(try makeContainer())
+        let servers = try (0..<3).map { _ in try makeServer(in: context, local: true) }
+        let viewModels = try servers.map { try XCTUnwrap(store.viewModel(for: $0)) }
+        for (server, scene) in zip(servers, ["A", "B", "A"]) {
+            store.noteSceneActive(scene)
+            _ = store.claimSurface(for: server.id, scene: scene, using: context)
+        }
+        viewModels.forEach { $0.connect(using: context) }
+        store.sceneDidEnterBackground("A")
+        store.sceneDidEnterBackground("B")
+
+        protectedData.isAvailable = false
+        store.sceneDidBecomeActive("A", using: context)
+        store.sceneDidBecomeActive("B", using: context)
+        store.moveSurface(for: servers[2].id, to: "B", using: context)
+        store.sceneDidEnterBackground("A")
+        protectedData.isAvailable = true
+        store.protectedDataDidBecomeAvailable()
+        let resumed = await eventually { viewModels[1].connectionPhase == .connected && viewModels[2].connectionPhase == .connected }
+        XCTAssertTrue(resumed, "the windows that stayed must not lose their wait")
+        XCTAssertEqual(viewModels[0].connectionPhase, .suspended)
+
+        // A new visit to the window waits and resumes again.
+        protectedData.isAvailable = false
+        store.sceneDidBecomeActive("A", using: context)
+        XCTAssertEqual(viewModels[0].connectionPhase, .suspended)
+        protectedData.isAvailable = true
+        store.protectedDataDidBecomeAvailable()
+        let returned = await eventually { viewModels[0].connectionPhase == .connected }
+        XCTAssertTrue(returned)
+    }
+
     /// An unchanged write once kept the launch layout loop running forever.
     func testRepeatedSceneRegistrationNotifiesNobody() {
         let store = makeStore()
@@ -309,6 +493,126 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(notified.isSet)
         store.registerScene(id: "A", sessionIdentifier: "another session")
         XCTAssertTrue(notified.isSet)
+    }
+
+    // MARK: - Workspace snippets
+
+    /// The confirmation sheet names four connected panes of window A. Three of them change before it submits.
+    func testSnippetSkipsPanesThatMovedClosedOrGotANewSessionWhileTheSheetWasOpen() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let servers = try (0..<4).map { _ in try makeServer(in: context) }
+        let ids = servers.map(\.id)
+        for server in servers {
+            try await openPane(server, scene: "A", store: store, context: context)
+        }
+        let labels = ["Kept", "Moved", "Closed", "Replaced"]
+        let recipients = zip(ids, labels).map { id, label in
+            SnippetRecipient(id: id, label: label, session: snippetSession(of: id, in: store))
+        }
+        func submit(_ payload: String, to scope: SnippetDeliveryScope) -> SnippetDeliveryReport {
+            deliverSnippetPayload(payload, to: workspaceSnippetTargets(
+                for: scope, in: recipients, shown: ids, scene: "A", store: store
+            ))
+        }
+
+        XCTAssertEqual(submit("early\r", to: .allConnected).sentLabels, labels, "nothing has changed yet")
+        for index in ids.indices {
+            let arrived = await eventually { driver.sessions[index].sentText.contains("early\r") }
+            XCTAssertTrue(arrived, labels[index])
+        }
+
+        store.moveSurface(for: ids[1], to: "B", using: context)
+        store.remove(serverID: ids[2])
+        store.remove(serverID: ids[3])
+        try await openPane(servers[3], scene: "A", store: store, context: context)
+        XCTAssertEqual(store.existingViewModel(for: ids[1])?.isConnected, true)
+        XCTAssertEqual(store.existingViewModel(for: ids[3])?.isConnected, true)
+
+        let all = submit("late\r", to: .allConnected)
+        XCTAssertEqual(all.sentLabels, ["Kept"])
+        XCTAssertEqual(all.skippedLabels, ["Moved", "Closed", "Replaced"])
+        for index in 1..<4 {
+            let one = submit("late\r", to: .pane(ids[index]))
+            XCTAssertEqual(one.sentLabels, [], labels[index])
+            XCTAssertEqual(one.skippedLabels, [labels[index]])
+        }
+        XCTAssertEqual(submit("last\r", to: .pane(ids[0])).sentLabels, ["Kept"])
+
+        let arrived = await eventually { driver.sessions[0].sentText.contains("last\r") }
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(driver.sessions.count, 5)
+        for session in driver.sessions.dropFirst() {
+            XCTAssertFalse(session.sentText.contains("late"))
+        }
+        for id in ids { store.remove(serverID: id) }
+    }
+
+    func testSnippetSkipsAPaneThatLeftTheWorkspaceAndAcceptsOneThatCameBack() async throws {
+        let store = makeStore()
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        try await openPane(server, scene: "A", store: store, context: context)
+        let recipient = SnippetRecipient(
+            id: server.id, label: "Pane", session: snippetSession(of: server.id, in: store)
+        )
+        func sent(shown: [UUID]) -> [String] {
+            deliverSnippetPayload("ls", to: workspaceSnippetTargets(
+                for: .pane(server.id), in: [recipient], shown: shown, scene: "A", store: store
+            )).sentLabels
+        }
+
+        XCTAssertEqual(sent(shown: []), [])
+        store.moveSurface(for: server.id, to: "B", using: context)
+        XCTAssertEqual(sent(shown: [server.id]), [])
+        store.moveSurface(for: server.id, to: "A", using: context)
+        XCTAssertEqual(sent(shown: [server.id]), ["Pane"], "the session is still the one that was offered")
+        store.remove(serverID: server.id)
+    }
+
+    func testSnippetSkipsAShellThatAReconnectStarted() async throws {
+        let store = makeStore(driver: StubDriver())
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context)
+        try await openPane(server, scene: "A", store: store, context: context)
+        let viewModel = try XCTUnwrap(store.existingViewModel(for: server.id))
+        let offered = try XCTUnwrap(snippetSession(of: server.id, in: store))
+
+        viewModel.disconnect()
+        XCTAssertFalse(viewModel.isConnected)
+        let reconnected = await eventually(timeout: 5) {
+            viewModel.connect(using: context)
+            return viewModel.isConnected
+        }
+        XCTAssertTrue(reconnected)
+
+        XCTAssertTrue(store.existingViewModel(for: server.id) === viewModel)
+        XCTAssertEqual(sentLabels(for: server.id, offered: offered, in: store), [])
+        let current = try XCTUnwrap(snippetSession(of: server.id, in: store))
+        XCTAssertEqual(sentLabels(for: server.id, offered: current, in: store), ["Pane"])
+        store.remove(serverID: server.id)
+    }
+
+    func testSnippetReachesTheSameTmuxSessionAfterAReconnectButNotANewOne() async throws {
+        let driver = StubDriver()
+        let store = makeStore(driver: driver)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, persistentTmux: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+        try await answerTmuxAttach(of: viewModel, driver: driver, connection: 1, with: .attached)
+        let offered = try XCTUnwrap(snippetSession(of: server.id, in: store))
+
+        driver.sessions[0].endOutput()
+        try await answerTmuxAttach(of: viewModel, driver: driver, connection: 2, with: .attached)
+        XCTAssertEqual(sentLabels(for: server.id, offered: offered, in: store), ["Pane"])
+
+        driver.sessions[1].endOutput()
+        try await answerTmuxAttach(of: viewModel, driver: driver, connection: 3, with: .created)
+        XCTAssertEqual(sentLabels(for: server.id, offered: offered, in: store), [])
+        store.remove(serverID: server.id)
     }
 
     // MARK: - Ended sessions
@@ -375,12 +679,70 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(shownAgain)
     }
 
+    // MARK: - Network changes
+
+    func testOneNetworkChangeProbesTheSharedConnectionsOnce() async throws {
+        let probes = ProbeCounter()
+        let store = makeStore(probes: probes)
+        let context = ModelContext(try makeContainer())
+        for isLocal in [false, false, false, false, true] {
+            let viewModel = try XCTUnwrap(store.viewModel(for: makeServer(in: context, local: isLocal)))
+            viewModel.connect(using: context)
+            let connected = await eventually { viewModel.connectionPhase == .connected }
+            XCTAssertTrue(connected)
+        }
+
+        let change = UUID()
+        store.networkPathDidChange(id: change)
+        // A second window reports the same change.
+        store.networkPathDidChange(id: change)
+        let probed = await eventually { probes.count > 0 }
+        XCTAssertTrue(probed)
+        let probedAgain = await eventually(timeout: 0.3) { probes.count > 1 }
+        XCTAssertFalse(probedAgain, "every probe visits all open connections, so one is enough")
+
+        store.networkPathDidChange(id: UUID())
+        let probedForTheNextChange = await eventually { probes.count == 2 }
+        XCTAssertTrue(probedForTheNextChange)
+        for id in store.sessionServerIDs { store.remove(serverID: id) }
+    }
+
+    func testLocalSessionsProbeNoSSHConnection() async throws {
+        let probes = ProbeCounter()
+        let store = makeStore(probes: probes)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, local: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        store.noteSceneActive("A")
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+
+        store.networkPathDidChange(id: UUID())
+        // The check after a return falls back to the state of the session itself.
+        store.sceneDidEnterBackground("A")
+        store.sceneDidBecomeActive("A", using: context)
+        let resumed = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(resumed)
+
+        let probed = await eventually(timeout: 0.3) { probes.count > 0 }
+        XCTAssertFalse(probed)
+        store.remove(serverID: server.id)
+    }
+
     // MARK: - Helpers
+
+    private func connect(_ server: ServerProfile, in store: SessionStore, using context: ModelContext) async throws {
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        viewModel.connect(using: context)
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
+    }
 
     private func makeStore(
         defaults: MemoryDefaults = MemoryDefaults(),
         driver: StubDriver = StubDriver(),
-        protectedData: ProtectedData = ProtectedData()
+        protectedData: ProtectedData = ProtectedData(),
+        probes: ProbeCounter = ProbeCounter()
     ) -> SessionStore {
         SessionStore(
             defaults: defaults.adapter,
@@ -396,7 +758,8 @@ final class SessionStoreTests: XCTestCase {
                             startForward: { _, _, _, _, _, _, _, _ in throw StubFailure() },
                             stopForward: { _, _ in },
                             checkForward: { _, _ in false },
-                            setNetworkPolicy: { _ in }
+                            setNetworkPolicy: { _ in },
+                            probeConnections: { probes.add() }
                         ),
                         transportRegistry: TerminalTransportRegistry(sshDriver: AnyTerminalTransportDriver(driver)),
                         secureStore: SecureStoreAdapter(
@@ -408,8 +771,47 @@ final class SessionStoreTests: XCTestCase {
                         localSessionFactory: { _ in StubSession() }
                     )
                 )
-            }
+            },
+            probeConnections: { probes.add() }
         )
+    }
+
+    /// The labels that a snippet reaches when window A submits it to the one session that was offered.
+    private func sentLabels(for serverID: UUID, offered: SnippetSession, in store: SessionStore) -> [String] {
+        let recipient = SnippetRecipient(id: serverID, label: "Pane", session: offered)
+        return deliverSnippetPayload("ls", to: workspaceSnippetTargets(
+            for: .pane(serverID), in: [recipient], shown: [serverID], scene: "A", store: store
+        )).sentLabels
+    }
+
+    /// Waits for the given connection, counted from 1, and lets the server answer its tmux attach.
+    private func answerTmuxAttach(
+        of viewModel: TerminalSessionViewModel,
+        driver: StubDriver,
+        connection: Int,
+        with result: TmuxAttachResult
+    ) async throws {
+        let attaching = await eventually(timeout: 8) {
+            driver.sessions.count == connection && viewModel.connectionPhase == .attachingTmux
+        }
+        XCTAssertTrue(attaching)
+        try XCTUnwrap(driver.sessions.last).emit(result.marker + "\r\n")
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
+    }
+
+    /// Opens a connected session that the given window shows.
+    private func openPane(
+        _ server: ServerProfile,
+        scene: String,
+        store: SessionStore,
+        context: ModelContext
+    ) async throws {
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        XCTAssertEqual(store.claimSurface(for: server.id, scene: scene, using: context), .granted)
+        viewModel.connect(using: context)
+        let connected = await eventually { viewModel.isConnected }
+        XCTAssertTrue(connected)
     }
 
     private func makeServer(
@@ -457,19 +859,23 @@ final class KeyUnlockCacheBackgroundTests: XCTestCase {
         XCTAssertTrue(cleared)
     }
 
-    func testBackgroundDropsExpiredPassphrasesOfATimedLifetime() async {
+    func testBackgroundDropsExpiredPassphrasesOfATimedLifetime() {
         let original = AppSettings.shared.passphraseLifetime
         defer { AppSettings.shared.passphraseLifetime = original }
         AppSettings.shared.passphraseLifetime = .fiveMinutes
         let center = NotificationCenter()
         let cache = KeyUnlockCache(notificationCenter: center)
-        cache.storePassphrase("synthetic", for: "expired", at: Date(timeIntervalSinceNow: -600))
-        cache.storePassphrase("synthetic", for: "recent")
+        defer { cache.clearAll() }
+        let now = Date()
+        cache.storePassphrase("synthetic", for: "expired", at: now.addingTimeInterval(-360))
+        cache.storePassphrase("synthetic", for: "recent", at: now.addingTimeInterval(-120))
+        XCTAssertEqual(Set(cache.passphrasesByID.keys), ["expired", "recent"])
+        XCTAssertEqual(cache.unlockedIDs, ["expired", "recent"])
 
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
 
-        let pruned = await eventually { Array(cache.passphrasesByID.keys) == ["recent"] }
-        XCTAssertTrue(pruned)
+        XCTAssertEqual(Set(cache.passphrasesByID.keys), ["recent"])
+        XCTAssertEqual(cache.unlockedIDs, ["recent"])
     }
 }
 
@@ -486,6 +892,11 @@ private func eventually(timeout: TimeInterval = 2, _ condition: @MainActor () ->
 @MainActor
 private final class ProtectedData {
     var isAvailable = true
+}
+
+@MainActor @Observable
+private final class ShownQuestion {
+    var question: DisconnectQuestion?
 }
 
 @MainActor
@@ -514,6 +925,13 @@ private final class MemoryDefaults: @unchecked Sendable {
     }
 
     var resumeTarget: ResumeTarget? { SessionResumeStore.load(defaults: adapter) }
+}
+
+private final class ProbeCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var probes = 0
+    var count: Int { lock.withLock { probes } }
+    func add() { lock.withLock { probes += 1 } }
 }
 
 private final class StubDriver: TerminalTransportDriver, @unchecked Sendable {

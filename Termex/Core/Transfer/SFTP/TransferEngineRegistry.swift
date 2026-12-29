@@ -25,9 +25,14 @@ final class TransferEngineRegistry {
     /// whatever is presented; resolve it with `resolveOverwritePrompt`.
     private(set) var overwritePrompt: OverwritePrompt?
     @ObservationIgnored private var queuedOverwritePrompts: [OverwritePrompt] = []
+    private(set) var detachedRemovalRevision = 0
     private var engines: [String: TransferEngine] = [:]
     /// Where new engines allow downloads to land; tests point it at a scratch folder.
     @ObservationIgnored var downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
+    /// Where new engines keep unfinished downloads and delete abandoned ones; tests replace it too.
+    @ObservationIgnored var downloadStagingRoot: URL = TransferEngine.defaultDownloadStagingRoot
+    /// What new engines use in demo mode; tests give it their own sandbox.
+    @ObservationIgnored var demoBackend: TransferBackendFactory = TransferEngine.demoBackend
     @ObservationIgnored private var followsAppMode = false
 
     init() {
@@ -75,13 +80,14 @@ final class TransferEngineRegistry {
             agentProvider: agentProvider,
             keepAliveInterval: keepAliveInterval,
             modelContext: modelContext,
-            backendFactory: isDemo ? TransferEngine.demoBackend : TransferEngine.liveBackend,
+            backendFactory: isDemo ? demoBackend : TransferEngine.liveBackend,
             overwritePolicy: overwritePolicy,
             livenessGuard: livenessGuard,
             isNetworkAvailable: { NetworkMonitor.shared.isConnected },
             notificationsEnabled: { true },
             notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) },
             downloadRoots: downloadRoots,
+            downloadStagingRoot: downloadStagingRoot,
             isDemo: isDemo
         )
         // Nothing else transfers yet, so no partial file can be in use.
@@ -200,6 +206,26 @@ final class TransferEngineRegistry {
                 && engines[record.serverID] == nil
                 && demoTransfers.contains(record.id) == isDemo
         }
+    }
+
+    /// Discard a detached row without leaving changes behind in the context used by the window.
+    @discardableResult
+    func removeDetachedTransfer(
+        id: UUID,
+        in container: ModelContainer,
+        defaults: UserDefaults = .standard,
+        save: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> Bool {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let descriptor = FetchDescriptor<TransferRecord>(predicate: #Predicate { $0.id == id })
+        guard let record = transfersWithoutEngine(in: try context.fetch(descriptor), defaults: defaults).first else {
+            return false
+        }
+        context.delete(record)
+        try save(context)
+        detachedRemovalRevision += 1
+        return true
     }
 
     func pauseAllActiveForBackgroundExpiration() {

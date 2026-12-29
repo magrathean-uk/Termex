@@ -12,10 +12,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         KnownHostsPromptCoordinator.shared.resetForTesting()
     }
 
-    func testKnownHostsPromptCoordinatorQueuesOneVisibleRequestAtATime() async {
+    func testKnownHostsPromptCoordinatorQueuesOneVisibleRequestAtATime() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -23,13 +23,14 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(1)
 
-        let firstRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let firstRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(firstRequest.hostname, "alpha.local")
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "beta.local",
                 port: 22,
@@ -37,28 +38,29 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         XCTAssertEqual(coordinator.queuedRequestCount, 1)
 
         coordinator.respond(to: firstRequest, approved: true)
-        let resolvedFirst = await firstDecision.value
+        let resolvedFirst = try await firstDecision.value()
         XCTAssertTrue(resolvedFirst)
 
-        let secondRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let secondRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(secondRequest.hostname, "beta.local")
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: secondRequest, approved: false)
-        let resolvedSecond = await secondDecision.value
+        let resolvedSecond = try await secondDecision.value()
         XCTAssertFalse(resolvedSecond)
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorCoalescesDuplicateRequests() async {
+    func testKnownHostsPromptCoordinatorCoalescesDuplicateRequests() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -66,11 +68,12 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        try await coordinator.waitForCallers(1)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -78,35 +81,24 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: visibleRequest, approved: true)
 
-        let firstValue = await firstDecision.value
-        let secondValue = await secondDecision.value
+        let firstValue = try await firstDecision.value()
+        let secondValue = try await secondDecision.value()
         XCTAssertTrue(firstValue)
         XCTAssertTrue(secondValue)
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorPublishesClearedSnapshotBeforeResumingDecision() async {
+    func testKnownHostsPromptCoordinatorPublishesClearedSnapshotBeforeResumingDecision() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
-        var snapshots: [KnownHostTrustSnapshot] = []
-        let observer = Task { @MainActor in
-            for await snapshot in coordinator.observeTrustSnapshots() {
-                snapshots.append(snapshot)
-                if snapshot.activePrompt == nil,
-                   case .resolved = snapshot.latestEvent {
-                    break
-                }
-            }
-        }
-        await Task.yield()
-
-        let decision = Task {
+        let decision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "jump.local",
                 port: 2222,
@@ -114,30 +106,26 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { decision.cancel() }
 
-        let didShowPrompt = await waitForPrompt()
-        XCTAssertTrue(didShowPrompt)
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
-
+        try await coordinator.waitForCallers(1)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
+        var snapshotAtReply: KnownHostTrustSnapshot?
+        visibleRequest.addWaiter(id: UUID()) { approved in
+            XCTAssertTrue(approved)
+            snapshotAtReply = coordinator.trustSnapshot
+        }
         coordinator.respond(to: visibleRequest, approved: true)
 
-        let decisionValue = await decision.value
+        let snapshot = try XCTUnwrap(snapshotAtReply)
+        XCTAssertNil(snapshot.activePrompt)
+        XCTAssertTrue(snapshot.waitingRequests.isEmpty)
+        XCTAssertEqual(snapshot.latestEvent, .resolved(visibleRequest.trustRequest, approved: true, queuedCount: 0))
+        let decisionValue = try await decision.value()
         XCTAssertTrue(decisionValue)
-        let didPublishClearedSnapshot = await waitFor {
-            snapshots.contains { snapshot in
-                guard snapshot.activePrompt == nil,
-                      case .resolved = snapshot.latestEvent
-                else {
-                    return false
-                }
-                return true
-            }
-        }
-        XCTAssertTrue(didPublishClearedSnapshot)
-        observer.cancel()
     }
 
-    func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async {
+    func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async throws {
         // A6 lock-in: 10 concurrent connect-equivalent calls for the SAME
         // host must coalesce onto exactly one visible prompt; one user
         // decision must resolve all 10 callers with the same value. The
@@ -156,18 +144,18 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             keyType: "ssh-ed25519"
         )
 
-        var decisions: [Task<Bool, Never>] = []
-        for _ in 0..<10 {
-            decisions.append(Task {
-                await coordinator.requestDecision(for: request)
+        var decisions: [PromptCaller] = []
+        defer { decisions.forEach { $0.cancel() } }
+        for index in 0..<10 {
+            decisions.append(PromptCaller {
+                // The last caller joins late: it must still get the one answer.
+                if index == 9 { try? await Task.sleep(for: .milliseconds(50)) }
+                return await coordinator.requestDecision(for: request)
             })
         }
+        try await coordinator.waitForCallers(10)
 
-        // Yield enough times for all 10 tasks to enter the coordinator and
-        // either create or join the prompt request.
-        for _ in 0..<10 { await Task.yield() }
-
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(
             coordinator.queuedRequestCount,
             0,
@@ -178,7 +166,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         var values: [Bool] = []
         for task in decisions {
-            values.append(await task.value)
+            values.append(try await task.value())
         }
         XCTAssertEqual(values.count, 10)
         XCTAssertTrue(
@@ -188,10 +176,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorCancelsOnlyCanceledDuplicateWaiter() async {
+    func testKnownHostsPromptCoordinatorCancelsOnlyCanceledDuplicateWaiter() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -199,11 +187,12 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
-        let visibleRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        try await coordinator.waitForCallers(1)
+        let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -211,25 +200,27 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         secondDecision.cancel()
 
-        let secondValue = await secondDecision.value
+        let secondValue = try await secondDecision.value()
         XCTAssertFalse(secondValue)
+        XCTAssertEqual(coordinator.waitingCallerCount, 1)
         XCTAssertEqual(coordinator.pendingRequest?.id, visibleRequest.id)
 
         coordinator.respond(to: visibleRequest, approved: true)
 
-        let firstValue = await firstDecision.value
+        let firstValue = try await firstDecision.value()
         XCTAssertTrue(firstValue)
         XCTAssertNil(coordinator.pendingRequest)
     }
 
-    func testKnownHostsPromptCoordinatorCancellationAdvancesQueue() async {
+    func testKnownHostsPromptCoordinatorCancellationAdvancesQueue() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
 
-        let firstDecision = Task {
+        let firstDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "alpha.local",
                 port: 22,
@@ -237,10 +228,11 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { firstDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(1)
 
-        let secondDecision = Task {
+        let secondDecision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "beta.local",
                 port: 22,
@@ -248,20 +240,21 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 keyType: "ssh-ed25519"
             )
         }
+        defer { secondDecision.cancel() }
 
-        await Task.yield()
+        try await coordinator.waitForCallers(2)
         XCTAssertEqual(coordinator.queuedRequestCount, 1)
 
         firstDecision.cancel()
-        let firstValue = await firstDecision.value
+        let firstValue = try await firstDecision.value()
         XCTAssertFalse(firstValue)
 
-        let secondRequest = try! XCTUnwrap(coordinator.pendingRequest)
+        let secondRequest = try XCTUnwrap(coordinator.pendingRequest)
         XCTAssertEqual(secondRequest.hostname, "beta.local")
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: secondRequest, approved: false)
-        let secondValue = await secondDecision.value
+        let secondValue = try await secondDecision.value()
         XCTAssertFalse(secondValue)
         XCTAssertNil(coordinator.pendingRequest)
     }
@@ -378,6 +371,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 container: container
             )
         }
+        defer { otherPort.cancel() }
         for _ in 0..<200 where KnownHostsPromptCoordinator.shared.pendingRequest == nil {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -412,6 +406,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 sshfpPolicy: SSHFPPolicy(resolver: resolver)
             )
         }
+        defer { decision.cancel() }
 
         let didShowPrompt = await waitForPrompt()
         XCTAssertTrue(didShowPrompt)
@@ -465,6 +460,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
                 sshfpPolicy: SSHFPPolicy(resolver: resolver)
             )
         }
+        defer { decision.cancel() }
 
         let didShowPrompt = await waitForPrompt()
         XCTAssertTrue(didShowPrompt)
@@ -645,42 +641,27 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
     }
 
     func testRejectedImportKeepsTheCurrentConfigAndLeavesNoCopy() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let config = directory.appendingPathComponent("config")
-        try "Host prod\n  HostName prod.internal\n".write(to: config, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: config)
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("Host prod\n  HostName prod.internal\n")
 
         let marker = "synthetic-file-body"
         let label = "OPENSSH PRIVATE KEY"
         for text in ["-----BEGIN \(label)-----\n\(marker)\n-----END \(label)-----\n", "# \(marker)\n", "User \(marker)\n"] {
-            let rejected = directory.appendingPathComponent("rejected")
-            try text.write(to: rejected, atomically: true, encoding: .utf8)
-            XCTAssertThrowsError(try ConfigStore.saveBookmark(for: rejected), text)
+            let rejected = try sshConfig.writeSource(text)
+            XCTAssertThrowsError(try ConfigStore.saveBookmark(for: rejected, storage: sshConfig.storage), text)
         }
 
-        XCTAssertEqual(try ConfigStore.resolveHost("prod")?.hostName, "prod.internal")
-        let stored = try XCTUnwrap(
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ).appendingPathComponent("SSHConfig", isDirectory: true)
+        XCTAssertEqual(try ConfigStore.resolveHost("prod", storage: sshConfig.storage)?.hostName, "prod.internal")
+        let stored = sshConfig.storage.directory
         for file in try FileManager.default.contentsOfDirectory(at: stored, includingPropertiesForKeys: nil) {
             XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(marker), file.lastPathComponent)
         }
     }
 
     func testSSHConfigImportSurvivesOriginalFolderRemoval() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let sshConfig = try makeSSHConfigFixture()
+        let directory = sshConfig.folder.appendingPathComponent("picked", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: directory)
-        }
 
         let included = directory.appendingPathComponent("hosts.conf")
         try """
@@ -695,10 +676,10 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         Include hosts.conf
         """.write(to: config, atomically: true, encoding: .utf8)
 
-        try ConfigStore.saveBookmark(for: directory)
-        try? FileManager.default.removeItem(at: directory)
+        try ConfigStore.saveBookmark(for: directory, storage: sshConfig.storage)
+        try FileManager.default.removeItem(at: directory)
 
-        let host = try XCTUnwrap(ConfigStore.resolveHost("prod"))
+        let host = try XCTUnwrap(ConfigStore.resolveHost("prod", storage: sshConfig.storage))
         XCTAssertEqual(host.hostName, "prod.internal")
         XCTAssertEqual(host.user, "deploy")
         XCTAssertEqual(host.port, 2201)
@@ -776,20 +757,15 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
     }
 
     func testJumpHostKnownOnlyToTheConfigIsOfferedTheKeyCertificate() async throws {
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try """
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyJump bastion
         Host bastion
           HostName bastion.example
           IdentityFile ~/.ssh/bastion_key
-        """.write(to: configURL, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: configURL)
+        """)
 
         let context = ModelContext(try makeContainer())
         let certificate = try makeCertificateRecord(serial: 1, hours: -1 ..< 1, signer: "ca")
@@ -803,10 +779,11 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             server: ServerProfile(name: "target", hostname: "target.example", username: "deploy")
         )
         let outcome = try await resolveProxyHops(
-            from: resolveConfig(for: server),
+            from: resolveConfig(for: server, configStorage: sshConfig.storage),
             server: server,
             context: context,
-            keyResolver: KeyMaterialResolver(secureStore: makeKeyStore()) { _ in nil }
+            keyResolver: KeyMaterialResolver(secureStore: makeKeyStore()) { _ in nil },
+            configStorage: sshConfig.storage
         )
 
         guard case .keys(let materials)? = outcome.hops.first?.authentication else {
@@ -836,7 +813,8 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertEqual(
             SSHConfigImportSupport.resolveJumpHostID(
                 from: ["deploy@jump.example.com:2200"],
-                availableServers: servers
+                availableServers: servers,
+                configLookup: { _ in nil }
             ),
             targetID
         )
@@ -855,7 +833,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         ]
 
         func resolve(_ token: String, _ candidates: [ServerProfile] = servers) -> UUID? {
-            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates)
+            SSHConfigImportSupport.resolveJumpHostID(from: [token], availableServers: candidates, configLookup: { _ in nil })
         }
 
         // Same hostname, user and port pick the matching profile (case-insensitive host, exact user).
@@ -896,19 +874,19 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             ServerProfile(id: lowerID, name: "Lower", hostname: "bastion.example.com", port: 2222, username: "deploy"),
         ]
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["deploy@bastion.example.com:2222"], availableServers: accounts, configLookup: { _ in nil }),
             lowerID
         )
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["Deploy@bastion.example.com:2222"], availableServers: accounts, configLookup: { _ in nil }),
             upperID
         )
 
         let nameless = [ServerProfile(name: "", hostname: "db.example.com", port: 22, username: "bob")]
-        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless))
-        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["alice@db.example.com"], availableServers: nameless, configLookup: { _ in nil }))
+        XCTAssertNil(SSHConfigImportSupport.resolveJumpHostID(from: ["db.example.com:2200"], availableServers: nameless, configLookup: { _ in nil }))
         XCTAssertEqual(
-            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless),
+            SSHConfigImportSupport.resolveJumpHostID(from: ["bob@DB.example.com"], availableServers: nameless, configLookup: { _ in nil }),
             nameless[0].id
         )
     }
@@ -919,22 +897,23 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         let jumpID = UUID(uuidString: "66666666-6666-6666-6666-666666666661")!
         let servers = [ServerProfile(id: jumpID, name: "Jump", hostname: "jump.example.com", port: 22, username: "ops")]
 
-        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers), .noProxyJump)
-        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: [], availableServers: servers, configLookup: { _ in nil }), .noProxyJump)
+        XCTAssertEqual(SSHConfigImportSupport.jumpHostResolution(from: ["  "], availableServers: servers, configLookup: { _ in nil }), .noProxyJump)
         XCTAssertEqual(
-            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers),
+            SSHConfigImportSupport.jumpHostResolution(from: ["ops@jump.example.com"], availableServers: servers, configLookup: { _ in nil }),
             .resolved(jumpID)
         )
         let unresolved = SSHConfigImportSupport.jumpHostResolution(
             from: ["root@other.example.com:2200"],
-            availableServers: servers
+            availableServers: servers,
+            configLookup: { _ in nil }
         )
         XCTAssertEqual(unresolved, .unresolved("root@other.example.com:2200"))
         XCTAssertEqual(unresolved.unresolvedMessage?.contains("root@other.example.com:2200"), true)
         XCTAssertNil(SSHConfigImportSupport.JumpHostResolution.resolved(jumpID).unresolvedMessage)
     }
 
-    func testSSHConfigExportKeepsSecretsOutAndIncludesForwards() {
+    func testSSHConfigExportKeepsSecretsOutAndIncludesForwards() throws {
         let jumpID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
         let jump = ServerProfile(
             id: jumpID,
@@ -959,13 +938,17 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         let config = SSHConfigImportSupport.exportConfig(servers: [prod, jump])
 
-        XCTAssertTrue(config.contains("Host Prod-Host"))
-        XCTAssertTrue(config.contains("  HostName prod.example.com"))
-        // Both options belong to the first server alone.
-        XCTAssertEqual(config.components(separatedBy: "\n  ForwardAgent yes\n").count, 2, config)
-        XCTAssertEqual(config.components(separatedBy: "\n  IdentitiesOnly yes\n").count, 2, config)
-        XCTAssertTrue(config.contains("  ProxyJump jump@jump.example.com:2200"))
-        XCTAssertTrue(config.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
+        let blocks = config.components(separatedBy: "\n\n")
+        let prodLines = try XCTUnwrap(blocks.first { $0.hasPrefix("Host Prod-Host\n") }).split(separator: "\n")
+        let jumpLines = try XCTUnwrap(blocks.first { $0.hasPrefix("Host Jump\n") }).split(separator: "\n")
+        XCTAssertTrue(prodLines.contains("  HostName prod.example.com"))
+        XCTAssertTrue(jumpLines.contains("  HostName jump.example.com"))
+        for option in ["  ForwardAgent yes", "  IdentitiesOnly yes"] {
+            XCTAssertEqual(prodLines.filter { $0 == option }.count, 1, config)
+            XCTAssertFalse(jumpLines.contains(Substring(option)), config)
+        }
+        XCTAssertTrue(prodLines.contains("  ProxyJump jump@jump.example.com:2200"))
+        XCTAssertTrue(prodLines.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
         XCTAssertFalse(config.contains("secret-id"))
     }
 

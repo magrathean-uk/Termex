@@ -73,16 +73,12 @@ final class CellGeometryAndOccupancyTests {
             ("☺\u{FE0F}", []),
             ("abc שלום def", [])
         ]
-        for (text, _) in samples {
+        for (text, expectedWidths) in samples {
             let (terminal, _) = TerminalTestHarness.makeTerminal(cols: 30, rows: 3)
             terminal.feed(text: text)
             let line = terminal.buffer.lines[0]
-            var widths: [Int] = []
-            var col = 0
-            while col < 30 {
-                let w = Int(line[col].width)
-                widths.append(w)
-                col += max(1, w)
+            for (column, width) in expectedWidths.enumerated() {
+                #expect(Int(line[column].width) == width, "\(text) col \(column)")
             }
             // Layout helper used by both renderers: segments must cover cells by their widths.
             let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 400, height: 100))

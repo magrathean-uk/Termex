@@ -631,6 +631,55 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(bare.identityFiles, ["\(home)/.ssh/key_%r_deploy_%p_2222"])
     }
 
+    func testDeferredIdentityFileExpansionKeepsSubstitutedPercentTextLiteral() throws {
+        let resolver = try loadConfig("""
+        Host web*
+          HostName gateway%r.example
+          User release%p
+          IdentityFile /keys/%h_%n_%r_%p_%%r_%%p
+        Host database
+          HostName db%p.example
+          Port 2222
+          IdentityFile /keys/%h_%r_%p
+        """)
+
+        var web = try XCTUnwrap(resolver.resolve(host: "web%p"))
+        web.expandLoginTokens(user: "saved-user", port: 2200)
+        XCTAssertEqual(web.identityFiles, ["/keys/gateway%r.example_web%p_release%p_2200_%r_%p"])
+
+        var database = try XCTUnwrap(resolver.resolve(host: "database"))
+        database.expandLoginTokens(user: "saved-user", port: 2200)
+        XCTAssertEqual(database.identityFiles, ["/keys/db%p.example_saved-user_2222"])
+    }
+
+    func testEmptyProxyJumpLeavesTheNextRouteAvailable() throws {
+        for empty in ["", ",", ",,\"  \",", "\"\""] {
+            for nextBlock in ["", "\nHost *"] {
+                let prefix = "ProxyJump \(empty)\n\(nextBlock)\n"
+                let jump = try resolveWeb(prefix + "ProxyJump bastion")
+                XCTAssertEqual(jump.proxyJump, ["bastion"], prefix)
+                XCTAssertNil(jump.proxyCommand, prefix)
+
+                let command = try resolveWeb(prefix + "ProxyCommand tunnel-client %h")
+                XCTAssertEqual(command.proxyJump, [], prefix)
+                XCTAssertEqual(command.proxyCommand, "tunnel-client %h", prefix)
+            }
+        }
+    }
+
+    func testExplicitProxyNoneConsumesTheRoute() throws {
+        for none in ["ProxyJump none", "ProxyCommand none"] {
+            for nextBlock in ["", "\nHost *"] {
+                for later in ["ProxyJump bastion", "ProxyCommand tunnel-client %h"] {
+                    let lines = "ProxyJump ,\n\(none)\n\(nextBlock)\n\(later)"
+                    let host = try resolveWeb(lines)
+                    XCTAssertEqual(host.proxyJump, [], lines)
+                    XCTAssertNil(host.proxyCommand, lines)
+                }
+            }
+        }
+    }
+
     func testProxyNoneMeansDirectAndWinsOverLaterBlocks() throws {
         let resolver = try loadConfig("""
         Host bastion
@@ -691,6 +740,22 @@ final class SSHConfigKitTests: XCTestCase {
     }
 
     // MARK: Which Host blocks apply
+
+    func testLiteralAndWildcardPatternsKeepCharacterMatching() throws {
+        let resolver = try loadConfig("""
+        Host café
+          Port 2200
+        Host db-? !db-x
+          Port 2201
+        Host db-*
+          Port 2202
+        """)
+        XCTAssertEqual(resolver.resolve(host: "cafe\u{301}")?.port, 2200)
+        XCTAssertNil(resolver.resolve(host: "CAFÉ")?.port)
+        XCTAssertEqual(resolver.resolve(host: "db-🇬🇧")?.port, 2201)
+        XCTAssertEqual(resolver.resolve(host: "db-x")?.port, 2202)
+        XCTAssertEqual(resolver.resolve(host: "db-ab")?.port, 2202)
+    }
 
     func testNegatedPatternExcludesTheHost() throws {
         let resolver = try loadConfig("""
@@ -1088,14 +1153,14 @@ final class SSHConfigKitTests: XCTestCase {
 
     func testValuesAreThoseOfOpenSSH() throws {
         for test in Self.openSSHCases {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: folder) }
-            try test.included?.write(to: folder.appendingPathComponent("c.conf"), atomically: true, encoding: .utf8)
-            let url = folder.appendingPathComponent("config")
-            try test.config.write(to: url, atomically: true, encoding: .utf8)
+            let resolver: SSHConfigResolver
+            if let included = test.included {
+                resolver = try loadFiles(["config": test.config, "c.conf": included])
+            } else {
+                resolver = try loadConfig(test.config)
+            }
             let name = test.config.debugDescription
-            let host = try XCTUnwrap(try SSHConfigLoader().load(from: url).resolve(host: "web"), name)
+            let host = try XCTUnwrap(resolver.resolve(host: "web"), name)
             XCTAssertEqual(host.hostName, test.hostName, name)
             XCTAssertEqual(host.user, test.user, name)
             XCTAssertEqual(host.port ?? 22, test.port, name)
@@ -1341,9 +1406,6 @@ final class SSHConfigKitTests: XCTestCase {
     }
 
     private func loadConfig(_ text: String) throws -> SSHConfigResolver {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: url) }
-        return try SSHConfigLoader().load(from: url)
+        try SSHConfigLoader().load(expandedContents: text)
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// Where a batch will land, as known when the batch was prepared.
 enum UploadDestination: Equatable {
@@ -66,7 +67,7 @@ struct UploadPrompt: Identifiable, Equatable {
     let serverName: String
     let items: [UploadPlan.Item]
     let destination: UploadDestination
-    let isLargeTransfer: Bool
+    let showsLargeTransferWarning: Bool
 
     var count: Int { items.count }
     var totalBytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
@@ -110,7 +111,12 @@ final class UploadPickerCoordinator {
     static let hideLargeTransferWarningKey = "TermexHideLargeTransferWarning"
     static let largeTransferThreshold: Int64 = 50 * 1024 * 1024
 
-    var prompt: UploadPrompt?
+    private(set) var prompt: UploadPrompt?
+
+    /// A swipe dismissal drops the pending engine as well as the visible prompt.
+    var promptBinding: Binding<UploadPrompt?> {
+        Binding(get: { self.prompt }, set: { if $0 == nil { self.cancel() } })
+    }
 
     @ObservationIgnored private var pendingEngine: (any UploadEnqueuing)?
     @ObservationIgnored private let defaults: UserDefaults
@@ -124,6 +130,17 @@ final class UploadPickerCoordinator {
     nonisolated static func fileSize(of url: URL) -> Int64 {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .totalFileAllocatedSizeKey])
         return Int64(values?.fileSize ?? values?.totalFileAllocatedSize ?? 0)
+    }
+
+    /// A terminal's reported folder always needs confirmation, even without a size warning.
+    @discardableResult
+    func submitFromTerminal(
+        urls: [URL],
+        engine: any UploadEnqueuing,
+        serverName: String? = nil,
+        destination: UploadDestination
+    ) -> Submission {
+        submit(urls: urls, engine: engine, serverName: serverName, destination: destination, alwaysConfirm: true)
     }
 
     /// Captures server, destination and the full selection now. Enqueues at once when nothing needs
@@ -158,7 +175,7 @@ final class UploadPickerCoordinator {
             serverName: name,
             items: items,
             destination: destination,
-            isLargeTransfer: large
+            showsLargeTransferWarning: warn
         )
         return .awaitingConfirmation
     }
@@ -177,7 +194,7 @@ final class UploadPickerCoordinator {
             engine: engine, name: prompt.serverName, items: prompt.items,
             destination: prompt.destination, chosen: chosen
         ) else { return nil }
-        if dontShowAgain && prompt.isLargeTransfer {
+        if dontShowAgain && prompt.showsLargeTransferWarning {
             defaults.set(true, forKey: Self.hideLargeTransferWarningKey)
         }
         self.prompt = nil

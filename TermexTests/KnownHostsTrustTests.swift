@@ -156,12 +156,21 @@ final class KnownHostsTrustTests: XCTestCase {
     func testPromptBelongsToTheWindowThatShowsTheConnection() async throws {
         let container = try makeContainer()
         let coordinator = KnownHostsPromptCoordinator.shared
+        coordinator.registerScene("window-1")
         coordinator.registerScene("window-2")
-        defer { coordinator.unregisterScene("window-2") }
+        defer {
+            coordinator.unregisterScene("window-1")
+            coordinator.unregisterScene("window-2")
+        }
+        @MainActor final class CurrentWindow {
+            var scene = "window-1"
+        }
+        let window = CurrentWindow()
         let attempt = coordinator.connectionAttemptStarted(
             to: [KnownHostEndpointKey(hostname: hostname, port: 22)],
-            scene: { "window-2" }
+            scene: { window.scene }
         )
+        window.scene = "window-2"
 
         var scene: String?
         _ = await check(fingerprint(1), in: container) { _ in

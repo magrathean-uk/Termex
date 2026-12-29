@@ -117,12 +117,36 @@ final class TerminalSceneOwnershipTests: XCTestCase {
         XCTAssertEqual(RootRoutePersistence.load(scene: "B", defaults: adapter).id, other)
     }
 
-    func testSceneFallsBackToLegacyRouteOnlyUntilItLeaves() {
+    func testSceneFallsBackToLegacyRouteOnlyUntilItLeaves() throws {
+        // The key and the payload as version 3.0.0 wrote them, before routes were kept per window. They are
+        // spelled out because installed copies still hold them: do not build them with the current code.
+        let legacyKey = "termex.lastRootRoute"
+        let legacyPayload = """
+        {"kind":"server","id":"6F1C2B7E-3A54-4D0B-9E61-0C8A5D2F7B13",\
+        "serverIDs":["6F1C2B7E-3A54-4D0B-9E61-0C8A5D2F7B13"],"updatedAt":799200000.5}
+        """
+        let legacyServer = try XCTUnwrap(UUID(uuidString: "6F1C2B7E-3A54-4D0B-9E61-0C8A5D2F7B13"))
         let store = Store()
         let adapter = store.adapter
-        RootRoutePersistence.save(.server(server), defaults: adapter)
-        XCTAssertEqual(RootRoutePersistence.load(scene: "A", defaults: adapter).id, server)
+        RootRoutePersistence.save(.server(other), scene: "B", defaults: adapter)
+        let savedScenes = store.strings
+        store.strings[legacyKey] = legacyPayload
+
+        XCTAssertEqual(
+            RootRoutePersistence.load(scene: "A", defaults: adapter),
+            PersistedRootRoute(
+                kind: .server,
+                id: legacyServer,
+                serverIDs: [legacyServer],
+                updatedAt: Date(timeIntervalSinceReferenceDate: 799_200_000.5)
+            )
+        )
+        XCTAssertEqual(RootRoutePersistence.load(scene: "B", defaults: adapter).id, other)
+
         RootRoutePersistence.clear(scene: "A", defaults: adapter)
-        XCTAssertEqual(RootRoutePersistence.load(scene: "A", defaults: adapter).kind, .none)
+        XCTAssertEqual(RootRoutePersistence.load(scene: "A", defaults: adapter), .none)
+        XCTAssertEqual(RootRoutePersistence.load(scene: "C", defaults: adapter), .none)
+        XCTAssertEqual(RootRoutePersistence.load(scene: "B", defaults: adapter).id, other)
+        XCTAssertEqual(store.strings, savedScenes)
     }
 }

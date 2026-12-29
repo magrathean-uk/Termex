@@ -6,10 +6,12 @@ import UIKit
 @testable import SwiftTerm
 
 // Termex: covers the suspend/resume/dispose hooks and the bounded display queue.
+// A display link keeps its view alive until the view is closed, so every test closes its view as soon as it has it.
 @MainActor
 @Suite struct TermexRenderLifecycleTests {
     @Test func suspendPausesLinkAndResumeIsIdempotent() {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         #expect(!view.termexRenderingSuspended)
 
         view.termexSetRenderingSuspended(true)
@@ -33,8 +35,38 @@ import UIKit
         #endif
     }
 
+    /// The way every test here handles its view, also when it throws on the way.
+    @Test func closedViewsAreReleasedAlsoAfterAFailedSetup() async {
+        struct SetupError: Error {}
+        final class Released { weak var view: TerminalView? }
+        var views: [Released] = []
+        func useView(failing: Bool) throws {
+            let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+            defer { view.updateUiClosed() }
+            let released = Released()
+            released.view = view
+            views.append(released)
+            view.feed(text: "output")
+            if failing { throw SetupError() }
+        }
+
+        // Not here directly: `autoreleasepool` is not available in an async function.
+        func useViews() {
+            for failing in [false, true, false] {
+                autoreleasepool { _ = try? useView(failing: failing) }
+            }
+        }
+        useViews()
+
+        #expect(views.count == 3)
+        // The delayed redraw may still hold them for a moment.
+        await waitUntil { views.allSatisfy { $0.view == nil } }
+        #expect(views.allSatisfy { $0.view == nil })
+    }
+
     @Test func heavyOutputKeepsOneDisplayRequestPending() async {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         for _ in 0..<5_000 {
             view.queuePendingDisplay()
         }
@@ -52,6 +84,7 @@ import UIKit
 
     @Test func appActivityIsStillFollowedAfterASuspend() async {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         view.textBlinkApplicationActive = true
 
         NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
@@ -68,8 +101,8 @@ import UIKit
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func frameFailuresInTheBackgroundDoNotEndMetal() throws {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
-        try view.setUseMetal(true)
         defer { view.updateUiClosed() }
+        try view.setUseMetal(true)
         let report = MetalRendererRecoveryReport(reason: .activeFrame,
                                                  failureDuration: 0,
                                                  commandBufferStatus: .error,
@@ -93,8 +126,8 @@ import UIKit
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func changedRowsAreKeptWhileDrawingIsPaused() throws {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
-        try view.setUseMetal(true)
         defer { view.updateUiClosed() }
+        try view.setUseMetal(true)
         let renderer = try #require(view.metalRenderer)
         let metalView = try #require(view.metalView)
         view.textBlinkApplicationActive = false

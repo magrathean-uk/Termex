@@ -8,8 +8,33 @@ final class CertificateImportViewModel {
     var name: String = ""
     var certText: String = ""
     var errorMessage: String?
+    /// A file was read, but its text is not in the form yet. Saving now would save the older text. Not observed:
+    /// it changes before the picker has gone, when a new drawing of the form can close the form's sheet.
+    @ObservationIgnored private(set) var isFilePending = false
+    @ObservationIgnored private var fileGeneration = 0
+    @ObservationIgnored private let updateDelay: PickedFileUpdate.Delay
+
+    init(updateDelay: @escaping PickedFileUpdate.Delay = PickedFileUpdate.afterPickerDismissal) {
+        self.updateDelay = updateDelay
+    }
+
+    /// Drops a file whose text is not in the form yet: a newer one was picked, or the form is closing.
+    func discardPendingFile() {
+        fileGeneration += 1
+        isFilePending = false
+    }
+
+    /// What the file picker returned. A failure is shown and leaves the draft as it is.
+    func filePicked(_ result: Result<[URL], any Error>) {
+        do {
+            if let url = try PickedFile.url(from: result) { loadFile(url: url) }
+        } catch {
+            errorMessage = UserFacingMessage.certificateImport(error)
+        }
+    }
 
     func loadFile(url: URL) {
+        discardPendingFile()
         Log.certImport.debug(" loadFile called for \(url.lastPathComponent)")
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -39,15 +64,19 @@ final class CertificateImportViewModel {
         let fileName = url.deletingPathExtension().lastPathComponent
         Log.certImport.debug(" scheduling property update for text length=\(text.count)")
 
-        // Delay property updates to avoid SwiftUI sheet dismissal bug
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            Log.certImport.debug(" executing delayed property update")
-            self?.certText = text
-            if self?.name.isEmpty == true {
-                self?.name = fileName
-            }
-            self?.errorMessage = nil
-            Log.certImport.debug(" SUCCESS - loaded cert")
+        // Delay updates to avoid SwiftUI dismissing the nested import sheet after file selection.
+        let generation = fileGeneration
+        let draft = certText
+        isFilePending = true
+        updateDelay { [weak self] in
+            guard let self, self.fileGeneration == generation else { return }
+            isFilePending = false
+            // Text that the user has changed meanwhile is newer than the file.
+            guard certText == draft else { return }
+            certText = text
+            if name.isEmpty { name = fileName }
+            errorMessage = nil
+            Log.certImport.debug(" SUCCESS - loaded text length=\(text.count)")
         }
     }
 }
@@ -159,8 +188,9 @@ struct CertificatesView: View {
                         if isAttached(cert) {
                             StatusBadge(text: "Attached", color: .blue)
                         }
-                        if !cert.principals.isEmpty {
-                            Text("Principals: \(cert.principals.joined(separator: ", "))")
+                        let principals = cert.principals
+                        if !principals.isEmpty {
+                            Text("Principals: \(principals.joined(separator: ", "))")
                                 .font(TermexDesign.Typography.chromeMeta)
                                 .foregroundStyle(.secondary)
                         }
@@ -293,13 +323,13 @@ struct CertificateImportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case let .success(urls) = result, let url = urls.first {
-                viewModel.loadFile(url: url)
-            }
+            viewModel.filePicked(result)
         }
+        .onDisappear { viewModel.discardPendingFile() }
     }
 
     private func save() {
+        guard !viewModel.isFilePending else { return }
         Log.certImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.certText.trimmingCharacters(in: .whitespacesAndNewlines)

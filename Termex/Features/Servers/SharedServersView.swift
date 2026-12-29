@@ -2,7 +2,6 @@ import SwiftData
 import SwiftUI
 
 struct SharedServersView: View {
-    @Environment(\.modelContext) private var modelContext
     @State private var discovery = SharedServerDiscovery()
     @State private var seedToSave: ServerDraftSeed?
     @Query(sort: \ServerProfile.name) private var savedServers: [ServerProfile]

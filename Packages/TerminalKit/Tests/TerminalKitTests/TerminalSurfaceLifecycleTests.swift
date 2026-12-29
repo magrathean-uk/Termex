@@ -97,6 +97,28 @@ final class TerminalSurfaceLifecycleTests: XCTestCase {
         XCTAssertEqual(loops.map(\.finalizeEvents), [1, 1, 1, 1, 1])
     }
 
+    func testDetachFinalisesOnlyTheOutgoingRendererAndAllowsAnother() {
+        let lifecycle = TerminalSurfaceLifecycle()
+        let first = FakeRenderLoop()
+        lifecycle.attach(first)
+        lifecycle.setPresented(false)
+        XCTAssertEqual(first.finalizeEvents, 0)
+
+        lifecycle.detach()
+        lifecycle.detach()
+        XCTAssertEqual(first.finalizeEvents, 1)
+        XCTAssertEqual(lifecycle.state, .temporarilyHidden)
+
+        let second = FakeRenderLoop()
+        lifecycle.attach(second)
+        XCTAssertTrue(second.suspended)
+        XCTAssertTrue(lifecycle.dispose())
+        lifecycle.detach()
+        XCTAssertFalse(lifecycle.dispose())
+        XCTAssertEqual(first.finalizeEvents, 1)
+        XCTAssertEqual(second.finalizeEvents, 1)
+    }
+
     func testAttachingToHiddenOrDisposedSurfaceAppliesCurrentState() {
         let hidden = TerminalSurfaceLifecycle()
         hidden.setPresented(false)

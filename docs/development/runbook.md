@@ -64,11 +64,11 @@ After a change to a script in `scripts/`, run the test beside it. They use stand
 
 ## Code scanning
 
-`.github/workflows/codeql.yml` scans every pull request, `main` and once a week. The Swift part runs on GitHub's `xcode-27` machines and builds the app with the Xcode that `DEVELOPER_DIR` names there; raise that path when the project needs a newer one. It builds without `sandbox-exec` and leaves out the Metal shaders, because the scanner can start neither the sandbox nor the Metal compiler. GitHub's own setup of the code scanning stays switched off in the repository settings: it runs an older Xcode, and GitHub refuses the results of this file while it is on.
+`.github/workflows/codeql.yml` scans every pull request, `main` and once a week. On a pull request, the Swift part is skipped when every changed file is on the list of paths in the `changes` job, such as `docs/` and `scripts/`. Take a path off that list when the app build starts to read it. The Swift part runs on GitHub's `xcode-27` machines and builds the app with the Xcode that `DEVELOPER_DIR` names there; raise that path when the project needs a newer one. It builds without `sandbox-exec` and leaves out the Metal shaders, because the scanner can start neither the sandbox nor the Metal compiler. GitHub's own setup of the code scanning stays switched off in the repository settings: it runs an older Xcode, and GitHub refuses the results of this file while it is on.
 
 ## Full feature gate
 
-`scripts/run_full_feature_gate.sh` runs the package tests, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
+`scripts/run_full_feature_gate.sh` runs the tests of all six packages above, the app tests, the interface tests and the live tests on virtual machines. It needs the environment file and the prepared machines below.
 
 - `TERMEX_SWIFTPM_BUILD_ROOT` and `TERMEX_SWIFTPM_CACHE_PATH` set the SwiftPM folders. The defaults are next to `SWIFTPM_SHARED_CACHE`. `TERMEX_SWIFTPM_JOBS` sets the number of jobs (4 by default).
 - The gate runs every interface test that is not in a list in `scripts/ui_test_common.sh`, so a new test is covered by default. It stops when a test skips itself without a server and is in no list.
@@ -136,9 +136,11 @@ TERMEX_VM_ROOT=/absolute/path/to/termex-vms TERMEX_VM_LIST="debian fedora alma o
   scripts/bootstrap_vm_fixtures.sh
 ```
 
-`scripts/preflight_vm_fixtures.sh` checks the machines without starting them. The machines keep their Colima and Docker state in `COLIMA_HOME` and `DOCKER_CONFIG`, which must be set.
+`scripts/preflight_vm_fixtures.sh` checks the machines without starting them. The machines keep their Colima and Docker state in `COLIMA_HOME` and `DOCKER_CONFIG`, which must be set. If preflight reports outdated generated assets, regenerate the affected fixtures with the generator's `--generate-only` and `--vm-list` flags. Shared fixture repair preserves the other machines' logins. Existing Docker images and containers with an outdated generation are kept for you to review and refresh in the routed Docker environment.
 
-The live file transfer tests run as part of the full gate. `swift test --package-path Packages/SSHCore --filter LiveSFTPIntegrationTests` skips them when the server settings are not exported.
+The full gate uses the same login matrix for UI and live file transfer tests. Set `TERMEX_VM_LOGIN_JSON` to use a file other than `login.json` under `TERMEX_VM_ROOT`. The VM UI runner passes each machine's settings directly to Xcode and leaves the standalone live UI fixture file intact.
+
+`swift test --package-path Packages/SSHCore --force-resolved-versions --filter LiveSFTPIntegrationTests` skips live file transfer tests when the server settings are not exported.
 
 ## Screenshots
 
@@ -172,14 +174,14 @@ If releases are still made with an administrator's key, create that smaller key 
    scripts/release_to_asc.sh --skip-upload
    ```
 
-   A build that passes the checks stays in a new folder under `~/Library/Developer/Termex/Releases`, or under `TERMEX_RELEASE_DIR`. Keep the archive: it holds the crash symbols. `--archive-path`, `--export-path` and `--ipa-path` choose other places. The file `.ipa.source` next to the build names its commit. Do not upload a build whose record says `state modified`.
+   A build that passes the checks stays in a new folder under `~/Library/Developer/Termex/Releases`, or under `TERMEX_RELEASE_DIR`. Keep the archive: it holds the crash symbols. `--archive-path`, `--export-path` and `--ipa-path` choose other places. The file `.ipa.source` next to the build names its commit. The script never replaces an existing one: it stops before the build, or keeps the new build and prints the lines when one appears meanwhile. Do not upload a build whose record says `state modified`.
 5. Upload that file, and wait until App Store Connect reports the build as `VALID`. `scripts/release_to_asc.sh --upload-ipa "$IPA" --skip-metadata-sync` checks the commit record first; the direct command does not:
 
    ```bash
    asc builds upload --app "$APP_ID" --platform IOS --ipa "$IPA" --version "$VERSION" --build-number "$BUILD" --checksum
    ```
 
-   Without `--skip-metadata-sync`, the script sends the store text after the upload has succeeded, for every locale folder of the version, and it fails when App Store Connect refuses a text.
+   Without `--skip-metadata-sync`, the script sends the store text after the upload has succeeded, for every locale folder of the version, and it fails when App Store Connect refuses a text. A retry that sends metadata also requires the current checkout to be clean and its commit to be on the remote `main` branch.
 6. Create the store version if it does not exist, apply the text with `asc localizations update` and `asc review details-update`, and attach the build with `asc versions attach-build`.
 
    Before step 4, settle the export classification if `docs/legal` does not hold it yet, because the archive carries the setting with it. `ITSAppUsesNonExemptEncryption` in `Termex/Resources/Termex-Info.plist` is false and the repository gives no reason. Have the classification checked, record the answer and its reason in `docs/legal`, and change the setting only if the answer is not "exempt". A build that was archived before such a change has to be archived and uploaded again. Use this record:

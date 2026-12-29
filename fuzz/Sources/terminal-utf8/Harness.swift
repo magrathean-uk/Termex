@@ -6,6 +6,7 @@
 //   - decoding is independent of chunking: decode(all)+flush == concat(decode(chunk_i))+flush
 //   - the decoder always emits valid UTF-8, and is the identity on input that already is valid UTF-8
 //   - ANSITextSanitizer output never contains ESC (0x1B), is never longer than its input and is idempotent
+//   - paste filtering also removes C0 (except tab and line endings), DEL and UTF-8-encoded C1 controls
 //   - BracketedPaste.wrap output is exactly start + sanitised payload + end, and the payload never contains the
 //     end sequence (a paste cannot close the bracket early)
 //   - TerminalLinkPolicy only returns .open for http/https and never a URL with a scheme outside its list
@@ -43,11 +44,25 @@ public func fuzzOneInput(_ data: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
     if stripped.contains(0x1B) { fatalError("sanitiser output still contains ESC") }
     if stripped.count > stream.count { fatalError("sanitiser output longer than input") }
     if ANSITextSanitizer.stripEscapeSequences(from: stripped[...]) != stripped { fatalError("sanitiser not idempotent") }
-    if PasteSanitizer.sanitize(stream[...]) != stripped { fatalError("PasteSanitizer differs from ANSITextSanitizer") }
+    let pasteBytes = PasteSanitizer.sanitize(stream[...])
+    let expectedPaste = stripped.indices.compactMap { index -> UInt8? in
+        let byte = stripped[index]
+        switch byte {
+        case 0x00...0x08, 0x0B, 0x0C, 0x0E...0x1F, 0x7F:
+            return nil
+        case 0xC2 where index + 1 < stripped.endIndex && (0x80...0x9F).contains(stripped[index + 1]):
+            return nil
+        case 0x80...0x9F where index > stripped.startIndex && stripped[index - 1] == 0xC2:
+            return nil
+        default:
+            return byte
+        }
+    }
+    if pasteBytes != expectedPaste { fatalError("PasteSanitizer did not preserve exactly the allowed bytes") }
 
     // Bracketed paste.
     let wrapped = BracketedPaste.wrap(stream[...])
-    let expected = BracketedPaste.startSequence + stripped + BracketedPaste.endSequence
+    let expected = BracketedPaste.startSequence + pasteBytes + BracketedPaste.endSequence
     if wrapped != expected { fatalError("bracketed paste framing differs from start + payload + end") }
     let payload = wrapped.dropFirst(BracketedPaste.startSequence.count).dropLast(BracketedPaste.endSequence.count)
     if payload.count >= BracketedPaste.endSequence.count {

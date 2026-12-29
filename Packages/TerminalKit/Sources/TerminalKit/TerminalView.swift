@@ -95,79 +95,6 @@ final class PasteSafeTerminalView: TerminalView {
     }
 }
 
-private struct TranscriptBuffer {
-    private var chunks: [Data] = []
-    private var startIndex = 0
-    private(set) var byteCount = 0
-    /// Bytes trimmed off the front so far; keeps offsets stable as old output is dropped.
-    private(set) var droppedBytes = 0
-    private let maxBytes: Int
-    private let trimSlackBytes: Int
-
-    init(maxBytes: Int, trimSlackBytes: Int) {
-        self.maxBytes = maxBytes
-        self.trimSlackBytes = trimSlackBytes
-    }
-
-    var isEmpty: Bool {
-        byteCount == 0
-    }
-
-    var storedChunks: ArraySlice<Data> {
-        chunks[startIndex...]
-    }
-
-    mutating func append(_ data: Data) {
-        guard !data.isEmpty else { return }
-        chunks.append(data)
-        byteCount += data.count
-        trimIfNeeded()
-    }
-
-    /// Absolute offset just past the newest byte.
-    var endOffset: Int { droppedBytes + byteCount }
-
-    /// A cheap copy-on-write copy for background work, of the chunks that hold anything past `offset`.
-    func snapshot(from offset: Int) -> TranscriptSnapshot {
-        var first = chunks.endIndex
-        var firstOffset = endOffset
-        while first > startIndex, firstOffset > offset {
-            first -= 1
-            firstOffset -= chunks[first].count
-        }
-        return TranscriptSnapshot(chunks: Array(chunks[first...]), startOffset: firstOffset, historyStart: droppedBytes)
-    }
-
-    mutating func removeAll(keepingCapacity: Bool) {
-        droppedBytes += byteCount
-        chunks.removeAll(keepingCapacity: keepingCapacity)
-        startIndex = 0
-        byteCount = 0
-    }
-
-    func flattenedData() -> Data {
-        var transcript = Data(capacity: byteCount)
-        for chunk in storedChunks {
-            transcript.append(chunk)
-        }
-        return transcript
-    }
-
-    private mutating func trimIfNeeded() {
-        guard byteCount > maxBytes else { return }
-        let retainedCount = maxBytes - trimSlackBytes
-        while byteCount > retainedCount, startIndex < chunks.count {
-            byteCount -= chunks[startIndex].count
-            droppedBytes += chunks[startIndex].count
-            startIndex += 1
-        }
-        if startIndex > 128, startIndex * 2 > chunks.count {
-            chunks.removeFirst(startIndex)
-            startIndex = 0
-        }
-    }
-}
-
 private struct TerminalViewConfiguration {
     let delegateID: ObjectIdentifier
     let fontName: String
@@ -219,6 +146,8 @@ public final class TerminalController {
     /// Transcript end offset covered by the published results, 0 before the first ones.
     @ObservationIgnored
     private var indexedThroughOffset = 0
+    @ObservationIgnored
+    private var indexedHistoryStart: Int?
     /// Longest a live-output refresh waits, regardless of how much output keeps arriving.
     @ObservationIgnored
     private let searchRefreshInterval: TimeInterval = 0.5
@@ -540,11 +469,17 @@ public final class TerminalController {
             }
             guard !Task.isCancelled, let self, token == self.searchToken, let searcher = self.searcher else { return }
             // Bounded (at most the history limit) and copy-on-write; splitting, folding and matching
-            // happen off the main actor. After the first pass it holds only what is new.
-            let snapshot = self.transcript.snapshot(from: self.indexedThroughOffset)
+            // happen off the main actor. Appends hold only what is new until the history is trimmed.
+            let snapshot = self.transcript.searchSnapshot(
+                indexedThrough: self.indexedThroughOffset,
+                indexedHistoryStart: self.indexedHistoryStart
+            )
+            // Output may arrive while the searcher runs. Only count bytes in this snapshot.
+            let snapshotEnd = self.transcript.endOffset
             guard let results = try? await searcher.update(with: snapshot),
                   !Task.isCancelled, token == self.searchToken else { return }
-            self.publishSearchResults(results, indexedThrough: snapshot.endOffset)
+            self.indexedHistoryStart = snapshot.historyStart
+            self.publishSearchResults(results, indexedThrough: snapshotEnd)
         }
     }
 
@@ -648,6 +583,7 @@ public final class TerminalController {
         searchToken += 1
         searcher = nil
         indexedThroughOffset = 0
+        indexedHistoryStart = nil
         searchState = .idle
         currentSearchResults = []
         olderSearchMatchCount = 0
@@ -776,7 +712,9 @@ public final class TerminalController {
     }
 
     private func feedLocalControl(_ bytes: [UInt8]) {
-        forwardToEmulator(bytes: bytes[bytes.startIndex...])
+        // Local controls are complete ASCII sequences. The remote stream may still
+        // owe continuation bytes for a character that started before this action.
+        show(bytes)
     }
 
     private func feedToEmulatorOnly(_ bytes: [UInt8]) {
@@ -799,7 +737,7 @@ public final class TerminalController {
         rendererStatus = rendererTracker.status
         resetSearch()
         // Release the outgoing view's display link (it retains the view) before dropping it.
-        terminalView?.finalizeRendering()
+        surfaceLifecycle.detach()
         terminalView?.removeFromSuperview()
         terminalView = nil
         osc7ReportBase += osc7Parser.reportCount

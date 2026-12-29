@@ -626,10 +626,26 @@ struct DisconnectButton<Label: View>: View {
 }
 
 extension View {
+    /// Asks which session to end by name, for a question that is not shown at the session's own button.
+    func disconnectConfirmation(
+        for question: Binding<DisconnectQuestion?>,
+        action: @escaping (DisconnectQuestion) -> Void
+    ) -> some View {
+        disconnectConfirmation(
+            for: question,
+            title: question.wrappedValue.map { "Disconnect \($0.serverName)?" } ?? "Disconnect?",
+            action: action
+        )
+    }
+
     /// Asks while `value` is set, and hands it to `action` when the answer is yes.
-    func disconnectConfirmation<Value>(for value: Binding<Value?>, action: @escaping (Value) -> Void) -> some View {
+    func disconnectConfirmation<Value>(
+        for value: Binding<Value?>,
+        title: String = "Disconnect?",
+        action: @escaping (Value) -> Void
+    ) -> some View {
         confirmationDialog(
-            "Disconnect?",
+            title,
             isPresented: Binding(
                 get: { value.wrappedValue != nil },
                 set: { if !$0 { value.wrappedValue = nil } }

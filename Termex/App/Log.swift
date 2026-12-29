@@ -63,12 +63,12 @@ enum Log {
 
     /// Returns when every line that was logged before the call is in the file: the queue writes
     /// them one after the other.
-    static func flushMirroredLogs() throws {
+    static func flushMirroredLogs(at fileURL: URL = liveLogFileURL) throws {
         var flushError: Error?
         mirrorQueue.sync {
             do {
                 try FileManager.default.createDirectory(
-                    at: liveLogFileURL.deletingLastPathComponent(),
+                    at: fileURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
             } catch {
@@ -112,12 +112,13 @@ enum Log {
         }
     }
 
-    private static func mirror(category: String, level: String, message: String, serverID: UUID?) {
+    static func mirror(
+        category: String, level: String, message: String, serverID: UUID?, at fileURL: URL = liveLogFileURL
+    ) {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let serverFragment = serverID?.uuidString ?? "-"
         let line = "[\(timestamp)] [\(level.uppercased())] [\(category)] [server:\(serverFragment)] \(message)\n"
         let lineData = Data(line.utf8)
-        let fileURL = liveLogFileURL
 
         mirrorQueue.async {
             do {
@@ -151,9 +152,12 @@ enum Log {
     /// The end of the log, from the start of a line. A cut inside a line would leave text without
     /// its server, and one inside a character leaves bytes that are no text.
     static func newestLines(of data: Data, limit: Int) -> Data {
+        guard limit > 0 else { return Data() }
         guard data.count > limit else { return data }
         let tail = data.suffix(limit)
-        guard let lineEnd = tail.firstIndex(of: UInt8(ascii: "\n")) else { return Data() }
+        let newline = UInt8(ascii: "\n")
+        if data[data.index(before: tail.startIndex)] == newline { return Data(tail) }
+        guard let lineEnd = tail.firstIndex(of: newline) else { return Data() }
         return Data(tail[tail.index(after: lineEnd)...])
     }
 

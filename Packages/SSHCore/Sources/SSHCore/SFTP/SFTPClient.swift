@@ -91,6 +91,12 @@ public struct SFTPClient: Sendable {
     /// (CLOSE, REMOVE). The packets are still sent; only the wait is bounded,
     /// so a stalled SFTP subsystem cannot hold the caller forever.
     public var cleanupTimeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds
+    /// Called after each read of a file on this device that is checked again. For tests.
+    var onVerificationRead: @Sendable () -> Void = {}
+    /// Called when a single upload digest is finalized. For tests.
+    var onUploadDigestFinalized: @Sendable () -> Void = {}
+    /// Removes an item from private folder staging. Overridden for filesystem error tests.
+    var removeStagedItem: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
     /// Files and folders of one folder transfer that are handled at once.
     static let folderItemsAtOnce = 8
     /// Shared by the files of one folder transfer; nil for a single file.
@@ -113,6 +119,25 @@ public struct SFTPClient: Sendable {
         overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
+        var hasher = SHA256()
+        try await uploadFile(
+            localURL: localURL, remotePath: remotePath, chunkSize: chunkSize, inFlightWindow: inFlightWindow,
+            overwrite: overwrite, onChunk: { hasher.update(data: $0) }, progress: progress
+        )
+        let hash = hasher.finalize().hexString
+        onUploadDigestFinalized()
+        return hash
+    }
+
+    private func uploadFile(
+        localURL: URL,
+        remotePath: String,
+        chunkSize: Int,
+        inFlightWindow: Int = Self.defaultInFlightWindow,
+        overwrite: Bool,
+        onChunk: (Data) -> Void = { _ in },
+        progress: @Sendable (Progress) -> Void
+    ) async throws {
         // Local file first: a failure here must not leave a remote handle open.
         let file = try FileHandle(forReadingFrom: localURL)
         let total: UInt64
@@ -128,7 +153,6 @@ public struct SFTPClient: Sendable {
             try? file.close()
             throw error
         }
-        var hasher = SHA256()
         var offset: UInt64 = 0
         var closedHandle = false
 
@@ -142,7 +166,7 @@ public struct SFTPClient: Sendable {
                     if chunk.isEmpty { break }
                     let chunkOffset = offset
                     offset += UInt64(chunk.count)
-                    hasher.update(data: chunk)
+                    onChunk(chunk)
                     group.addTask {
                         try await write(to: handle, offset: chunkOffset, data: chunk)
                     }
@@ -162,7 +186,6 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             try await moveIntoPlace(tmpPath, remotePath: remotePath, target: target)
-            return hasher.finalize().hexString
         } catch {
             try? file.close()
             if !closedHandle {
@@ -239,6 +262,11 @@ public struct SFTPClient: Sendable {
 
                 while true {
                     try Task.checkCancellation()
+                    // A write acknowledged beyond a gap still occupies a slot
+                    // until the contiguous resume offset catches up to it.
+                    while inFlight + ackedChunks.count >= window {
+                        try await drainOne()
+                    }
                     let chunk = try file.read(upToCount: chunkSize) ?? Data()
                     if chunk.isEmpty { break }
                     let chunkOffset = readOffset
@@ -248,9 +276,6 @@ public struct SFTPClient: Sendable {
                         return (chunkOffset, chunk.count)
                     }
                     inFlight += 1
-                    if inFlight >= window {
-                        try await drainOne()
-                    }
                 }
                 while inFlight > 0 {
                     try await drainOne()
@@ -259,10 +284,13 @@ public struct SFTPClient: Sendable {
             try? file.close()
             try await session.close(handle: handle)
             closedHandle = true
+            // Before the rename, because a cancelled or failed read must not
+            // report a failure for an upload that is already in place.
+            let hash = try hashLocalFile(localURL)
             if renameToFinal {
                 try await moveIntoPlace(temporaryRemotePath, remotePath: remotePath, target: target)
             }
-            return try hashLocalFile(localURL)
+            return hash
         } catch {
             try? file.close()
             if !closedHandle {
@@ -608,7 +636,6 @@ public struct SFTPClient: Sendable {
             try file.close()
             try await session.close(handle: handle)
             closedHandle = true
-            try Task.checkCancellation()
             let hash = try hashLocalFile(temporaryLocalURL)
             return StagedDownload(sha256: hash, resumedOffset: startOffset)
         } catch {
@@ -734,7 +761,8 @@ public struct SFTPClient: Sendable {
         overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> SFTPFolderTransferResult {
-        let total = try localDirectoryByteCount(localURL)
+        let items = try localFolderItems(localURL)
+        let total = try items.reduce(UInt64(0)) { try $1.kind == .file ? $0 + localByteCount($1.url) : $0 }
         var files: [FolderUpload] = []
         var skipped: [SFTPFolderTransferResult.SkippedItem] = []
         var failed: [SFTPFolderTransferResult.FailedItem] = []
@@ -742,23 +770,28 @@ public struct SFTPClient: Sendable {
         try await ensureRemoteDirectory(remotePath)
 
         // Folders first and in order, because the files need them.
-        for itemURL in try localDirectoryItems(localURL) {
+        for item in items {
             try Task.checkCancellation()
-            let relative = relativePath(of: itemURL, root: localURL)
+            let relative = relativePath(of: item.url, root: localURL)
             guard !relative.isEmpty, !missingFolders.contains(where: { relative.hasPrefix($0) }) else { continue }
             let destination = join(remoteDirectory: remotePath, name: relative)
-            let values = try itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
-            if values.isDirectory == true {
+            switch item.kind {
+            case .folder(let listingError):
                 do {
                     try await ensureRemoteDirectory(destination)
+                    if let listingError {
+                        failed.append(.init(path: relative, message: listingError))
+                    }
                 } catch where !Task.isCancelled && Self.concernsOneItem(error) {
                     failed.append(.init(path: relative, message: error.localizedDescription))
                     missingFolders.append(relative + "/")
                 }
-            } else if values.isRegularFile == true {
-                files.append(FolderUpload(order: files.count, relative: relative, local: itemURL, remote: destination))
-            } else {
-                skipped.append(.init(path: relative, reason: values.isSymbolicLink == true ? .symbolicLink : .unknownType))
+            case .file:
+                files.append(FolderUpload(order: files.count, relative: relative, local: item.url, remote: destination))
+            case .symbolicLink:
+                skipped.append(.init(path: relative, reason: .symbolicLink))
+            case .unknown:
+                skipped.append(.init(path: relative, reason: .unknownType))
             }
         }
 
@@ -770,7 +803,7 @@ public struct SFTPClient: Sendable {
             atOnce: Self.folderItemsAtOnce,
             run: { file -> FolderUploadOutcome in
                 do {
-                    try await client.upload(
+                    try await client.uploadFile(
                         localURL: file.local,
                         remotePath: file.remote,
                         chunkSize: chunkSize,
@@ -816,8 +849,9 @@ public struct SFTPClient: Sendable {
     /// that the server names, so that another run into the same folder goes on
     /// with what is missing or has changed.
     ///
-    /// `removesOtherItems` is for a folder that holds nothing but this download. What
-    /// an earlier run brought and this one did not find or copy is deleted at the end.
+    /// `removesOtherItems` is for a folder that holds nothing but this download. Copies
+    /// whose types changed are removed before retrying them, and unused copies are removed at the end.
+    /// A removal failure ends the transfer so the caller cannot publish stale staged files.
     ///
     /// The size of the folder is not known before its end, so `progress`
     /// reports a total of 0 until then.
@@ -867,6 +901,11 @@ public struct SFTPClient: Sendable {
             items(of: root, order: [], in: localURL),
             atOnce: Self.folderItemsAtOnce,
             run: { item -> FolderDownloadOutcome in
+                if removesOtherItems {
+                    // A type conflict is in a private staging folder. A failed
+                    // removal must stop the whole download, not count as a skipped item.
+                    try client.prepareStagedItem(item)
+                }
                 do {
                     if item.entry.isDirectory {
                         let listing = try await client.folderListing(item.entry.path)
@@ -876,7 +915,6 @@ public struct SFTPClient: Sendable {
                     let hash: String
                     if Self.isUnchangedCopy(item.local, of: item.entry.attrs) {
                         // An interrupted run of the same folder has this file already.
-                        try Task.checkCancellation()
                         hash = try client.hashLocalFile(item.local)
                     } else {
                         hash = try await client.download(
@@ -921,7 +959,12 @@ public struct SFTPClient: Sendable {
 
         if removesOtherItems {
             for path in try FileManager.default.subpathsOfDirectory(atPath: localURL.path) where !arrived.contains(path) {
-                try? FileManager.default.removeItem(at: localURL.appendingPathComponent(path))
+                try Task.checkCancellation()
+                do {
+                    try removeStagedItem(localURL.appendingPathComponent(path))
+                } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                    // Removing a directory already removed its unneeded descendants.
+                }
             }
         }
         let bytes = counter.bytes
@@ -954,6 +997,32 @@ public struct SFTPClient: Sendable {
         case listed(FolderDownload, FolderListing)
         case copied(FolderDownload, bytes: UInt64, hash: String)
         case failed(FolderDownload, message: String)
+    }
+
+    private func prepareStagedItem(_ item: FolderDownload) throws {
+        let expected: FileAttributeType = item.entry.isDirectory ? .typeDirectory : .typeRegular
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: item.local.path)
+            if attributes[.type] as? FileAttributeType != expected {
+                try removeStagedItem(item.local)
+            }
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // Nothing at this path needs to be replaced before the download.
+        }
+    }
+
+    /// One item of a folder on this device.
+    private struct LocalFolderItem {
+        enum Kind: Equatable {
+            /// `listingError` says why its contents are unknown.
+            case folder(listingError: String?)
+            case file
+            case symbolicLink
+            case unknown
+        }
+
+        let url: URL
+        let kind: Kind
     }
 
     private struct FolderUpload: Sendable {
@@ -1119,37 +1188,37 @@ public struct SFTPClient: Sendable {
         }
     }
 
-    private func localDirectoryByteCount(_ url: URL) throws -> UInt64 {
-        var total: UInt64 = 0
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        ) else {
-            return 0
+    /// What `folder` holds, each folder before its own contents. A folder inside it that cannot be listed
+    /// carries the reason, so that nobody takes it for an empty one. Throws when `folder` itself cannot be listed.
+    private func localFolderItems(_ folder: URL) throws -> [LocalFolderItem] {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        var items: [LocalFolderItem] = []
+        func contents(of folder: URL) throws -> [URL] {
+            try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
         }
-        for case let itemURL as URL in enumerator {
-            let values = try itemURL.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                total += try localByteCount(itemURL)
+        func add(_ urls: [URL]) throws {
+            for url in urls {
+                try Task.checkCancellation()
+                let values = try url.resourceValues(forKeys: keys)
+                guard values.isDirectory == true else {
+                    let kind: LocalFolderItem.Kind = values.isRegularFile == true ? .file
+                        : values.isSymbolicLink == true ? .symbolicLink : .unknown
+                    items.append(LocalFolderItem(url: url, kind: kind))
+                    continue
+                }
+                let children: [URL]
+                do {
+                    children = try contents(of: url)
+                } catch {
+                    items.append(LocalFolderItem(url: url, kind: .folder(listingError: error.localizedDescription)))
+                    continue
+                }
+                items.append(LocalFolderItem(url: url, kind: .folder(listingError: nil)))
+                try add(children)
             }
         }
-        return total
-    }
-
-    private func localDirectoryItems(_ url: URL) throws -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: []
-        ) else {
-            return []
-        }
-        var urls: [URL] = []
-        for case let itemURL as URL in enumerator {
-            urls.append(itemURL)
-        }
-        return urls
+        try add(contents(of: folder))
+        return items
     }
 
     private func relativePath(of url: URL, root: URL) -> String {
@@ -1184,13 +1253,17 @@ public struct SFTPClient: Sendable {
         return 0
     }
 
+    /// Reading a large file again can take long, so this stops between two reads
+    /// when the transfer is cancelled. Call it only before anything is final.
     private func hashLocalFile(_ url: URL) throws -> String {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var hasher = SHA256()
         while true {
+            try Task.checkCancellation()
             let chunk = try file.read(upToCount: Self.defaultChunkSize) ?? Data()
             if chunk.isEmpty { break }
+            onVerificationRead()
             hasher.update(data: chunk)
         }
         return hasher.finalize().hexString

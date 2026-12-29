@@ -64,20 +64,20 @@ public struct SFTPFolderTransferResult: Equatable, Sendable {
     public var leftOutSummary: String? {
         var sentences: [String] = []
         if let first = failed.first {
-            sentences.append("Could not copy \(Self.count(failed.count, "item")): \(Self.names(failed.map(\.path))).")
+            sentences.append("Could not copy \(Self.count(failed.count, "item")): \(Self.names(failed.lazy.map(\.path))).")
             sentences.append(first.message.hasSuffix(".") ? first.message : first.message + ".")
         }
         let links = skipped.filter { $0.reason == .symbolicLink }
         if !links.isEmpty {
-            sentences.append("Skipped \(Self.count(links.count, "link")): \(Self.names(links.map(\.path))).")
+            sentences.append("Skipped \(Self.count(links.count, "link")): \(Self.names(links.lazy.map(\.path))).")
         }
         let unknown = skipped.filter { $0.reason == .unknownType }
         if !unknown.isEmpty {
-            sentences.append("Skipped \(Self.count(unknown.count, "item")) of unknown type: \(Self.names(unknown.map(\.path))).")
+            sentences.append("Skipped \(Self.count(unknown.count, "item")) of unknown type: \(Self.names(unknown.lazy.map(\.path))).")
         }
-        let unsafe = skipped.filter { $0.reason == .unsafeName }
-        if !unsafe.isEmpty {
-            sentences.append("Skipped \(Self.count(unsafe.count, "item")) with an unusable name.")
+        let unsafeCount = skipped.count { $0.reason == .unsafeName }
+        if unsafeCount > 0 {
+            sentences.append("Skipped \(Self.count(unsafeCount, "item")) with an unusable name.")
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
@@ -86,7 +86,7 @@ public struct SFTPFolderTransferResult: Equatable, Sendable {
         number == 1 ? "1 \(noun)" : "\(number) \(noun)s"
     }
 
-    private static func names(_ paths: [String]) -> String {
+    private static func names(_ paths: some RandomAccessCollection<String>) -> String {
         let shown = paths.prefix(5).map { $0.split(separator: "/").last.map(String.init) ?? $0 }
         let rest = paths.count - shown.count
         return shown.joined(separator: ", ") + (rest > 0 ? " and \(rest) more" : "")

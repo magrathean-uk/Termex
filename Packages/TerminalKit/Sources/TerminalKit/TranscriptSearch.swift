@@ -2,6 +2,7 @@ import Foundation
 
 /// A line of the retained transcript that contains the query.
 public struct TranscriptSearchMatch: Identifiable, Hashable, Sendable {
+    /// The line, or the part around its first hit when it is long. "…" marks each end that was cut off.
     public let preview: String
     /// Absolute byte offset of the start of the line in everything ever recorded. It does not change
     /// when older output is trimmed or new output arrives, so it identifies the match across refreshes.
@@ -46,8 +47,6 @@ struct TranscriptSnapshot: Sendable {
         self.startOffset = startOffset
         self.historyStart = historyStart ?? startOffset
     }
-
-    var endOffset: Int { startOffset + chunks.reduce(0) { $0 + $1.count } }
 }
 
 /// Splits raw terminal output into readable lines (escape sequences and control characters removed), each
@@ -75,13 +74,6 @@ struct TranscriptLineParser: Sendable {
     /// The text after the last line end, nil when there is none.
     var unfinishedLine: (offset: Int, text: String)? {
         line.isEmpty ? nil : (lineStart, String(decoding: line, as: UTF8.self))
-    }
-
-    /// Drops the unfinished line if its start has been trimmed from the history.
-    mutating func forget(before offset: Int) {
-        guard lineStart < offset else { return }
-        line.removeAll()
-        lineStart = position
     }
 
     /// Reads `data`, which follows on from everything read before. Throws `CancellationError` when
@@ -162,8 +154,8 @@ struct TranscriptSearchResults: Sendable, Equatable {
     var olderMatchCount = 0
 }
 
-/// The matches of one query in the transcript. After the first pass only output that is new since then is
-/// read, and matches whose line was trimmed are dropped.
+/// The matches of one query in the transcript. Appends extend the same parser. A trim can move the
+/// start of a line or change the parsing state, so replay the bounded retained history on that pass.
 struct TranscriptSearchIndex: Sendable {
     static let maxPreviewCharacters = 400
     /// A list this long is already past reading; more would only slow the view down.
@@ -171,8 +163,12 @@ struct TranscriptSearchIndex: Sendable {
 
     private let needle: String
     private var parser: TranscriptLineParser?
-    /// Matches in finished lines, oldest first.
-    private var matches: [TranscriptSearchMatch] = []
+    private var indexedHistoryStart: Int?
+    /// The newest matches in finished lines, oldest first: fewer than twice as many as are published, and enough
+    /// to publish from alone.
+    private var recentMatches: [TranscriptSearchMatch] = []
+    /// The matches in finished lines before those.
+    private var olderMatchCount = 0
 
     init(query: String) {
         needle = Self.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -183,9 +179,8 @@ struct TranscriptSearchIndex: Sendable {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
 
-    /// Finds every line containing the query (case- and diacritic-insensitive). `snapshot` must reach back to
-    /// the end of the previous one, or to the start of the history. Throws `CancellationError` if cancelled;
-    /// the index cannot be used any further then.
+    /// Finds every line containing the query (case- and diacritic-insensitive). A trim needs a snapshot
+    /// of the retained history. For an append, the snapshot must include all unread bytes.
     mutating func update(
         with snapshot: TranscriptSnapshot,
         isCancelled: () -> Bool = { Task.isCancelled }
@@ -193,14 +188,14 @@ struct TranscriptSearchIndex: Sendable {
         if isCancelled() { throw CancellationError() }
         guard !needle.isEmpty else { return TranscriptSearchResults() }
 
-        var reader = parser ?? TranscriptLineParser(startOffset: snapshot.startOffset)
-        if reader.position < snapshot.startOffset {
-            // Output came and was trimmed again between two passes: go on with what is left.
-            reader = TranscriptLineParser(startOffset: snapshot.startOffset)
+        if indexedHistoryStart != snapshot.historyStart {
+            assert(snapshot.startOffset == snapshot.historyStart)
+            indexedHistoryStart = snapshot.historyStart
+            parser = nil
+            recentMatches.removeAll(keepingCapacity: true)
+            olderMatchCount = 0
         }
-        reader.forget(before: snapshot.historyStart)
-        let trimmedMatches = matches.prefix(while: { $0.offset < snapshot.historyStart }).count
-        matches.removeFirst(trimmedMatches)
+        var reader = parser ?? TranscriptLineParser(startOffset: snapshot.startOffset)
 
         var chunkStart = snapshot.startOffset
         for chunk in snapshot.chunks {
@@ -208,14 +203,14 @@ struct TranscriptSearchIndex: Sendable {
             chunkStart += chunk.count
             guard !unread.isEmpty else { continue }
             try reader.consume(unread, isCancelled: isCancelled) { offset, text in
-                if let found = match(in: text, offset: offset) { matches.append(found) }
+                if let found = match(in: text, offset: offset) { store(found) }
             }
         }
         parser = reader
 
         // The last line can still grow, so its match is worked out afresh each time.
-        var newest = Array(matches.suffix(Self.maxPublishedMatches))
-        var total = matches.count
+        var newest = Array(recentMatches.suffix(Self.maxPublishedMatches))
+        var total = olderMatchCount + recentMatches.count
         if let line = reader.unfinishedLine, let last = match(in: line.text, offset: line.offset) {
             total += 1
             newest.append(last)
@@ -224,9 +219,46 @@ struct TranscriptSearchIndex: Sendable {
         return TranscriptSearchResults(matches: newest, olderMatchCount: total - newest.count)
     }
 
+    private mutating func store(_ match: TranscriptSearchMatch) {
+        recentMatches.append(match)
+        // Moved in batches, because taking one off the front moves all the others.
+        guard recentMatches.count >= 2 * Self.maxPublishedMatches else { return }
+        let surplus = recentMatches.count - Self.maxPublishedMatches
+        olderMatchCount += surplus
+        recentMatches.removeFirst(surplus)
+    }
+
     private func match(in text: String, offset: Int) -> TranscriptSearchMatch? {
-        guard Self.fold(text).contains(needle) else { return nil }
-        return TranscriptSearchMatch(preview: String(text.prefix(Self.maxPreviewCharacters)), offset: offset)
+        let folded = Self.fold(text)
+        guard let hit = folded.range(of: needle) else { return nil }
+        return TranscriptSearchMatch(preview: excerpt(of: text, folded: folded, hit: hit), offset: offset)
+    }
+
+    /// At most `maxPreviewCharacters` of the line, with the same amount of text on both sides of the hit where
+    /// there is enough. A hit that is longer than that is shown from its start.
+    private func excerpt(of text: String, folded: String, hit: Range<String.Index>) -> String {
+        let limit = Self.maxPreviewCharacters
+        guard text.utf8.count > limit, case let count = text.count, count > limit else { return text }
+        let hitLength = folded.distance(from: hit.lowerBound, to: hit.upperBound)
+        let hitStart = Self.position(in: text, count: count, folded: folded, index: hit.lowerBound)
+        let start = min(max(0, hitStart - max(0, limit - hitLength) / 2), count - limit)
+        let part = text.dropFirst(start).prefix(limit)
+        return (start > 0 ? "…" : "") + part + (start + limit < count ? "…" : "")
+    }
+
+    /// The character of `text` that `index` in its folded copy came from. Folding can change the number of
+    /// characters: it makes two out of some ligatures, for example.
+    private static func position(in text: String, count: Int, folded: String, index: String.Index) -> Int {
+        let target = folded.distance(from: folded.startIndex, to: index)
+        guard folded.count != count else { return target }
+        // The longest start of the text that folds to no more than what is before the hit.
+        var low = 0
+        var high = count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fold(String(text.prefix(middle))).count <= target { low = middle } else { high = middle - 1 }
+        }
+        return low
     }
 }
 
@@ -259,16 +291,62 @@ public enum TranscriptRevealResolver {
         laterIdenticalMatches: Int
     ) -> Int? {
         let needle = TranscriptSearchIndex.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !needle.isEmpty else { return nil }
+        guard !needle.isEmpty, laterIdenticalMatches >= 0 else { return nil }
         let foldedPreview = TranscriptSearchIndex.fold(preview)
-        var candidates: [Int] = []
-        for (index, row) in rows.enumerated() {
-            let text = TranscriptSearchIndex.fold(row.trimmingCharacters(in: .whitespacesAndNewlines))
-            // A row is a whole line, or one wrapped fragment of the matched line.
-            guard !text.isEmpty, text.contains(needle), foldedPreview.contains(text) else { continue }
-            candidates.append(index)
+        let excerpt = Excerpt(preview: preview, needle: needle)
+        var firstHitsRemaining = laterIdenticalMatches
+        var fallbackMatchesRemaining = laterIdenticalMatches
+        var foundFirstHit = false
+        var fallback: Int?
+        for index in rows.indices.reversed() {
+            let text = TranscriptSearchIndex.fold(rows[index].trimmingCharacters(in: .whitespacesAndNewlines))
+            guard !text.isEmpty, let hit = text.range(of: needle) else { continue }
+            if excerpt?.showsFirstHit(of: text, at: hit.lowerBound) == true {
+                if firstHitsRemaining == 0 { return index }
+                firstHitsRemaining -= 1
+                foundFirstHit = true
+            }
+            // A row may have the later part of a wrapped line when its first hit is split across rows.
+            if !foundFirstHit, fallback == nil, foldedPreview.contains(text) {
+                if fallbackMatchesRemaining == 0 {
+                    if excerpt == nil { return index }
+                    fallback = index
+                } else {
+                    fallbackMatchesRemaining -= 1
+                }
+            }
         }
-        let pick = candidates.count - 1 - laterIdenticalMatches
-        return candidates.indices.contains(pick) ? candidates[pick] : nil
+        return foundFirstHit ? nil : fallback
+    }
+
+    /// A folded preview without the marks at its cut ends, and the place of its first hit.
+    private struct Excerpt {
+        var characters: [Character]
+        var firstHit: Int
+        var isCutAtStart = false
+        var isCutAtEnd = false
+
+        init?(preview: String, needle: String) {
+            var text = Substring(preview)
+            if text.count > TranscriptSearchIndex.maxPreviewCharacters {
+                isCutAtStart = text.first == "…"
+                isCutAtEnd = text.last == "…"
+                text = text.dropFirst(isCutAtStart ? 1 : 0).dropLast(isCutAtEnd ? 1 : 0)
+            }
+            let folded = TranscriptSearchIndex.fold(String(text))
+            guard let hit = folded.range(of: needle) else { return nil }
+            characters = Array(folded)
+            firstHit = folded.distance(from: folded.startIndex, to: hit.lowerBound)
+        }
+
+        /// Whether the row, laid over the excerpt so that its first hit is on the first hit there, says the same.
+        /// It may only reach past an end that was cut off.
+        func showsFirstHit(of row: String, at hit: String.Index) -> Bool {
+            let start = firstHit - row.distance(from: row.startIndex, to: hit)
+            guard start >= 0 || isCutAtStart, start + row.count <= characters.count || isCutAtEnd else { return false }
+            return zip(start..., row).allSatisfy { place, character in
+                !characters.indices.contains(place) || characters[place] == character
+            }
+        }
     }
 }

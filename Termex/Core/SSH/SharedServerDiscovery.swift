@@ -40,8 +40,29 @@ struct DiscoveredSSHService: Identifiable, Hashable {
     }
 }
 
+/// What the discovery needs from a Bonjour browser. Tests put one in its place that they drive by hand.
+protocol SharedServerBrowsing: AnyObject {
+    func start(
+        onState: @escaping @Sendable (NWBrowser.State) -> Void,
+        onEndpoints: @escaping @Sendable (Set<NWEndpoint>) -> Void
+    )
+    func cancel()
+}
+
+/// What the discovery needs from the lookup of one service's address.
+protocol SharedServerResolving: AnyObject {
+    func start()
+    func stop()
+}
+
 @MainActor @Observable
 final class SharedServerDiscovery {
+    typealias MakeBrowser = () -> any SharedServerBrowsing
+    typealias MakeResolver = (
+        _ service: DiscoveredSSHService,
+        _ onUpdate: @escaping (_ hostName: String?, _ port: Int?) -> Void
+    ) -> any SharedServerResolving
+
     enum State: Equatable {
         case idle
         case searching
@@ -54,7 +75,7 @@ final class SharedServerDiscovery {
     var services: [DiscoveredSSHService] = []
     var state: State = .idle
 
-    private var browser: NWBrowser?
+    private var search: Search?
     private var browserIsReady = false
     /// True once the browser has delivered a result set. Until then an empty list means "still
     /// searching", never "found nothing".
@@ -62,19 +83,38 @@ final class SharedServerDiscovery {
     private var servicesByID: [String: DiscoveredSSHService] = [:]
     private var lookups: [String: Lookup] = [:]
     private let isDemoMode: () -> Bool
+    private let makeBrowser: MakeBrowser
+    private let makeResolver: MakeResolver
+
+    /// One run of the browser. Its callbacks reach the main actor later, so they can arrive after the
+    /// browser was stopped or replaced. The number tells them from those of the current run.
+    private struct Search {
+        let number: UUID
+        let browser: any SharedServerBrowsing
+    }
 
     /// One attempt. The number tells its answer from that of an earlier attempt for the same service.
     private struct Lookup {
         let number: UUID
-        let resolver: SharedServerResolver
+        let resolver: any SharedServerResolving
     }
 
-    init(isDemoMode: @escaping () -> Bool = { AppModeManager.isDemoModeEnabled() }) {
+    init(
+        isDemoMode: @escaping () -> Bool = { AppModeManager.isDemoModeEnabled() },
+        makeBrowser: @escaping MakeBrowser = { SharedServerBrowser() },
+        makeResolver: @escaping MakeResolver = { service, onUpdate in
+            SharedServerResolver(
+                name: service.serviceName, type: service.type, domain: service.domain, onUpdate: onUpdate
+            )
+        }
+    ) {
         self.isDemoMode = isDemoMode
+        self.makeBrowser = makeBrowser
+        self.makeResolver = makeResolver
     }
 
     /// Whether a search of the real network is running.
-    var isBrowsing: Bool { browser != nil }
+    var isBrowsing: Bool { search != nil }
 
     /// The state once the browser is ready: empty only after a result set has really arrived.
     static func readyState(hasServices: Bool, hasDeliveredResults: Bool) -> State {
@@ -83,7 +123,7 @@ final class SharedServerDiscovery {
     }
 
     func start() {
-        guard browser == nil else { return }
+        guard search == nil else { return }
         browserIsReady = false
         hasDeliveredResults = false
 
@@ -95,29 +135,26 @@ final class SharedServerDiscovery {
 
         state = .searching
 
-        let parameters = NWParameters()
-        parameters.includePeerToPeer = true
-        let browser = NWBrowser(for: .bonjour(type: "_ssh._tcp", domain: "local."), using: parameters)
-
-        browser.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor [weak self] in
-                self?.handleBrowserState(state)
+        let number = UUID()
+        let browser = makeBrowser()
+        search = Search(number: number, browser: browser)
+        browser.start(
+            onState: { [weak self] state in
+                Task { @MainActor [weak self] in
+                    self?.handleBrowserState(state, from: number)
+                }
+            },
+            onEndpoints: { [weak self] endpoints in
+                Task { @MainActor [weak self] in
+                    self?.handleEndpoints(endpoints, from: number)
+                }
             }
-        }
-
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { @MainActor [weak self] in
-                self?.handleResults(results)
-            }
-        }
-
-        browser.start(queue: .main)
-        self.browser = browser
+        )
     }
 
     func stop() {
-        browser?.cancel()
-        browser = nil
+        search?.browser.cancel()
+        search = nil
         browserIsReady = false
         hasDeliveredResults = false
         state = .idle
@@ -156,7 +193,8 @@ final class SharedServerDiscovery {
         state = .ready
     }
 
-    private func handleBrowserState(_ state: NWBrowser.State) {
+    private func handleBrowserState(_ state: NWBrowser.State, from number: UUID) {
+        guard search?.number == number else { return }
         switch state {
         case .failed(let error):
             browserIsReady = false
@@ -175,12 +213,13 @@ final class SharedServerDiscovery {
         }
     }
 
-    private func handleResults(_ results: Set<NWBrowser.Result>) {
+    private func handleEndpoints(_ endpoints: Set<NWEndpoint>, from number: UUID) {
+        guard search?.number == number else { return }
         hasDeliveredResults = true
         var seenIDs = Set<String>()
 
-        for result in results {
-            guard case let .service(name: name, type: type, domain: domain, interface: _) = result.endpoint else {
+        for endpoint in endpoints {
+            guard case let .service(name: name, type: type, domain: domain, interface: _) = endpoint else {
                 continue
             }
 
@@ -222,9 +261,7 @@ final class SharedServerDiscovery {
         let number = UUID()
         // Network framework would give the address of the moment. The host name still works after
         // the server gets another address, and only this interface reports it.
-        let resolver = SharedServerResolver(
-            name: service.serviceName, type: service.type, domain: service.domain
-        ) { [weak self] hostName, port in
+        let resolver = makeResolver(service) { [weak self] hostName, port in
             Task { @MainActor [weak self] in
                 self?.finishLookup(for: id, number: number, hostName: hostName, port: port)
             }
@@ -260,7 +297,32 @@ final class SharedServerDiscovery {
     }
 }
 
-private final class SharedServerResolver: NSObject, NetServiceDelegate {
+private final class SharedServerBrowser: SharedServerBrowsing {
+    private let browser: NWBrowser
+
+    init() {
+        let parameters = NWParameters()
+        parameters.includePeerToPeer = true
+        browser = NWBrowser(for: .bonjour(type: "_ssh._tcp", domain: "local."), using: parameters)
+    }
+
+    func start(
+        onState: @escaping @Sendable (NWBrowser.State) -> Void,
+        onEndpoints: @escaping @Sendable (Set<NWEndpoint>) -> Void
+    ) {
+        browser.stateUpdateHandler = onState
+        browser.browseResultsChangedHandler = { results, _ in
+            onEndpoints(Set(results.map(\.endpoint)))
+        }
+        browser.start(queue: .main)
+    }
+
+    func cancel() {
+        browser.cancel()
+    }
+}
+
+private final class SharedServerResolver: NSObject, NetServiceDelegate, SharedServerResolving {
     private var service: NetService?
     private let onUpdate: (String?, Int?) -> Void
 

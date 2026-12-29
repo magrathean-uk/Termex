@@ -180,6 +180,26 @@ final class UTF8StreamDecoderTests: XCTestCase {
         XCTAssertEqual(output, input)
     }
 
+    func testFullAndPartialSlicesAcrossACharacterBoundary() {
+        let decoder = UTF8StreamDecoder()
+        var input = Array("a€b".utf8)
+        let decoded = decoder.decode(input[...])
+        input[0] = 0x78
+        XCTAssertEqual(decoded, Array("a€b".utf8))
+        XCTAssertEqual(decoder.decode(input[1..<4]), Array("€".utf8))
+        XCTAssertEqual(decoder.decode(input[..<3]), [0x78])
+        XCTAssertEqual(decoder.decode(input[3...]), Array("€b".utf8))
+        XCTAssertTrue(decoder.flush().isEmpty)
+    }
+
+    func testInvalidByteBeforeAnIncompleteCharacterInASlice() {
+        let decoder = UTF8StreamDecoder()
+        let input: [UInt8] = [0, 0xFF, 0x61, 0xE2, 0]
+        XCTAssertEqual(decoder.decode(input[1..<4]), [0xEF, 0xBF, 0xBD, 0x61])
+        XCTAssertEqual(decoder.decode([0x82, 0xAC][...]), Array("€".utf8))
+        XCTAssertTrue(decoder.flush().isEmpty)
+    }
+
     func testLargeASCIIPayload() {
         let decoder = UTF8StreamDecoder()
         let input = Array(String(repeating: "x", count: 4096).utf8)

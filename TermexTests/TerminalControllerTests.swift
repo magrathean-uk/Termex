@@ -60,6 +60,30 @@ final class TerminalControllerTests: XCTestCase {
         XCTAssertEqual(controller.transcriptText(), "a\u{FFFD}")
     }
 
+    func testLocalClearAndResetPreserveEverySplitOfRemoteUTF8() {
+        for character in ["é", "界", "🙂"] {
+            let bytes = Array(character.utf8)
+            for split in 1..<bytes.count {
+                for reset in [false, true] {
+                    let controller = TerminalController()
+                    controller.ingest(Data("before".utf8))
+                    controller.ingest(Data(bytes[..<split]))
+
+                    if reset {
+                        controller.resetTerminal()
+                    } else {
+                        controller.clearScreen()
+                    }
+                    controller.ingest(Data(bytes[split...]))
+                    controller.finishOutput()
+
+                    let prefix = reset ? "\u{1B}c" : "before\u{1B}[2J\u{1B}[H"
+                    XCTAssertEqual(controller.exportTranscript(), Data((prefix + character).utf8))
+                }
+            }
+        }
+    }
+
     func testControllerZoomIsLocalAndFallsBackToDefault() {
         let a = TerminalController()
         let b = TerminalController()

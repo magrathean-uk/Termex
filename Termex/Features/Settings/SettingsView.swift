@@ -10,10 +10,6 @@ private struct TerminalThemePalette {
     let backgroundColor: UIColor
     let chromeBackgroundColor: UIColor
     let chromeForegroundColor: UIColor
-    let chromeSecondaryColor: UIColor
-    let chromeElevatedColor: UIColor
-    let chromeBorderColor: UIColor
-    let chromeOverlayColor: UIColor
     let preferredChromeColorScheme: ColorScheme
     let swatches: [UIColor]
 }
@@ -224,6 +220,12 @@ final class AppSettings {
         self.defaultAllowClipboardWriting = values.defaultAllowClipboardWriting
     }
 
+    /// The size of a pinch zoom can lie between two points. Settings works in whole ones, so the default
+    /// is one too: then its slider, label and preview all show the same.
+    func useAsDefaultFontSize(_ size: Double) {
+        terminalFontSize = size.rounded()
+    }
+
     func resetToDefaults() {
         let values = AppSettingsValues.defaults
         terminalFontSize = values.terminalFontSize
@@ -313,10 +315,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: .black,
                 chromeBackgroundColor: .black,
                 chromeForegroundColor: .white,
-                chromeSecondaryColor: UIColor.white.withAlphaComponent(0.62),
-                chromeElevatedColor: UIColor.white.withAlphaComponent(0.08),
-                chromeBorderColor: UIColor.white.withAlphaComponent(0.1),
-                chromeOverlayColor: UIColor.black.withAlphaComponent(0.76),
                 preferredChromeColorScheme: .dark,
                 swatches: [.black, .white, UIColor.white.withAlphaComponent(0.22)]
             )
@@ -326,10 +324,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: .white,
                 chromeBackgroundColor: UIColor(white: 0.97, alpha: 1),
                 chromeForegroundColor: .black,
-                chromeSecondaryColor: UIColor.black.withAlphaComponent(0.58),
-                chromeElevatedColor: UIColor.black.withAlphaComponent(0.06),
-                chromeBorderColor: UIColor.black.withAlphaComponent(0.1),
-                chromeOverlayColor: UIColor.white.withAlphaComponent(0.92),
                 preferredChromeColorScheme: .light,
                 swatches: [.white, .black, UIColor(white: 0.88, alpha: 1)]
             )
@@ -339,10 +333,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.02, green: 0.08, blue: 0.04, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.03, green: 0.12, blue: 0.06, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.75, green: 1.00, blue: 0.78, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.68, green: 0.89, blue: 0.71, alpha: 0.7),
-                chromeElevatedColor: UIColor(red: 0.62, green: 1.00, blue: 0.66, alpha: 0.12),
-                chromeBorderColor: UIColor(red: 0.62, green: 1.00, blue: 0.66, alpha: 0.18),
-                chromeOverlayColor: UIColor(red: 0.02, green: 0.10, blue: 0.05, alpha: 0.86),
                 preferredChromeColorScheme: .dark,
                 swatches: [
                     UIColor(red: 0.02, green: 0.08, blue: 0.04, alpha: 1),
@@ -356,10 +346,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.10, green: 0.06, blue: 0.02, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.12, green: 0.08, blue: 0.03, alpha: 1),
                 chromeForegroundColor: UIColor(red: 1.00, green: 0.82, blue: 0.48, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.95, green: 0.74, blue: 0.40, alpha: 0.7),
-                chromeElevatedColor: UIColor(red: 1.00, green: 0.78, blue: 0.34, alpha: 0.12),
-                chromeBorderColor: UIColor(red: 1.00, green: 0.75, blue: 0.28, alpha: 0.18),
-                chromeOverlayColor: UIColor(red: 0.13, green: 0.08, blue: 0.03, alpha: 0.88),
                 preferredChromeColorScheme: .dark,
                 swatches: [
                     UIColor(red: 0.10, green: 0.06, blue: 0.02, alpha: 1),
@@ -373,10 +359,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.03, green: 0.07, blue: 0.12, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.04, green: 0.10, blue: 0.17, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.76, green: 0.95, blue: 0.98, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.72, green: 0.87, blue: 0.92, alpha: 0.68),
-                chromeElevatedColor: UIColor(red: 0.45, green: 0.76, blue: 0.85, alpha: 0.14),
-                chromeBorderColor: UIColor(red: 0.45, green: 0.76, blue: 0.85, alpha: 0.18),
-                chromeOverlayColor: UIColor(red: 0.03, green: 0.09, blue: 0.16, alpha: 0.86),
                 preferredChromeColorScheme: .dark,
                 swatches: [
                     UIColor(red: 0.03, green: 0.07, blue: 0.12, alpha: 1),
@@ -390,10 +372,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.20, green: 0.23, blue: 0.29, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.89, green: 0.91, blue: 0.95, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.74, green: 0.79, blue: 0.86, alpha: 0.68),
-                chromeElevatedColor: UIColor(red: 0.70, green: 0.76, blue: 0.86, alpha: 0.12),
-                chromeBorderColor: UIColor(red: 0.72, green: 0.78, blue: 0.88, alpha: 0.16),
-                chromeOverlayColor: UIColor(red: 0.17, green: 0.20, blue: 0.26, alpha: 0.88),
                 preferredChromeColorScheme: .dark,
                 swatches: [
                     UIColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 1),
@@ -407,10 +385,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.00, green: 0.17, blue: 0.21, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.01, green: 0.20, blue: 0.24, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.58, green: 0.66, blue: 0.66, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.45, green: 0.55, blue: 0.56, alpha: 0.72),
-                chromeElevatedColor: UIColor(red: 0.15, green: 0.60, blue: 0.53, alpha: 0.14),
-                chromeBorderColor: UIColor(red: 0.17, green: 0.62, blue: 0.55, alpha: 0.18),
-                chromeOverlayColor: UIColor(red: 0.01, green: 0.19, blue: 0.23, alpha: 0.88),
                 preferredChromeColorScheme: .dark,
                 swatches: [
                     UIColor(red: 0.00, green: 0.17, blue: 0.21, alpha: 1),
@@ -424,10 +398,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.95, green: 0.94, blue: 0.90, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.14, green: 0.16, blue: 0.20, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.24, green: 0.28, blue: 0.33, alpha: 0.62),
-                chromeElevatedColor: UIColor(red: 0.10, green: 0.14, blue: 0.20, alpha: 0.06),
-                chromeBorderColor: UIColor(red: 0.12, green: 0.17, blue: 0.22, alpha: 0.1),
-                chromeOverlayColor: UIColor(red: 0.99, green: 0.98, blue: 0.95, alpha: 0.94),
                 preferredChromeColorScheme: .light,
                 swatches: [
                     UIColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1),
@@ -441,10 +411,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.96, green: 0.90, blue: 0.80, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.92, green: 0.85, blue: 0.73, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.29, green: 0.19, blue: 0.10, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.38, green: 0.26, blue: 0.14, alpha: 0.62),
-                chromeElevatedColor: UIColor(red: 0.32, green: 0.21, blue: 0.12, alpha: 0.08),
-                chromeBorderColor: UIColor(red: 0.35, green: 0.24, blue: 0.14, alpha: 0.12),
-                chromeOverlayColor: UIColor(red: 0.97, green: 0.92, blue: 0.84, alpha: 0.94),
                 preferredChromeColorScheme: .light,
                 swatches: [
                     UIColor(red: 0.96, green: 0.90, blue: 0.80, alpha: 1),
@@ -458,10 +424,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
                 backgroundColor: UIColor(red: 0.94, green: 0.98, blue: 0.95, alpha: 1),
                 chromeBackgroundColor: UIColor(red: 0.89, green: 0.94, blue: 0.90, alpha: 1),
                 chromeForegroundColor: UIColor(red: 0.13, green: 0.23, blue: 0.17, alpha: 1),
-                chromeSecondaryColor: UIColor(red: 0.21, green: 0.33, blue: 0.25, alpha: 0.62),
-                chromeElevatedColor: UIColor(red: 0.16, green: 0.31, blue: 0.21, alpha: 0.08),
-                chromeBorderColor: UIColor(red: 0.16, green: 0.31, blue: 0.21, alpha: 0.12),
-                chromeOverlayColor: UIColor(red: 0.95, green: 0.99, blue: 0.96, alpha: 0.94),
                 preferredChromeColorScheme: .light,
                 swatches: [
                     UIColor(red: 0.94, green: 0.98, blue: 0.95, alpha: 1),
@@ -479,14 +441,6 @@ enum TerminalColorScheme: String, CaseIterable, Identifiable {
     var chromeBackgroundColor: UIColor { palette.chromeBackgroundColor }
 
     var chromeForegroundColor: UIColor { palette.chromeForegroundColor }
-
-    var chromeSecondaryColor: UIColor { palette.chromeSecondaryColor }
-
-    var chromeElevatedColor: UIColor { palette.chromeElevatedColor }
-
-    var chromeBorderColor: UIColor { palette.chromeBorderColor }
-
-    var chromeOverlayColor: UIColor { palette.chromeOverlayColor }
 
     var preferredChromeColorScheme: ColorScheme { palette.preferredChromeColorScheme }
 
@@ -524,6 +478,37 @@ enum SettingsEffectNotes {
     }
 }
 
+/// Shows and changes the shared value itself, because another window can save its zoom as the default
+/// while this one is open.
+struct TerminalFontSizeControl: View {
+    @Bindable private var settings = AppSettings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Font Size")
+                Spacer()
+                Text("\(Int(settings.terminalFontSize)) pt")
+                    .foregroundStyle(.secondary)
+            }
+
+            Slider(
+                value: $settings.terminalFontSize,
+                in: AppSettings.minFontSize...AppSettings.maxFontSize,
+                step: 1
+            ) {
+                Text("Font Size")
+            } minimumValueLabel: {
+                Text("\(Int(AppSettings.minFontSize))")
+                    .font(TermexDesign.Typography.metadata)
+            } maximumValueLabel: {
+                Text("\(Int(AppSettings.maxFontSize))")
+                    .font(TermexDesign.Typography.metadata)
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.modelContext) private var modelContext
@@ -532,18 +517,14 @@ struct SettingsView: View {
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage(TerminalInputSession.asksBeforePasteDefaultsKey) private var asksBeforeMultiLinePaste = true
-    @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var showingResetConfirmation = false
     @State private var wipeErrorMessage: String?
+    @State private var demoExitErrorMessage: String?
     @State private var accountProblem: CloudKitSyncFailure?
     private let launchSyncMode = TermexModelContainerFactory.launchSyncMode
     private let syncStatus = CloudKitSyncStatus.shared
     private let unlockCache = KeyUnlockCache.shared
-
-    init() {
-        _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
-    }
 
     private var syncToICloudBinding: Binding<Bool> {
         Binding(
@@ -557,31 +538,7 @@ struct SettingsView: View {
         Section {
             terminalPreviewCard
 
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Font Size")
-                    Spacer()
-                    Text("\(Int(fontSize)) pt")
-                        .foregroundStyle(.secondary)
-                }
-
-                Slider(
-                    value: $fontSize,
-                    in: AppSettings.minFontSize...AppSettings.maxFontSize,
-                    step: 1
-                ) {
-                    Text("Font Size")
-                } minimumValueLabel: {
-                    Text("\(Int(AppSettings.minFontSize))")
-                        .font(TermexDesign.Typography.metadata)
-                } maximumValueLabel: {
-                    Text("\(Int(AppSettings.maxFontSize))")
-                        .font(TermexDesign.Typography.metadata)
-                }
-                .onChange(of: fontSize) { _, newValue in
-                    settings.terminalFontSize = newValue
-                }
-            }
+            TerminalFontSizeControl()
 
             Picker("Font", selection: $settings.terminalFontName) {
                 ForEach(AppSettings.availableFonts, id: \.self) { font in
@@ -621,7 +578,7 @@ struct SettingsView: View {
             } label: {
                 SettingsFeatureRow(
                     title: "Extra Keys",
-                    subtitle: "\(settings.extraKeyIDs.count) enabled"
+                    subtitle: ExtraKeyLayout.enabledSummary(ids: settings.extraKeyIDs)
                 )
             }
             .accessibilityIdentifier("settings.extraKeys")
@@ -818,7 +775,6 @@ struct SettingsView: View {
             Button("Reset Settings", role: .destructive) {
                 settings.resetToDefaults()
                 asksBeforeMultiLinePaste = true
-                fontSize = settings.terminalFontSize
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -886,6 +842,17 @@ struct SettingsView: View {
                     exitDemoMode()
                 }
                 .accessibilityIdentifier("settings.exitDemoMode")
+                .alert(
+                    "Demo Mode Is Still On",
+                    isPresented: Binding(
+                        get: { demoExitErrorMessage != nil },
+                        set: { if !$0 { demoExitErrorMessage = nil } }
+                    )
+                ) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(demoExitErrorMessage ?? "Unknown error")
+                }
             } else {
                 Button("Enter Demo Mode") {
                     enterDemoMode()
@@ -897,7 +864,7 @@ struct SettingsView: View {
             Text("Demo Mode")
         } footer: {
             if appModeManager.isDemoMode {
-                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. A sample you edited stays but will not connect until you change its host.")
+                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. Samples you edited stay too, and so can samples that they or your own items use. A sample server will not connect until you change its host.")
             } else {
                 Text(demoModeBlocker ?? "Demo Mode adds sample servers, a workspace and snippets that work without a server. Live connections and iCloud sync are off until you exit it.")
             }
@@ -930,7 +897,7 @@ struct SettingsView: View {
             TerminalPreviewSampleView(
                 scheme: settings.terminalColorScheme,
                 fontName: settings.terminalFontName,
-                fontSize: fontSize
+                fontSize: settings.terminalFontSize
             )
         }
         .padding(.vertical, 4)
@@ -946,7 +913,6 @@ struct SettingsView: View {
                 let result = try await AppDataWipePolicy
                     .live(appModeManager: appModeManager)
                     .wipeAllAppData(in: modelContext)
-                fontSize = settings.terminalFontSize
                 AppDataWipeNotice.shared.message = result.message
             } catch {
                 wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"
@@ -1094,16 +1060,18 @@ extension SettingsView {
         appModeManager.isDemoMode = true
     }
 
-    /// Sessions are simulated, so they go first. Samples follow; if removal
-    /// fails the samples stay, and the connect-time guard keeps them inert.
+    /// The samples go first. If that fails, Demo Mode stays on with its simulated sessions and the saved
+    /// routes, because the next launch without it could copy the samples to iCloud.
     @MainActor
     fileprivate func exitDemoMode() {
-        SessionStore.shared.removeAll()
         do {
-            try DemoSamples.purgeUnmodified(in: modelContext)
+            try DemoSamples.purgeInIsolation(behind: modelContext)
         } catch {
             Log.general.error("Failed to remove demo samples: \(error.localizedDescription, privacy: .private)")
+            demoExitErrorMessage = DemoSamples.exitFailedMessage(for: error)
+            return
         }
+        SessionStore.shared.removeAll()
         appModeManager.isDemoMode = false
     }
 }

@@ -45,6 +45,7 @@ final class TerminalSessionViewModel {
     var canResumePersistentTmux: Bool { engine.canResumePersistentTmux }
     var isDemoSession: Bool { engine.isDemoSession }
     var establishedSessionKind: EstablishedSessionKind? { engine.establishedSessionKind }
+    var shellGeneration: UInt64 { engine.shellGeneration }
     var connectionIndicator: TerminalConnectionIndicator {
         TerminalConnectionIndicator.resolve(
             isConnected: engine.isConnected,
@@ -58,15 +59,14 @@ final class TerminalSessionViewModel {
     var canRetryWithoutTmux: Bool { engine.canRetryWithoutTmux }
     var canStartNewTmuxSession: Bool { engine.canStartNewTmuxSession }
 
-    var statusText: String? { engine.statusText }
     var lifecycleState: SessionLifecycleState { engine.lifecycleState }
     var connectionPhase: ConnectionPhase { engine.connectionPhase }
     var activeForwards: [ForwardSession] { engine.activeForwards }
     /// Forwards with a confirmed listener; stopped and failed entries stay in `activeForwards`.
     var confirmedForwardCount: Int { ForwardSession.confirmedListenerCount(in: engine.activeForwards) }
     var isConnected: Bool { engine.isConnected }
+    var connectionGeneration: UInt64 { engine.connectionGeneration }
     var connectionReport: ConnectionReport { engine.connectionReport }
-    var sessionBadge: SessionBadge? { engine.sessionBadge }
     var transferConnectionContext: TransferConnectionContext? { engine.transferConnectionContext }
     var viewState: TerminalSessionViewState {
         TerminalSessionViewState(
@@ -114,10 +114,6 @@ final class TerminalSessionViewModel {
         set { engine.showReconnectPrompt = newValue }
     }
 
-    func start(using modelContext: ModelContext) {
-        engine.start(using: modelContext)
-    }
-
     func connect(using modelContext: ModelContext) {
         engine.start(using: modelContext)
     }
@@ -143,12 +139,8 @@ final class TerminalSessionViewModel {
         engine.networkDidRestore(using: modelContext)
     }
 
-    func networkPathDidChange() {
+    func networkPathDidChange() -> Bool {
         engine.networkPathDidChange()
-    }
-
-    func send(_ data: ArraySlice<UInt8>) {
-        engine.send(data)
     }
 
     func shouldForwardTerminalInput(_ data: ArraySlice<UInt8>) -> Bool {
@@ -157,10 +149,6 @@ final class TerminalSessionViewModel {
 
     func resize(_ columns: Int, _ rows: Int) {
         engine.resize(columns, rows)
-    }
-
-    func sendSnippet(_ command: String) {
-        engine.sendSnippet(command)
     }
 
     func sendSnippetPayload(_ payload: String) {

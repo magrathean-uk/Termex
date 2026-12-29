@@ -143,10 +143,11 @@ struct KnownHostsView: View {
             let text = KnownHostsImportExport.exportKnownHosts(knownHosts)
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("TermexExports", isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let url = directory.appendingPathComponent("known_hosts")
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            exportURL = url
+            exportURL = try ExportFolder.write(in: directory) { folder in
+                let url = folder.appendingPathComponent("known_hosts")
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                return url
+            }
             message = KnownHostsImportExport.exportNotice(for: knownHosts)
         } catch {
             message = error.localizedDescription
@@ -155,7 +156,7 @@ struct KnownHostsView: View {
 
     private func cleanupExportURL() {
         if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
+            ExportFolder.remove(exportURL)
         }
         exportURL = nil
     }

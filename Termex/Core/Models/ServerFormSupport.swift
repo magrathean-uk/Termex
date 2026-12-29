@@ -1,6 +1,19 @@
 import ConfigKit
 import Foundation
 
+/// Display lookup for one group of selected keys. Keep the first synced copy of each ID.
+struct ServerFormCertificateLookup {
+    private let byID: [UUID: CertificateRecord]
+
+    init(_ certificates: [CertificateRecord]) {
+        byID = Dictionary(certificates.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func names(for key: KeyRecord) -> [String] {
+        key.certificateIDs.compactMap { byID[$0]?.displayName }
+    }
+}
+
 /// Port entry shared by onboarding and Edit Server: plain digits, no grouping separators.
 enum ServerPortInput {
     static let range = 1 ... 65_535
@@ -161,7 +174,8 @@ struct SSHConfigFormFields: Equatable {
     var portForwards: [PortForwardConfig]
     var jumpHostID: UUID?
 
-    /// Puts back each field that still holds the value which the last entry gave it.
+    /// Puts back each field that still holds the value which the last entry gave it. Not the jump host,
+    /// because every entry sets that one.
     fileprivate func undoing(before: SSHConfigFormFields, after: SSHConfigFormFields) -> SSHConfigFormFields {
         var fields = self
         func restore<Value: Equatable>(_ field: WritableKeyPath<SSHConfigFormFields, Value>) {
@@ -176,7 +190,6 @@ struct SSHConfigFormFields: Equatable {
         restore(\.authMode)
         restore(\.identitiesOnly)
         restore(\.portForwards)
-        restore(\.jumpHostID)
         fields.keyIDs.subtract(after.keyIDs.subtracting(before.keyIDs))
         return fields
     }
@@ -224,11 +237,9 @@ struct SSHConfigFormImport {
         switch jumpResolution {
         case .resolved(let jumpID):
             fields.jumpHostID = jumpID
-        case .unresolved:
-            // Never keep the previous jump host for a config that names another one.
+        case .unresolved, .noProxyJump:
+            // Never keep the previous jump host: the entry names another one, or means a direct connection.
             fields.jumpHostID = nil
-        case .noProxyJump:
-            break
         }
 
         // Only for an explicit IdentityFile: the default names would tick a key that nobody chose.
@@ -329,6 +340,8 @@ struct OnboardingProbeTracker: Equatable {
     private var status: OnboardingSSHProbeStatus = .idle
     private var fingerprint: OnboardingProbeFingerprint?
 
+    var isTesting: Bool { status.isTesting }
+
     /// The status to show for the draft as it stands now.
     func visibleStatus(for current: OnboardingProbeFingerprint?) -> OnboardingSSHProbeStatus {
         guard let current, current == fingerprint else { return .idle }
@@ -363,5 +376,85 @@ struct OnboardingProbeTracker: Equatable {
         if fingerprint != nil, current != fingerprint {
             invalidate()
         }
+    }
+}
+
+/// The inline file pickers on both server forms require UTF-8 text.
+enum ServerFormFile {
+    static func readUTF8TextOffMain(from url: URL) async throws -> String {
+        try Task.checkCancellation()
+        // A file provider can block while it fetches the file.
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try readUTF8Text(from: url) })
+            }
+        }
+    }
+
+    static func readUTF8Text(from url: URL) throws -> String {
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text."
+            ])
+        }
+        return text
+    }
+}
+
+/// Owns one picker request and its file read for a server form.
+@MainActor
+final class ServerFormFileImport {
+    private let read: @Sendable (URL) async throws -> String
+    private var requestID: UUID?
+    private var task: Task<Void, Never>?
+
+    init(read: @escaping @Sendable (URL) async throws -> String = ServerFormFile.readUTF8TextOffMain) {
+        self.read = read
+    }
+
+    func begin() -> UUID {
+        cancel()
+        let id = UUID()
+        requestID = id
+        return id
+    }
+
+    /// Returns immediately so the picker can dismiss while the provider supplies the file.
+    @discardableResult
+    func load(
+        _ url: URL,
+        for id: UUID,
+        completion: @escaping @MainActor (Result<String, any Error>) -> Void
+    ) -> Task<Void, Never>? {
+        guard requestID == id, task == nil else { return nil }
+        let task = Task { [weak self, read] in
+            let result: Result<String, any Error>
+            do {
+                result = .success(try await read(url))
+            } catch {
+                result = .failure(error)
+            }
+            // A file provider can finish a read even after cancellation.
+            guard let self, !Task.isCancelled, self.requestID == id else { return }
+            self.task = nil
+            self.requestID = nil
+            completion(result)
+        }
+        self.task = task
+        return task
+    }
+
+    func cancel() {
+        requestID = nil
+        task?.cancel()
+        task = nil
     }
 }

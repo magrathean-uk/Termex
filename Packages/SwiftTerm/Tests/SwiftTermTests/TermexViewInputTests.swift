@@ -20,6 +20,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
     override var isDecelerating: Bool { coasting }
 }
 
+// A display link keeps its view alive until the view is closed, so every test closes its view as soon as it has it.
 @MainActor
 @Suite struct TermexViewInputTests {
     private func fill(_ view: TerminalView, lines: Int) {
@@ -30,6 +31,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
 
     @Test func outputAfterAFlickKeepsThePlaceInTheScrollback() {
         let view = ScriptedScrollTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         fill(view, lines: 200)
         let cellHeight = view.cellDimension.height
 
@@ -47,6 +49,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
 
     @Test func momentumDoesNotFreezeAViewThatFollowsTheOutput() {
         let view = ScriptedScrollTerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         fill(view, lines: 200)
 
         view.coasting = true
@@ -57,6 +60,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
 
     @Test func voiceOverPagingKeepsThePlaceInTheScrollback() {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         fill(view, lines: 200)
         let bottom = view.terminal.displayBuffer.yDisp
         #expect(!view.accessibilityScroll(.down))
@@ -74,6 +78,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
     func lastRowEndsAtTheBottomEdgeOfTheView() throws {
         // The height leaves part of a row over, so the first row is cut off.
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 207))
+        defer { view.updateUiClosed() }
         fill(view, lines: 100)
         let cellHeight = view.cellDimension.height
         let metalView = MTKView(frame: view.bounds, device: MTLCreateSystemDefaultDevice())
@@ -89,6 +94,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
 
     @Test func cancelledPressEndsTheKeyRepeat() {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         let timer = Timer(timeInterval: 60, repeats: true) { _ in }
         view.keyRepeat = timer
         view.commandActive = true
@@ -102,6 +108,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
 
     @Test func suspendingEndsTheKeyRepeat() {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        defer { view.updateUiClosed() }
         let timer = Timer(timeInterval: 60, repeats: true) { _ in }
         view.keyRepeat = timer
 
@@ -112,6 +119,7 @@ private final class ScriptedScrollTerminalView: TerminalView {
 
     @Test func tapFindsAWebAddressWithoutAHover() {
         let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 640, height: 200))
+        defer { view.updateUiClosed() }
         view.feed(text: "see https://example.com/a now\r\n/etc/hosts")
         let address = Position(col: 10, row: 0)
 

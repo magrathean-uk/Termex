@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 @testable import Termex
 
@@ -34,5 +35,50 @@ final class TransferClassificationTests: XCTestCase {
         let id = UUID()
         let records = [record(.retrying, id: id), record(.retrying, id: id)]
         XCTAssertEqual(TransferClassification.inProgress(records).count, 1)
+    }
+
+    func testDetachedRemovalPublishesOnlyAfterSavingAndKeepsOtherWindowEdits() throws {
+        struct SaveFailure: Error {}
+        let name = "DetachedRemoval.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let container = try ModelContainer(
+            for: TransferRecord.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        )
+        let editing = container.mainContext
+        editing.autosaveEnabled = false
+        let detached = record(.failed)
+        let other = record(.completedVerified)
+        editing.insert(detached)
+        editing.insert(other)
+        try editing.save()
+        other.remotePath = "/local unsaved edit"
+
+        let registry = TransferEngineRegistry()
+        func savedRecords() throws -> [TransferRecord] {
+            try ModelContext(container).fetch(FetchDescriptor<TransferRecord>())
+        }
+        func countFromAnotherWindow() throws -> Int {
+            registry.transfersWithoutEngine(in: try savedRecords(), defaults: defaults).count
+        }
+        XCTAssertEqual(try countFromAnotherWindow(), 1)
+        let revision = registry.detachedRemovalRevision
+
+        XCTAssertThrowsError(try registry.removeDetachedTransfer(id: detached.id, in: container, defaults: defaults) { _ in
+            throw SaveFailure()
+        }) { XCTAssertTrue($0 is SaveFailure) }
+        XCTAssertEqual(registry.detachedRemovalRevision, revision)
+        XCTAssertEqual(try countFromAnotherWindow(), 1)
+        XCTAssertEqual(try editing.fetch(FetchDescriptor<TransferRecord>()).count, 2)
+        XCTAssertEqual(other.remotePath, "/local unsaved edit")
+        XCTAssertEqual(try savedRecords().first { $0.id == other.id }?.remotePath, "~/a")
+
+        XCTAssertTrue(try registry.removeDetachedTransfer(id: detached.id, in: container, defaults: defaults))
+        XCTAssertEqual(registry.detachedRemovalRevision, revision + 1)
+        XCTAssertEqual(try countFromAnotherWindow(), 0)
+        XCTAssertEqual(try savedRecords().map(\.id), [other.id])
+        XCTAssertEqual(other.remotePath, "/local unsaved edit")
+        XCTAssertEqual(try savedRecords().first?.remotePath, "~/a")
     }
 }

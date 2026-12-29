@@ -97,17 +97,7 @@ enum UITestBootstrap {
     static func resetPersistentStateIfNeeded(using container: ModelContainer) {
         guard isEnabled, shouldResetPersistentState else { return }
 
-        let context = container.mainContext
-
-        deleteAll(ServerProfile.self, in: context)
-        deleteAll(KeyRecord.self, in: context)
-        deleteAll(CertificateRecord.self, in: context)
-        deleteAll(KnownHostRecord.self, in: context)
-        deleteAll(Workplace.self, in: context)
-        deleteAll(Snippet.self, in: context)
-        deleteAll(TransferRecord.self, in: context)
-
-        try? context.save()
+        resetFixtureModels(in: container.mainContext)
 
         LocalSecureStore.deleteAll()
         RootRoutePersistence.clear()
@@ -130,6 +120,19 @@ enum UITestBootstrap {
         if let demoServer {
             try? fileManager.removeItem(at: demoServer)
         }
+    }
+
+    @MainActor
+    static func resetFixtureModels(in context: ModelContext) {
+        deleteAll(ServerProfile.self, in: context)
+        deleteAll(KeyRecord.self, in: context)
+        deleteAll(CertificateRecord.self, in: context)
+        deleteAll(KnownHostRecord.self, in: context)
+        deleteAll(Workplace.self, in: context)
+        deleteAll(Snippet.self, in: context)
+        deleteAll(TransferRecord.self, in: context)
+        deleteAll(SessionLogEntry.self, in: context)
+        try? context.save()
     }
 
     private static func fixture(nameKey: String, textKey: String) -> IdentityFixture? {

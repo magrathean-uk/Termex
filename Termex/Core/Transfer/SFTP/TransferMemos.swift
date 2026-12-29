@@ -7,6 +7,7 @@ struct TransferMemos {
     private static let overwriteKey = "TermexTransferOverwriteConsents"
     private static let leftoversKey = "TermexTransferRemoteLeftovers"
     private static let demoKey = "TermexDemoTransfers"
+    private static let serversKey = "TermexTransferServers"
 
     let defaults: UserDefaults
 
@@ -34,10 +35,33 @@ struct TransferMemos {
             guard kept.count != noted.count else { continue }
             defaults.set(kept, forKey: key)
         }
+        let kept = chosenServers.filter { UUID(uuidString: $0.key).map(ids.contains) == true }
+        guard kept.count != chosenServers.count else { return }
+        defaults.set(kept, forKey: Self.serversKey)
     }
 
     private var overwriteConsents: [String] {
         defaults.stringArray(forKey: Self.overwriteKey) ?? []
+    }
+
+    // MARK: Transfers for a server that was not in use yet
+
+    /// The server that the user chose a transfer for, when the engine still
+    /// had another one.
+    func chosenServer(for id: UUID) -> String? {
+        chosenServers[id.uuidString]
+    }
+
+    /// nil forgets it.
+    func rememberChosenServer(_ server: String?, for id: UUID) {
+        var all = chosenServers
+        guard all[id.uuidString] != server else { return }
+        all[id.uuidString] = server
+        defaults.set(all, forKey: Self.serversKey)
+    }
+
+    private var chosenServers: [String: String] {
+        defaults.dictionary(forKey: Self.serversKey) as? [String: String] ?? [:]
     }
 
     // MARK: Transfers of demo mode

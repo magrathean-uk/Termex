@@ -16,20 +16,15 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         ])
         let context = ModelContext(container)
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try """
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("""
         Host display-target display-jump
           User alias-account
         Host display-*
           HostName wrong.example
         Host *.example
           Port 2222
-        """.write(to: configURL, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: configURL)
+        """)
         let gateway = ServerProfile(name: "display-jump", hostname: "jump.example", username: "jump", passwordKeychainID: "password")
         context.insert(gateway)
         try context.save()
@@ -37,7 +32,7 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
         let server = ServerProfile(name: "display-target", hostname: "target.example", username: "target", jumpHostID: gateway.id)
         let plan = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: server), context: context,
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password")
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password", configStorage: sshConfig.storage)
         XCTAssertEqual(plan.host.hostname, "target.example")
         XCTAssertEqual(plan.host.port, 2222)
         XCTAssertEqual(plan.host.username, "target")
@@ -51,7 +46,7 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         server.hostname = "127.0.0.1"
         server.port = 2224
         let customPorts = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: server), context: context,
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password")
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password", configStorage: sshConfig.storage)
         XCTAssertEqual(customPorts.host.port, 2224)
         XCTAssertEqual(customPorts.proxyHops.first?.host.port, 2223)
     }
@@ -63,21 +58,17 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
             for: schema,
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
         )
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try "Host other\n  HostName other.example\nHost My*\n  Port 2022\nHost *.example\n  Port 2222\n".write(
-            to: configURL, atomically: true, encoding: .utf8
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig(
+            "Host other\n  HostName other.example\nHost My*\n  Port 2022\nHost *.example\n  Port 2222\n"
         )
-        try ConfigStore.saveBookmark(for: configURL)
         let store = AgentForwardingTestStore(keyID: "unused", key: Data())
         let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
         let server = ServerProfile(name: "My server", hostname: "actual.example", username: "deploy")
         let plan = try await ConnectionResolver.resolve(
             snapshot: ServerSnapshot(server: server), context: ModelContext(container),
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password"
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password",
+            configStorage: sshConfig.storage
         )
         XCTAssertEqual(plan.host.hostname, "actual.example")
         XCTAssertEqual(plan.host.port, 2222)
@@ -85,7 +76,8 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         let unnamed = ServerProfile(name: "", hostname: "actual.example", username: "deploy")
         let unnamedPlan = try await ConnectionResolver.resolve(
             snapshot: ServerSnapshot(server: unnamed), context: ModelContext(container),
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password"
+            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password",
+            configStorage: sshConfig.storage
         )
         XCTAssertEqual(unnamedPlan.host.hostname, "actual.example")
         XCTAssertEqual(unnamedPlan.host.port, 2222)
@@ -99,15 +91,10 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
         )
         let context = ModelContext(container)
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try "Host alias\n  HostName alias.example\n  Port 2200\nHost *.example\n  Port 2222\n".write(
-            to: configURL, atomically: true, encoding: .utf8
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig(
+            "Host alias\n  HostName alias.example\n  Port 2200\nHost *.example\n  Port 2222\n"
         )
-        try ConfigStore.saveBookmark(for: configURL)
         let gateway = ServerProfile(
             name: "Gateway label", hostname: "gateway.example", username: "jump",
             passwordKeychainID: "jump-password"
@@ -119,7 +106,8 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         let server = ServerProfile(name: "alias", hostname: "saved.example", username: "deploy", jumpHostID: gateway.id)
         let plan = try await ConnectionResolver.resolve(
             snapshot: ServerSnapshot(server: server), context: context, keyResolver: resolver,
-            secureStore: store.adapter, passwordOverride: "password"
+            secureStore: store.adapter, passwordOverride: "password",
+            configStorage: sshConfig.storage
         )
         // The name finds the block, but the saved host name decides where the password goes.
         XCTAssertEqual(plan.host.hostname, "saved.example")
@@ -157,18 +145,13 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         try context.save()
         let store = AgentForwardingTestStore(keyID: keyID, key: KeyGenerator.generateEd25519().privateKey)
         let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
+        let sshConfig = try makeSSHConfigFixture()
 
         for (label, override, config, defaultValue, expected) in cases {
-            ConfigStore.clearBookmark()
+            ConfigStore.clearBookmark(storage: sshConfig.storage)
             if let config {
                 let forwardLine = config.isEmpty ? "  Port 22\n" : "  ForwardAgent \(config)\n"
-                try "Host test-forwarding\n\(forwardLine)".write(to: configURL, atomically: true, encoding: .utf8)
-                try ConfigStore.saveBookmark(for: configURL)
+                try sshConfig.importConfig("Host test-forwarding\n\(forwardLine)")
             }
             store.resetReads()
             let server = ServerProfile(
@@ -177,7 +160,8 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
             )
             let plan = try await ConnectionResolver.resolve(
                 snapshot: ServerSnapshot(server: server), context: context, keyResolver: resolver,
-                secureStore: store.adapter, passwordOverride: "password", agentForwardingDefault: defaultValue
+                secureStore: store.adapter, passwordOverride: "password", agentForwardingDefault: defaultValue,
+                configStorage: sshConfig.storage
             )
             XCTAssertEqual(plan.forwardAgent, expected, label)
             XCTAssertEqual(plan.agentProvider != nil, expected, label)
@@ -200,18 +184,13 @@ final class SavedSSHOpenSSHPeerTests: XCTestCase {
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         ])
         let context = ModelContext(container)
-        let configURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer {
-            ConfigStore.clearBookmark()
-            try? FileManager.default.removeItem(at: configURL)
-        }
-        try """
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig("""
         Host display-target display-jump
           User wrong-user
         Host display-*
           HostName 127.0.0.2
-        """.write(to: configURL, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: configURL)
+        """)
         let keyID = UUID().uuidString
         context.insert(KeyRecord(name: "fixture", keyType: "ssh-ed25519", keychainID: keyID))
         let preferred = try JSONEncoder().encode([keyID])
@@ -226,7 +205,7 @@ final class SavedSSHOpenSSHPeerTests: XCTestCase {
         let store = AgentForwardingTestStore(keyID: keyID, key: Data(fixture.clientKey.utf8))
         let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
         let direct = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: target), context: context,
-            keyResolver: resolver, secureStore: store.adapter)
+            keyResolver: resolver, secureStore: store.adapter, configStorage: sshConfig.storage)
         XCTAssertEqual(direct.report.effectiveHost, "\(fixture.username)@127.0.0.1:\(fixture.targetPort)")
         let client = SSHClient()
         addTeardownBlock { try? await client.shutdown() }
@@ -237,7 +216,7 @@ final class SavedSSHOpenSSHPeerTests: XCTestCase {
         XCTAssertEqual(String(decoding: first.stdout, as: UTF8.self), marker)
         target.jumpHostID = gateway.id
         let jumped = try await ConnectionResolver.resolve(snapshot: ServerSnapshot(server: target), context: context,
-            keyResolver: resolver, secureStore: store.adapter)
+            keyResolver: resolver, secureStore: store.adapter, configStorage: sshConfig.storage)
         XCTAssertEqual(jumped.report.proxySummary, "\(fixture.username)@127.0.0.1:\(fixture.jumpPort)")
         let second = try await client.executeCommand("printf '%s' '\(marker)'", on: jumped.host, auth: jumped.auth, proxyHops: jumped.proxyHops)
         XCTAssertEqual(second.exitStatus, 0)
@@ -306,19 +285,21 @@ final class ConnectionResolverDefaultIdentityTests: XCTestCase {
 /// Which credentials and which route a connection takes when an SSH config is imported.
 @MainActor
 final class ConnectionResolverConfigTests: XCTestCase {
+    private var sshConfig: SSHConfigFixture!
+
     override func setUp() async throws {
         try await super.setUp()
+        sshConfig = try makeSSHConfigFixture()
         KeyUnlockCache.shared.clearAll()
     }
 
     override func tearDown() async throws {
-        ConfigStore.clearBookmark()
         KeyUnlockCache.shared.clearAll()
         try await super.tearDown()
     }
 
     func testIdentityFileChoosesKeysButTheSavedModeDecidesHowToLogIn() async throws {
-        try importConfig("Host *\n  IdentityFile ~/.ssh/work\n")
+        try sshConfig.importConfig("Host *\n  IdentityFile ~/.ssh/work\n")
         let context = try makeContext(keyNames: ["other", "work"])
         let secrets = ["pw": Data("saved".utf8), "work": usableKey(), "other": usableKey()]
 
@@ -338,7 +319,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testMissingIdentityFileLeavesThePasswordAndIsReported() async throws {
-        try importConfig("Host *\n  IdentityFile ~/.ssh/not-imported\n")
+        try sshConfig.importConfig("Host *\n  IdentityFile ~/.ssh/not-imported\n")
         let plan = try await resolve(
             makeServer(mode: .auto), in: makeContext(), secrets: ["pw": Data("saved".utf8)]
         )
@@ -349,7 +330,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testPasswordServerWithoutPasswordOffersNoUnrelatedKey() async throws {
-        try importConfig("Host *\n  IdentityFile ~/.ssh/not-imported\n")
+        try sshConfig.importConfig("Host *\n  IdentityFile ~/.ssh/not-imported\n")
         let server = makeServer(mode: .password)
         server.passwordKeychainID = nil
         do {
@@ -389,7 +370,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testTypedPasswordIsSentAloneExceptInAuto() async throws {
-        try importConfig("Host *\n  IdentityFile ~/.ssh/work\n")
+        try sshConfig.importConfig("Host *\n  IdentityFile ~/.ssh/work\n")
         let context = try makeContext(keyNames: ["work"])
         for mode in AuthMode.allCases {
             let plan = try await resolve(
@@ -403,7 +384,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testSavedJumpHostIsUsedOnceAndWinsOverTheConfig() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyJump bastion,inner
@@ -445,7 +426,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testFirstProxyJumpHostIsReachedThroughItsOwnJumpHost() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyJump middle,last
@@ -472,7 +453,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testBastionNamedForEveryHostIsNotItsOwnJumpHost() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host bastion
           HostName bastion.example
           User jump
@@ -491,7 +472,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testProxyJumpLoopStopsTheConnection() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyJump first
@@ -513,7 +494,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testProxyCommandStopsTheConnectionUnlessAJumpHostIsSaved() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyCommand tunnel-client %h
@@ -547,7 +528,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testProxyJumpInAMatchBlockStopsTheConnectionUnlessAJumpHostIsSaved() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host bastion
           HostName bastion.example
         Match host *.example
@@ -572,7 +553,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testSavedHostPortAndUserWinOverTheConfig() async throws {
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target jump
           HostName redirected.example
           User config-user
@@ -641,7 +622,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     func testSSHFPCheckReachesTheJumpHosts() async throws {
         let original = AppSettings.shared.defaultSSHFPCheck
         defer { AppSettings.shared.defaultSSHFPCheck = original }
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           ProxyJump first,config-only
@@ -672,14 +653,14 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testKeyNamedAfterItsFolderIsPreferredAndAMereFileNameIsReported() async throws {
-        try importConfig("Host *\n  IdentityFile ~/.ssh/acme/id_ed25519\n")
+        try sshConfig.importConfig("Host *\n  IdentityFile ~/.ssh/acme/id_ed25519\n")
         let secrets = ["id_ed25519": usableKey(), "acme/id_ed25519": usableKey()]
         let server = makeServer(mode: .key)
 
         let guessed = try await resolve(server, in: makeContext(keyNames: ["id_ed25519"]), secrets: secrets)
         XCTAssertTrue(guessed.report.authSummary.contains("because of its file name only"), guessed.report.authSummary)
 
-        let config = try XCTUnwrap(resolveConfig(for: ServerSnapshot(server: server)))
+        let config = try XCTUnwrap(resolveConfig(for: ServerSnapshot(server: server), configStorage: sshConfig.storage))
         let records = ["id_ed25519", "acme/id_ed25519"].map {
             KeyRecord(name: $0, keyType: "ssh-ed25519", keychainID: $0)
         }
@@ -753,7 +734,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testJumpHostWithoutAPasswordIsNamedAndAsksForNoneOfTheDestination() async throws {
-        try importConfig("Host target\n  HostName target.example\n  ProxyJump office\n")
+        try sshConfig.importConfig("Host target\n  HostName target.example\n  ProxyJump office\n")
         let bastion = ServerProfile(name: "office", hostname: "bastion.example", username: "ops", passwordKeychainID: nil)
         bastion.authModeRaw = AuthMode.password.rawValue
         let context = try makeContext(servers: [bastion])
@@ -775,14 +756,16 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testLoginTokensInIdentityFileUseTheSavedServer() throws {
-        try importConfig("Host target\n  HostName target.example\n  IdentityFile ~/.ssh/%r_%p\n")
-        let config = try XCTUnwrap(resolveConfig(for: ServerSnapshot(server: makeServer(mode: .key))))
+        try sshConfig.importConfig("Host target\n  HostName target.example\n  IdentityFile ~/.ssh/%r_%p\n")
+        let config = try XCTUnwrap(resolveConfig(
+            for: ServerSnapshot(server: makeServer(mode: .key)), configStorage: sshConfig.storage
+        ))
         XCTAssertEqual(config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }, ["deploy_22"])
     }
 
     func testEscapedPercentIsNoLoginTokenWhenTheConfigSetsTheLogin() throws {
         let server = ServerSnapshot(server: makeServer(mode: .key))
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           User config-user
@@ -790,20 +773,20 @@ final class ConnectionResolverConfigTests: XCTestCase {
           IdentityFile ~/.ssh/100%%r_key
           IdentityFile ~/.ssh/100%%p_%r_%p
         """)
-        let both = try XCTUnwrap(resolveConfig(for: server))
+        let both = try XCTUnwrap(resolveConfig(for: server, configStorage: sshConfig.storage))
         XCTAssertEqual(
             both.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent },
             ["100%r_key", "100%p_config-user_2222"]
         )
 
         // The port still comes from the saved server when the config sets only the user.
-        try importConfig("""
+        try sshConfig.importConfig("""
         Host target
           HostName target.example
           User config-user
           IdentityFile ~/.ssh/100%%r_%p
         """)
-        let userOnly = try XCTUnwrap(resolveConfig(for: server))
+        let userOnly = try XCTUnwrap(resolveConfig(for: server, configStorage: sshConfig.storage))
         XCTAssertEqual(
             userOnly.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent },
             ["100%r_22"]
@@ -933,13 +916,13 @@ final class ConnectionResolverConfigTests: XCTestCase {
         let server = makeServer(mode: .auto)
         server.preferredKeyIDs = ["work"]
 
-        try importConfig("Host *\n  PasswordAuthentication no\n")
+        try sshConfig.importConfig("Host *\n  PasswordAuthentication no\n")
         let keyOnly = try await resolve(server, in: context, secrets: secrets)
         XCTAssertEqual(offer(keyOnly.auth), "1 key")
         let typed = try await resolve(server, in: context, secrets: secrets, typedPassword: "typed")
         XCTAssertEqual(offer(typed.auth), "1 key, then password typed")
 
-        try importConfig("Host *\n  PubkeyAuthentication no\n")
+        try sshConfig.importConfig("Host *\n  PubkeyAuthentication no\n")
         let passwordOnly = try await resolve(server, in: context, secrets: secrets)
         XCTAssertEqual(offer(passwordOnly.auth), "password saved")
 
@@ -951,7 +934,7 @@ final class ConnectionResolverConfigTests: XCTestCase {
     }
 
     func testKeepAliveOfTheConfigIsUsedUnlessTheServerHasItsOwn() async throws {
-        try importConfig("Host *\n  ServerAliveInterval 45\n")
+        try sshConfig.importConfig("Host *\n  ServerAliveInterval 45\n")
         let context = try makeContext()
         let secrets = ["pw": Data("saved".utf8)]
         let server = makeServer(mode: .password)
@@ -963,13 +946,6 @@ final class ConnectionResolverConfigTests: XCTestCase {
         server.keepAliveIntervalOverride = 20
         let own = try await resolve(server, in: context, secrets: secrets)
         XCTAssertEqual(own.keepAliveInterval, 20)
-    }
-
-    private func importConfig(_ text: String) throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        try ConfigStore.saveBookmark(for: url)
     }
 
     private func makeServer(mode: AuthMode, name: String = "target") -> ServerProfile {
@@ -1016,7 +992,8 @@ final class ConnectionResolverConfigTests: XCTestCase {
             },
             secureStore: store,
             passwordOverride: typedPassword,
-            jumpHostPasswords: jumpHostPasswords
+            jumpHostPasswords: jumpHostPasswords,
+            configStorage: sshConfig.storage
         )
     }
 

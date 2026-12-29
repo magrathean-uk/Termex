@@ -199,10 +199,12 @@ run_package_tests() {
     --cache-path "$TERMEX_SWIFTPM_CACHE_PATH" "$@"
 }
 
+# The packages with a committed Package.resolved keep the versions in it.
 run_package_tests ConfigKit
 run_package_tests TerminalKit
-run_package_tests AgentKit
-run_package_tests SSHCore
+run_package_tests AgentKit --force-resolved-versions
+run_package_tests SSHCore --force-resolved-versions
+run_package_tests SSHHybridKEX
 run_package_tests swift-nio-ssh
 
 run_non_live_ui() {
@@ -259,6 +261,8 @@ scripts/preflight_vm_fixtures.sh
 
 TERMEX_XCODE_DERIVED_DATA_PATH="$XCODE_DERIVED_DATA_PATH" \
 TERMEX_XCODEBUILD_QUIET="${TERMEX_XCODEBUILD_QUIET:-0}" \
+TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
+TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
 TERMEX_VM_LIST="$VM_LIST" \
 TERMEX_UI_TEST_SET=full \
 TERMEX_VM_UI_ARTIFACTS_DIR="$ARTIFACTS_DIR/vm-ui" \
@@ -296,8 +300,9 @@ PY
 eval "$sftp_exports"
 
 echo "==> SFTP live matrix"
+TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
 TERMEX_VM_LIST="$VM_LIST" TERMEX_SFTP_MATRIX_REQUIRED="${TERMEX_SFTP_MATRIX_REQUIRED:-1}" \
-  run_package_tests SSHCore --filter "SFTPMatrixLiveTests|LiveSFTPIntegrationTests" \
+  run_package_tests SSHCore --force-resolved-versions --filter "SFTPMatrixLiveTests|LiveSFTPIntegrationTests" \
   | tee "$ARTIFACTS_DIR/sftp-live.log"
 
 echo "==> SFTP throughput summary"

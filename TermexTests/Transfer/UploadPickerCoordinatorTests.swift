@@ -95,7 +95,7 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         defaults.set(true, forKey: UploadPickerCoordinator.hideLargeTransferWarningKey)
         let engine = FakeUploadEngine()
         let sut = coordinator(sizes: ["a": 1])
-        let result = sut.submit(urls: urls("a"), engine: engine, destination: .folder("/srv"), alwaysConfirm: true)
+        let result = sut.submitFromTerminal(urls: urls("a"), engine: engine, destination: .folder("/srv"))
         XCTAssertEqual(result, .awaitingConfirmation)
         XCTAssertTrue(engine.uploads.isEmpty)
         sut.confirm(dontShowAgain: false)
@@ -160,16 +160,55 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: UploadPickerCoordinator.hideLargeTransferWarningKey))
     }
 
+    func testSheetDismissalDropsThePromptAndPendingEngineLikeCancel() {
+        for dismissInteractively in [true, false] {
+            let sut = coordinator(sizes: ["a": 60 * mib])
+            var engine: FakeUploadEngine? = FakeUploadEngine()
+            weak var retainedEngine = engine
+            XCTAssertEqual(
+                sut.submit(urls: urls("a"), engine: engine!, destination: .folder("/srv")),
+                .awaitingConfirmation
+            )
+            engine = nil
+            XCTAssertNotNil(retainedEngine)
+
+            if dismissInteractively {
+                sut.promptBinding.wrappedValue = nil
+            } else {
+                sut.cancel()
+            }
+
+            XCTAssertNil(sut.prompt)
+            XCTAssertNil(retainedEngine)
+            XCTAssertNil(sut.confirm(dontShowAgain: true))
+            XCTAssertFalse(defaults.bool(forKey: UploadPickerCoordinator.hideLargeTransferWarningKey))
+        }
+    }
+
     func testDontShowAgainSuppressesWarningForEveryRoute() {
         let engine = FakeUploadEngine()
         let terminalRoute = coordinator(sizes: ["a": 60 * mib])
-        terminalRoute.submit(urls: urls("a"), engine: engine, destination: .folder("/srv"))
+        XCTAssertEqual(
+            terminalRoute.submitFromTerminal(urls: urls("a"), engine: engine, destination: .folder("/srv")),
+            .awaitingConfirmation
+        )
+        XCTAssertEqual(terminalRoute.prompt?.showsLargeTransferWarning, true)
         terminalRoute.confirm(dontShowAgain: true)
+
+        XCTAssertEqual(
+            terminalRoute.submitFromTerminal(urls: urls("a"), engine: engine, destination: .folder("/other")),
+            .awaitingConfirmation
+        )
+        XCTAssertEqual(terminalRoute.prompt?.showsLargeTransferWarning, false)
+        XCTAssertEqual(terminalRoute.prompt?.destination, .folder("/other"))
+        XCTAssertEqual(engine.uploads.count, 1)
+        terminalRoute.confirm(dontShowAgain: false)
+
         // A second coordinator (the file browser's) shares the same preference.
         let browserRoute = coordinator(sizes: ["a": 60 * mib])
         let result = browserRoute.submit(urls: urls("a"), engine: engine, destination: .folder("/srv"))
         guard case .enqueued = result else { return XCTFail("preference ignored") }
-        XCTAssertEqual(engine.uploads.count, 2)
+        XCTAssertEqual(engine.uploads.map(\.folder), ["/srv", "/other", "/srv"])
     }
 
     func testSecondBatchIsRefusedWhileOneWaits() {

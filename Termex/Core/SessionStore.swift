@@ -5,6 +5,17 @@ import SwiftUI
 import TerminalKit
 import os
 
+/// A disconnect that waits for the user's answer. It names the running shell, not only its server: the shell can
+/// end, and another one can start, while the question is on screen.
+struct DisconnectQuestion: Equatable {
+    let serverID: UUID
+    let serverName: String
+    /// The store's end count of the server when the question was asked. It rises when the session is removed.
+    let endCount: Int
+    /// Rises when the same session connects again.
+    let connectionGeneration: UInt64
+}
+
 /// Manages long-lived terminal sessions so they survive navigation stack pushes/pops.
 /// Session objects stay in memory only, but persistent tmux resume targets are remembered across launches.
 @MainActor @Observable
@@ -37,16 +48,21 @@ final class SessionStore {
     private let defaults: DefaultsAdapter
     private let isProtectedDataAvailable: @MainActor () -> Bool
     private let makeViewModel: @MainActor (ServerProfile) -> TerminalSessionViewModel
+    /// Goes to every open SSH connection of the app, whichever session it belongs to.
+    private let probeConnections: @Sendable () async -> Void
+    @ObservationIgnored private var handledPathChangeID: UUID?
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "SessionStore")
 
     init(
         defaults: DefaultsAdapter = .live,
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
-        makeViewModel: @escaping @MainActor (ServerProfile) -> TerminalSessionViewModel = { TerminalSessionViewModel(server: $0) }
+        makeViewModel: @escaping @MainActor (ServerProfile) -> TerminalSessionViewModel = { TerminalSessionViewModel(server: $0) },
+        probeConnections: @escaping @Sendable () async -> Void = SSHTransportAdapter.live.probeConnections
     ) {
         self.defaults = defaults
         self.isProtectedDataAvailable = isProtectedDataAvailable
         self.makeViewModel = makeViewModel
+        self.probeConnections = probeConnections
         resumableServerIDs = SessionResumeStore.load(defaults: defaults)?.serverIDs ?? []
         defaults.remove("retainedSessionServerIDs")
 
@@ -154,6 +170,28 @@ final class SessionStore {
 
     func disconnectStopsCommands(for serverID: UUID) -> Bool {
         viewModels[serverID]?.disconnectStopsCommands ?? false
+    }
+
+    /// Runs `disconnect` at once when no command would stop. Otherwise returns the question to ask first.
+    func requestDisconnect(of serverID: UUID, disconnect: () -> Void) -> DisconnectQuestion? {
+        guard let viewModel = viewModels[serverID], viewModel.disconnectStopsCommands else {
+            disconnect()
+            return nil
+        }
+        return DisconnectQuestion(
+            serverID: serverID,
+            serverName: viewModel.server.displayName,
+            endCount: sessionEndCount(for: serverID),
+            connectionGeneration: viewModel.connectionGeneration
+        )
+    }
+
+    /// Runs `disconnect` after a yes, unless the shell in question has ended or was replaced by another one.
+    func confirmDisconnect(_ question: DisconnectQuestion, disconnect: () -> Void) {
+        guard let viewModel = viewModels[question.serverID], viewModel.disconnectStopsCommands,
+              sessionEndCount(for: question.serverID) == question.endCount,
+              viewModel.connectionGeneration == question.connectionGeneration else { return }
+        disconnect()
     }
 
     /// Disconnects and removes the session for the given server.
@@ -319,11 +357,18 @@ final class SessionStore {
 
     func sceneDidBecomeActive(_ sceneID: String, using modelContext: ModelContext) {
         surfaceOwnership.sceneBecameActive(sceneID)
+        resumeSessions(inActiveScene: sceneID, using: modelContext)
+    }
+
+    /// A deferred call can come after the window has closed or gone back to the background. It must not make that
+    /// window active again, or its sessions would run unseen and stay awake when the last window leaves.
+    private func resumeSessions(inActiveScene sceneID: String, using modelContext: ModelContext) {
+        guard surfaceOwnership.activeScenes.contains(sceneID) else { return }
         guard isProtectedDataAvailable() else {
             // Keychain reads fail while the device is locked; resuming now
             // would surface a bogus auth failure instead of reattaching tmux.
             deferredResumes["scene:\(sceneID)"] = { [weak self] in
-                self?.sceneDidBecomeActive(sceneID, using: modelContext)
+                self?.resumeSessions(inActiveScene: sceneID, using: modelContext)
             }
             logger.notice("Deferring session resume until protected data is available")
             return
@@ -352,10 +397,17 @@ final class SessionStore {
         for resume in pending.values { resume() }
     }
 
-    func networkPathDidChange() {
-        for viewModel in viewModels.values {
-            viewModel.networkPathDidChange()
-        }
+    /// `id` names the change: every active window reports the same one, and it counts once.
+    func networkPathDidChange(id: UUID = NetworkMonitor.shared.connectedPathChangeID) {
+        guard id != handledPathChangeID else { return }
+        handledPathChangeID = id
+        // Every session hears of it, so no short cut at the first one that needs the probe.
+        let sessionsToProbe = viewModels.values.filter { $0.networkPathDidChange() }
+        guard !sessionsToProbe.isEmpty else { return }
+        // A BSD socket can't migrate interfaces. Probe immediately: a dead
+        // path closes the channel within seconds, and the existing
+        // disconnect → auto-resume → tmux-reattach machinery takes over.
+        Task { [probeConnections] in await probeConnections() }
     }
 
     /// The saved sessions that this window may open by itself: only in the first window of a launch, and only

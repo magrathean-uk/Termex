@@ -212,7 +212,10 @@ final class TmuxSessionPlanTests: XCTestCase {
 
         let script = TmuxSessionPlan.attachCommand(for: config)
 
-        XCTAssertTrue(script.contains("STARTUP_COMMAND_FAILED__"))
+        let typedLine = TmuxSessionPlan.shellQuoted(
+            "eval 'false' || printf '\\n%s%s\\n' __TERMEX_TMUX_ STARTUP_COMMAND_FAILED__"
+        )
+        XCTAssertTrue(script.contains("tmux send-keys -t \"$termex_session:\" \(typedLine) C-m"))
         XCTAssertFalse(script.contains(TmuxAttachResult.startupCommandFailed.marker))
     }
 
@@ -444,18 +447,20 @@ final class TmuxSessionPlanTests: XCTestCase {
 
     /// Released versions gave the session of a Mosh connection a name of its own.
     func testRealTmuxAdoptsTheSessionOfAnEarlierMoshConnection() throws {
-        let sandbox = try makeSandbox()
-        makeSinglePaneSession(sandbox, name: "termex_575757570000")
+        let legacy = "termex_575757570000"
         for intent in [TmuxAttachIntent.initial, .restore] {
+            let sandbox = try makeSandbox()
+            makeSinglePaneSession(sandbox, name: legacy)
             let result = probe(sandbox, intent)
             XCTAssertEqual(result.status, 0, result.out)
             XCTAssertTrue(result.out.contains(TmuxAttachResult.attached.marker), result.out)
-            XCTAssertEqual(sessionNames(sandbox), ["termex_575757570000"])
+            XCTAssertEqual(sessionNames(sandbox), [legacy])
         }
 
         // A session with the present name goes first.
+        let sandbox = try makeSandbox()
         let current = TmuxSessionPlan.sessionName(for: decisionConfig())
-        sandbox.tmuxRun("set-option", "-u", "-t", "termex_575757570000", "@termexServerID")
+        makeSinglePaneSession(sandbox, name: legacy)
         makeSinglePaneSession(sandbox, name: current)
         XCTAssertEqual(probe(sandbox, .restore).status, 0)
         let owner = sandbox.tmuxRun("show-options", "-t", current, "-v", "@termexServerID").out
@@ -743,7 +748,8 @@ final class TmuxSessionPlanTests: XCTestCase {
     /// Another session keeps the tmux server running, so an export would reach nobody.
     func testRealTmuxGivesTheEnvironmentToEveryWindowOfTheNewSessionOnly() throws {
         let sandbox = try makeSandbox()
-        sandbox.tmuxRun("new-session", "-d", "-s", "unrelated", "sleep 600")
+        let unrelated = sandbox.tmuxRun("new-session", "-d", "-s", "unrelated", "sleep 600")
+        XCTAssertEqual(unrelated.status, 0, unrelated.out)
         var config = decisionConfig()
         config.environment = ["EXAMPLE_PLAIN": "it's $HOME; 100%", "EXAMPLE_END": "a;", "EXAMPLE_DASH": "-n"]
         let name = TmuxSessionPlan.sessionName(for: config)
@@ -751,18 +757,30 @@ final class TmuxSessionPlanTests: XCTestCase {
         let result = probe(sandbox, .initial, config: config)
         XCTAssertEqual(result.status, 0, result.out)
         XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
-        XCTAssertEqual(sandbox.tmuxRun("list-windows", "-t", name).out.split(separator: "\n").count, 1)
-        sandbox.tmuxRun("new-window", "-t", name)
+        let first = sandbox.tmuxRun("list-windows", "-t", name, "-F", "#{window_id}")
+        XCTAssertEqual(first.status, 0, first.out)
+        XCTAssertEqual(first.out.split(separator: "\n").count, 1)
+        let second = sandbox.tmuxRun("new-window", "-t", name)
+        XCTAssertEqual(second.status, 0, second.out)
+        let list = sandbox.tmuxRun("list-windows", "-t", name, "-F", "#{window_id}")
+        XCTAssertEqual(list.status, 0, list.out)
+        let windows = list.out.split(separator: "\n").map(String.init)
+        XCTAssertEqual(Set(windows).count, 2, list.out)
 
-        for window in ["\(name):^", "\(name):$"] {
-            sandbox.tmuxRun("send-keys", "-t", window, #"echo "<$EXAMPLE_PLAIN|$EXAMPLE_END|$EXAMPLE_DASH>""#, "C-m")
+        for window in windows {
+            let sent = sandbox.tmuxRun("send-keys", "-t", window, #"echo "<$EXAMPLE_PLAIN|$EXAMPLE_END|$EXAMPLE_DASH>""#, "C-m")
+            XCTAssertEqual(sent.status, 0, sent.out)
             XCTAssertTrue(
                 sandbox.waitUntil { sandbox.paneText(window).contains("<it's $HOME; 100%|a;|-n>") },
                 sandbox.paneText(window)
             )
         }
-        XCTAssertFalse(sandbox.tmuxRun("show-environment", "-g").out.contains("EXAMPLE_"), "every later session would get the values")
-        XCTAssertFalse(sandbox.tmuxRun("show-environment", "-t", "unrelated").out.contains("EXAMPLE_"))
+        let globalEnvironment = sandbox.tmuxRun("show-environment", "-g")
+        XCTAssertEqual(globalEnvironment.status, 0, globalEnvironment.out)
+        XCTAssertFalse(globalEnvironment.out.contains("EXAMPLE_"), "every later session would get the values")
+        let unrelatedEnvironment = sandbox.tmuxRun("show-environment", "-t", "unrelated")
+        XCTAssertEqual(unrelatedEnvironment.status, 0, unrelatedEnvironment.out)
+        XCTAssertFalse(unrelatedEnvironment.out.contains("EXAMPLE_"))
     }
 
     // MARK: Loader
@@ -930,14 +948,26 @@ final class TmuxSessionPlanTests: XCTestCase {
         let result = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .initial))
         XCTAssertEqual(result.status, 0, result.out)
         XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
-        XCTAssertTrue(sandbox.waitUntil {
-            sandbox.paneText(name).split(separator: "\n")
-                .contains { $0.trimmingCharacters(in: .whitespaces) == "STARTUP_RAN" }
-        })
-        XCTAssertTrue(sandbox.tmuxRun("show-options", "-t", name, "-v", "@termexStartupCommand").out.contains("STARTUP_RAN"))
-        Thread.sleep(forTimeInterval: 0.5)
-        let pane = sandbox.paneText(name)
-        XCTAssertFalse(pane.contains(TmuxAttachResult.startupCommandFailed.marker), "success looks like a failure: \(pane)")
+        func verifyAfterPrompt(_ marker: String) {
+            let sent = sandbox.tmuxRun("send-keys", "-t", name, "echo \(marker)", "C-m")
+            XCTAssertEqual(sent.status, 0, sent.out)
+            func lines() -> [String] {
+                sandbox.paneText(name).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+            XCTAssertTrue(sandbox.waitUntil { lines().contains(marker) }, sandbox.paneText(name))
+            XCTAssertEqual(lines().filter { $0 == "STARTUP_RAN" }.count, 1, sandbox.paneText(name))
+            XCTAssertFalse(lines().contains(TmuxAttachResult.startupCommandFailed.marker), sandbox.paneText(name))
+        }
+        verifyAfterPrompt("STARTUP_CHECK_COMPLETE")
+        let recorded = sandbox.tmuxRun("show-options", "-t", name, "-v", "@termexStartupCommand")
+        XCTAssertEqual(recorded.status, 0, recorded.out)
+        XCTAssertEqual(recorded.out.trimmingCharacters(in: .newlines), "echo STARTUP_RAN")
+
+        let restore = sandbox.script(TmuxSessionPlan.startupProbeScript(for: config, intent: .restore))
+        XCTAssertEqual(restore.status, 0, restore.out)
+        XCTAssertTrue(restore.out.contains(TmuxAttachResult.attached.marker), restore.out)
+        verifyAfterPrompt("STARTUP_RESTORE_CHECK_COMPLETE")
+        XCTAssertEqual(sandbox.tmuxRun("show-options", "-t", name, "-v", "@termexStartupCommand").out, recorded.out)
     }
 
     func testRealTmuxFailedStartupCommandPrintsMarker() throws {

@@ -129,6 +129,7 @@ enum TermexArchiveTransferError: LocalizedError {
     case futureArchiveVersion(Int)
     case inaccessibleSecret(String)
     case archiveTooLarge
+    case exportTooLarge(maximumBytes: Int)
     case unsupportedSecurityParameters
 
     var errorDescription: String? {
@@ -149,6 +150,9 @@ enum TermexArchiveTransferError: LocalizedError {
             return "Couldn't read \(label) from secure storage. Unlock the device and try again."
         case .archiveTooLarge:
             return "This archive is too large to import on-device."
+        case .exportTooLarge(let maximumBytes):
+            let limit = Int64(maximumBytes).formatted(.byteCount(style: .memory))
+            return "Nothing was exported. The archive would be larger than \(limit), and Termex could not import it again. Shorten or delete very long snippets, startup commands or environment variables, then export again."
         case .unsupportedSecurityParameters:
             return "This archive uses unsupported security parameters."
         }
@@ -1025,7 +1029,8 @@ enum TermexArchiveTransfer {
     private nonisolated static let minimumPBKDF2Iterations = 50_000
     /// Bounds the work a hostile file can ask for, with room for a higher export cost later.
     private nonisolated static let maximumPBKDF2Iterations = 2_000_000
-    private nonisolated static let maximumArchiveBytes = 8 * 1024 * 1024
+    /// Import refuses a larger file, so export must not hand one out.
+    nonisolated static let maximumArchiveBytes = 8 * 1024 * 1024
     private static let validPorts = 1...65_535
 
     /// Names the secrets that an archive exported now could not restore, or nil when there are none:
@@ -1057,25 +1062,35 @@ enum TermexArchiveTransfer {
         try exportArchive(from: context, password: password, secureStore: .live)
     }
 
+    /// Tests pass their own `folder` and `now`.
     static func exportArchive(
         from context: ModelContext,
         password: String,
-        secureStore: SecureStoreAdapter
+        secureStore: SecureStoreAdapter,
+        in folder: URL? = nil,
+        now: Date = Date()
     ) throws -> URL {
         let password = try validatedExportPassword(password)
-        return try writeArchive(makePayload(from: context, secureStore: secureStore), password: password)
+        return try writeArchive(
+            makePayload(from: context, secureStore: secureStore), password: password, in: folder, now: now
+        )
     }
 
     /// Exports without blocking the screen while the key is derived. When the calling task is
     /// cancelled, no archive is left behind.
-    static func exportArchiveInBackground(from context: ModelContext, password: String) async throws -> URL {
+    static func exportArchiveInBackground(
+        from context: ModelContext,
+        password: String,
+        in folder: URL? = nil,
+        now: Date = Date()
+    ) async throws -> URL {
         let password = try validatedExportPassword(password)
         let payload = try makePayload(from: context, secureStore: .live)
         let url = try await Task.detached(priority: .userInitiated) {
-            try Self.writeArchive(payload, password: password)
+            try Self.writeArchive(payload, password: password, in: folder, now: now)
         }.value
         guard !Task.isCancelled else {
-            try? FileManager.default.removeItem(at: url)
+            ExportFolder.remove(url)
             throw CancellationError()
         }
         return url
@@ -1104,8 +1119,14 @@ enum TermexArchiveTransfer {
         ).build(from: context)
     }
 
-    private nonisolated static func writeArchive(_ payload: TermexArchivePayload, password: String) throws -> URL {
-        try cleanupGeneratedArchives(removeAll: false)
+    private nonisolated static func writeArchive(
+        _ payload: TermexArchivePayload,
+        password: String,
+        in base: URL?,
+        now: Date
+    ) throws -> URL {
+        let base = base ?? archiveBaseURL()
+        try cleanupGeneratedArchives(in: base, removeAll: false)
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1114,22 +1135,27 @@ enum TermexArchiveTransfer {
         let envelope = try encrypt(plaintext, password: password)
         let manifest = manifestPolicy.makeManifest(
             appVersion: payload.appVersion,
-            createdAt: Date(),
+            createdAt: now,
             counts: manifestPolicy.counts(for: payload),
             plaintext: plaintext
         )
         let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
-
-        var folder = archiveBaseURL()
-        let archiveURL = folder.appendingPathComponent(archiveName(), isDirectory: false)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // The file only waits for the share sheet, so it must not reach a device backup.
-        var folderValues = URLResourceValues()
-        folderValues.isExcludedFromBackup = true
-        try? folder.setResourceValues(folderValues)
+        // Only the final bytes tell the size: Base64 and escaped slashes add about a third to the payload.
         let archiveData = try encoder.encode(document)
-        try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
-        return archiveURL
+        guard isWithinSizeLimit(archiveData.count) else {
+            throw TermexArchiveTransferError.exportTooLarge(maximumBytes: maximumArchiveBytes)
+        }
+
+        return try ExportFolder.write(in: base) { folder in
+            // The file only waits for the share sheet, so it must not reach a device backup.
+            var folder = folder
+            var folderValues = URLResourceValues()
+            folderValues.isExcludedFromBackup = true
+            try? folder.setResourceValues(folderValues)
+            let archiveURL = folder.appendingPathComponent(archiveName(at: now), isDirectory: false)
+            try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
+            return archiveURL
+        }
     }
 
     static func importArchive(from url: URL, password: String, into context: ModelContext) throws -> TermexImportSummary {
@@ -1757,6 +1783,11 @@ enum TermexArchiveTransfer {
         Data((0..<count).map { _ in UInt8.random(in: 0...UInt8.max) })
     }
 
+    /// The one size rule for export and import.
+    nonisolated static func isWithinSizeLimit(_ byteCount: Int) -> Bool {
+        byteCount <= maximumArchiveBytes
+    }
+
     private nonisolated static func readArchiveData(from url: URL) throws -> Data {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -1766,7 +1797,7 @@ enum TermexArchiveTransfer {
         }
         if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
            let fileSize = values.fileSize,
-           fileSize > maximumArchiveBytes {
+           !isWithinSizeLimit(fileSize) {
             throw TermexArchiveTransferError.archiveTooLarge
         }
         return try Data(contentsOf: url)
@@ -1786,9 +1817,9 @@ enum TermexArchiveTransfer {
         return baseURL.appendingPathComponent(archiveDirectoryName, isDirectory: true)
     }
 
-    private nonisolated static func archiveName() -> String {
+    private nonisolated static func archiveName(at date: Date) -> String {
         let formatter = ISO8601DateFormatter()
-        let timestamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let timestamp = formatter.string(from: date).replacingOccurrences(of: ":", with: "-")
         return "\(timestamp).\(archiveExtension)"
     }
 
@@ -1796,16 +1827,15 @@ enum TermexArchiveTransfer {
     /// launch, when no share sheet can be using one.
     static func removeLeftoverArchives() {
         do {
-            try cleanupGeneratedArchives(removeAll: true)
+            try cleanupGeneratedArchives(in: archiveBaseURL(), removeAll: true)
         } catch {
             Log.diagnosticsError("Failed to remove leftover archives: \(error.localizedDescription)")
         }
     }
 
-    private nonisolated static func cleanupGeneratedArchives(removeAll: Bool) throws {
+    private nonisolated static func cleanupGeneratedArchives(in baseURL: URL, removeAll: Bool) throws {
         let fileManager = FileManager.default
         try? fileManager.removeItem(at: legacyArchiveBaseURL())
-        let baseURL = archiveBaseURL()
 
         guard fileManager.fileExists(atPath: baseURL.path) else { return }
         if removeAll {

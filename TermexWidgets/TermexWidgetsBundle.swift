@@ -120,7 +120,6 @@ private struct TermexLiveActivityLockScreenView: View {
 private struct TermexLiveActivityMetric: View {
     let title: String
     let value: String
-    var boxed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -129,24 +128,6 @@ private struct TermexLiveActivityMetric: View {
             Text(title)
                 .font(TermexLiveActivityStyle.captionFont)
                 .foregroundStyle(.secondary)
-        }
-        .modifier(TermexMetricContainer(boxed: boxed))
-    }
-}
-
-private struct TermexMetricContainer: ViewModifier {
-    let boxed: Bool
-
-    func body(content: Content) -> some View {
-        if boxed {
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(.primary.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: TermexLiveActivityStyle.radius, style: .continuous))
-        } else {
-            content
         }
     }
 }

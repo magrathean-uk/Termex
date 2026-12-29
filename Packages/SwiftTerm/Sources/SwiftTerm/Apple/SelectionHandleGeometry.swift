@@ -7,7 +7,9 @@
 // the same space `calculateTapHit` reads gestures in.
 //
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 
 struct SelectionHandleGeometry: Equatable {
     struct Handle: Equatable {

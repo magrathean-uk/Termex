@@ -5,10 +5,10 @@ enum TransferProgressSummary {
     /// How far the batches that still have work in them have got (0...1), or nil when nothing is running.
     /// `records` must hold the finished transfers as well: without them, progress would start again after each file.
     static func fraction(for records: [TransferRecord]) -> Double? {
-        let running = TransferClassification.inProgress(records)
-        guard !running.isEmpty else { return nil }
-        let batches = Set(running.map(\.batchID))
-        let counted = TransferClassification.unique(records).filter { batches.contains($0.batchID) }
+        let unique = TransferClassification.unique(records)
+        let batches = Set(unique.lazy.filter { TransferGroup($0.state) == .inProgress }.map(\.batchID))
+        guard !batches.isEmpty else { return nil }
+        let counted = unique.filter { batches.contains($0.batchID) }
         // Bytes say nothing about a waiting file of unknown size, so every file then counts the same.
         if counted.contains(where: { $0.bytesTotal <= 0 && !isSettled($0) }) {
             return counted.reduce(0) { $0 + fraction(of: $1) } / Double(counted.count)

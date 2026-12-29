@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -9,6 +11,7 @@ import shutil
 import stat
 import string
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -178,6 +181,7 @@ ISOLATED=__ISOLATED_MODE__
 EXPECTED_NAMESPACE="__EXPECTED_NAMESPACE__"
 assignments=$(
   python3 - "$LOGIN_JSON" "$VM" "$ISOLATED" "$EXPECTED_NAMESPACE" <<'PY'
+import hashlib
 import json
 import re
 import shlex
@@ -209,6 +213,17 @@ if isolated == "1":
     if type(port) is not int or not 1 <= port <= 65535 or item["host"] != "127.0.0.1":
         raise ValueError("invalid isolated fixture endpoint")
     values.update({"IMAGE": image, "CONTAINER": container})
+else:
+    generation = item.get("image_generation")
+    context = Path(login_json).parent / "docker" / vm
+    try:
+        dockerfile = (context / "Dockerfile").read_bytes()
+        entrypoint = (context / "entrypoint.sh").read_bytes()
+    except OSError as exc:
+        raise SystemExit(f"{vm} fixture files are incomplete; regenerate its assets: {exc}") from exc
+    if generation != hashlib.sha256(dockerfile + b"\\x00" + entrypoint).hexdigest():
+        raise SystemExit(f"{vm} fixture assets are outdated; regenerate its assets")
+    values["FIXTURE_GENERATION"] = generation
 for key, value in values.items():
     print(f"export {key}={shlex.quote(value)}")
 PY
@@ -256,17 +271,32 @@ if [[ "$ISOLATED" == "1" ]]; then
     echo "fixture build returned an invalid image ID" >&2
     exit 1
   fi
-elif ! "$docker_cmd" image inspect "$IMAGE" >/dev/null 2>&1; then
-  "$docker_cmd" build -t "$IMAGE" "$ROOT/docker/$VM"
-fi
-
-if [[ "$ISOLATED" != "1" ]]; then
-  if "$docker_cmd" ps --format '{{.Names}}' | grep -qx "$CONTAINER"; then
-    echo "$VM already running (ssh 127.0.0.1:$PORT)"
-    exit 0
+else
+  generation_label="com.magrathean.termex.fixture-generation"
+  printf -v generation_format '{{ with .Config.Labels }}{{ index . "%s" }}{{ end }}' "$generation_label"
+  container_id=""
+  if container_info=$("$docker_cmd" container inspect "$CONTAINER" \\
+      --format "{{ .Id }} {{ .State.Running }} $generation_format" 2>/dev/null); then
+    read -r container_id container_running container_generation <<< "$container_info"
+    if [[ "$container_generation" != "$FIXTURE_GENERATION" ]]; then
+      echo "$VM fixture container is outdated: $CONTAINER. Refresh it before reuse." >&2
+      exit 1
+    fi
+    if [[ "$container_running" == "true" ]]; then
+      echo "$VM already running (ssh 127.0.0.1:$PORT)"
+      exit 0
+    fi
   fi
-  if "$docker_cmd" ps -a --format '{{.Names}}' | grep -qx "$CONTAINER"; then
-    "$docker_cmd" rm -f "$CONTAINER" >/dev/null
+  if image_generation=$("$docker_cmd" image inspect "$IMAGE" --format "$generation_format" 2>/dev/null); then
+    if [[ "$image_generation" != "$FIXTURE_GENERATION" ]]; then
+      echo "$VM fixture image is outdated: $IMAGE. Refresh it before reuse." >&2
+      exit 1
+    fi
+  else
+    "$docker_cmd" build --label "$generation_label=$FIXTURE_GENERATION" -t "$IMAGE" "$ROOT/docker/$VM"
+  fi
+  if [[ -n "$container_id" ]]; then
+    "$docker_cmd" rm "$container_id" >/dev/null
   fi
 fi
 
@@ -384,16 +414,21 @@ CMD ["/usr/local/bin/termex-fixture-entrypoint"]
 """
 
 
+def image_generation(dockerfile: bytes, entrypoint: bytes) -> str:
+    return hashlib.sha256(dockerfile + b"\0" + entrypoint).hexdigest()
+
+
 def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None = None,
                   namespace: str | None = None) -> None:
     for directory in ["bin", "keys", "docker", "disks", "images"]:
         (root / directory).mkdir(parents=True, exist_ok=True)
 
-    existing = load_existing_login(root / "login.json")
+    login_path = root / "login.json"
+    existing = load_existing_login(login_path) if namespace is None else {}
     ca_path = root / "keys" / "termex_ca"
     ensure_key(ca_path, "termex-ca")
 
-    matrix = {}
+    matrix = existing.copy()
     for spec in specs:
         root_password = existing_password(existing, spec.name, "root") or random_password()
         user_password = existing_password(existing, spec.name, "pwuser") or random_password()
@@ -409,11 +444,13 @@ def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None 
                 "cert": str(key_path) + "-cert.pub",
             })
 
+        dockerfile = dockerfile_for(spec, isolated=namespace is not None)
         matrix[spec.name] = {
             "name": spec.name,
             "host": "127.0.0.1",
             "port": ports[spec.name] if ports is not None else spec.port,
             "guest_ssh_port": 22,
+            "image_generation": image_generation(dockerfile.encode("utf-8"), ENTRYPOINT.encode("utf-8")),
             "password_logins": [
                 {"username": "root", "password": root_password},
                 {"username": "pwuser", "password": user_password},
@@ -423,17 +460,22 @@ def create_assets(root: Path, specs: list[VMSpec], ports: dict[str, int] | None 
 
         context = root / "docker" / spec.name
         context.mkdir(parents=True, exist_ok=True)
-        (context / "Dockerfile").write_text(dockerfile_for(spec, isolated=namespace is not None), encoding="utf-8")
+        (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
         write_executable(context / "entrypoint.sh", ENTRYPOINT)
 
-    tmp_login = root / "login.json.tmp"
-    tmp_login.write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    tmp_login.replace(root / "login.json")
-    os.chmod(root / "login.json", 0o600)
     start_script = START_VM.replace("__ISOLATED_MODE__", "1" if namespace else "0")
     start_script = start_script.replace("__EXPECTED_NAMESPACE__", namespace or "")
     write_executable(root / "bin" / "start_vm.sh", start_script)
-
+    tmp_login = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, prefix=".login.", delete=False) as f:
+            tmp_login = Path(f.name)
+            json.dump(matrix, f, indent=2, sort_keys=True)
+            f.write("\n")
+        tmp_login.replace(login_path)
+    finally:
+        if tmp_login is not None:
+            tmp_login.unlink(missing_ok=True)
 
 def start_vms(root: Path, specs: list[VMSpec]) -> None:
     start_script = root / "bin" / "start_vm.sh"
@@ -476,9 +518,13 @@ def main() -> None:
 
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
-    create_assets(root, specs, ports, namespace if runtime is not None else None)
     if runtime is not None:
+        create_assets(root, specs, ports, namespace)
         (root / "runtime.json").write_text(json.dumps(runtime, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    else:
+        with (root / ".generate.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            create_assets(root, specs)
 
     if args.start and not args.generate_only:
         start_vms(root, specs)

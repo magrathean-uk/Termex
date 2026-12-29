@@ -17,7 +17,8 @@ crash symbols, in a new folder under TERMEX_RELEASE_DIR
 
 An upload needs a clean working folder and a commit that is on the remote main
 branch. Next to the IPA, PATH.source records the commit. --upload-ipa sends an IPA
-that this script built earlier, for example after a failed upload.
+that this script built earlier, for example after a failed upload. A retry that
+syncs metadata also needs a clean checkout of a commit on remote main.
 EOF
 }
 
@@ -105,8 +106,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Refuse caller-owned outputs before credential access or metadata changes.
-for output_path in "$archive_path" "$export_path" "$ipa_path"; do
+# Manual packaging changes directory while zipping the app.
+if [[ -n "$ipa_path" && "$ipa_path" != /* ]]; then
+  ipa_path="$(pwd -P)/$ipa_path"
+fi
+
+# Refuse caller-owned outputs before credential access or metadata changes. The
+# commit record next to the IPA is one of them, even when the IPA has been moved.
+for output_path in "$archive_path" "$export_path" "$ipa_path" "${ipa_path:+$ipa_path.source}"; do
   if [[ -n "$output_path" && ( -e "$output_path" || -L "$output_path" ) ]]; then
     echo "release output already exists: $output_path" >&2
     exit 1
@@ -133,6 +140,13 @@ working_folder_state() {
     print modified
   else
     print clean
+  fi
+}
+
+require_metadata_checkout() {
+  if [[ "$(working_folder_state)" != "clean" || "$(git -C "$repo_root" rev-parse HEAD)" != "$metadata_commit" ]]; then
+    echo "refusing to sync metadata from a changed checkout" >&2
+    return 1
   fi
 }
 
@@ -172,6 +186,15 @@ elif [[ "$source_state" != "clean" ]]; then
   echo "warning: the working folder has uncommitted changes, so this build cannot be uploaded" >&2
 fi
 echo "==> Source commit: $source_commit ($source_state)"
+
+metadata_commit=""
+if [[ -n "$upload_ipa" && $skip_metadata_sync -eq 0 ]]; then
+  metadata_commit="$(git -C "$repo_root" rev-parse HEAD)"
+  require_metadata_checkout
+  if [[ "$metadata_commit" != "$source_commit" ]]; then
+    require_commit_on_main "$metadata_commit"
+  fi
+fi
 
 if [[ -z "$api_key_path" ]]; then
   vault_item="${TERMEX_ASC_1PASSWORD_ITEM:?set it to the op://vault/item that holds the App Store Connect key, or set TERMEX_ASC_KEY_PATH}"
@@ -255,7 +278,15 @@ export_options_path="$(mktemp -t termex-release-export-options)"
 export_log="$(mktemp -t termex-release-export-log)"
 export_marker="$(mktemp -t termex-release-export-marker)"
 
+# Everything that the checks unpack goes in here, so that one cleanup removes it
+# however a check ends. If that fails, the key and the build are still handled.
+validation_root=""
+cleanup_validation() {
+  [[ -z "$validation_root" ]] || rm -rf "$validation_root" || true
+}
+
 cleanup_temp_artifacts() {
+  cleanup_validation
   cleanup_release
   rm -f "$export_options_path" "$export_log" "$export_marker"
 }
@@ -363,19 +394,18 @@ validate_ipa_metadata() {
   local expected_bundle_id="$2"
   local expected_version="$3"
   local expected_build="$4"
-  local unpacked=""
+  local unpacked="$validation_root/metadata"
   local app_plist=""
   local info_plist=""
   local bundle=""
   local actual=""
   local failed=0
 
-  unpacked="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-info.XXXXXX")"
+  mkdir "$unpacked"
   /usr/bin/unzip -qq "$ipa_file" 'Payload/*/Info.plist' -d "$unpacked" 2>/dev/null || true
   app_plist="$(find "$unpacked/Payload" -mindepth 2 -maxdepth 2 -path '*.app/Info.plist' -print -quit 2>/dev/null || true)"
   [[ -n "$app_plist" ]] || {
     echo "ipa has no app Info.plist: $ipa_file" >&2
-    rm -rf "$unpacked"
     return 1
   }
 
@@ -402,15 +432,13 @@ validate_ipa_metadata() {
       failed=1
     }
   done
-  rm -rf "$unpacked"
   return $failed
 }
 
 validate_ipa_app_review_hardware_metadata() {
   local ipa_file="$1"
   local payload_member=""
-  local tmpdir=""
-  local info_plist=""
+  local info_plist="$validation_root/Info.plist"
   local required_capability_count=""
   local required_capability=""
 
@@ -420,8 +448,6 @@ validate_ipa_app_review_hardware_metadata() {
     return 1
   }
 
-  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-plist.XXXXXX")"
-  info_plist="$tmpdir/Info.plist"
   /usr/bin/unzip -p "$ipa_file" "$payload_member" > "$info_plist"
 
   required_capability_count="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$info_plist" 2>/dev/null | "$rg_bin" -c '^[[:space:]]+[^[:space:]]+$' || true)"
@@ -447,7 +473,7 @@ validate_app_signing() {
   local expected_team_id="$2"
   local expected_bundle_id="$3"
   local sign_output=""
-  local entitlements_file=""
+  local entitlements_file="$validation_root/entitlements.plist"
 
   sign_output="$(codesign -dvv "$app_path" 2>&1)"
   printf '%s\n' "$sign_output" | "$rg_bin" -q "Authority=Apple Distribution" || {
@@ -461,46 +487,39 @@ validate_app_signing() {
     return 1
   }
 
-  entitlements_file="$(mktemp -t termex-ipa-entitlements)"
   codesign -d --entitlements :- "$app_path" >"$entitlements_file" 2>/dev/null
   /usr/libexec/PlistBuddy -c "Print :application-identifier" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "${expected_team_id}\\.${expected_bundle_id}" || {
     echo "signed app has wrong application-identifier entitlement: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
   /usr/libexec/PlistBuddy -c "Print :com.apple.developer.team-identifier" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "$expected_team_id" || {
     echo "signed app has wrong team entitlement: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
   /usr/libexec/PlistBuddy -c "Print :get-task-allow" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "false" || {
     echo "signed app still has get-task-allow enabled: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
   # iCloud sync learns of changes on other devices through push. The source says
   # development; the export for the App Store must have replaced it.
   /usr/libexec/PlistBuddy -c "Print :aps-environment" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "production" || {
     echo "signed app does not have aps-environment = production: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
-  rm -f "$entitlements_file"
 }
 
 validate_ipa_signing() {
   local ipa_file="$1"
   local expected_team_id="$2"
   local expected_bundle_id="$3"
-  local unzip_root=""
+  local unzip_root="$validation_root/app"
   local app_path=""
 
-  unzip_root="$(mktemp -d -t termex-ipa-validate)"
+  mkdir "$unzip_root"
   /usr/bin/unzip -qq "$ipa_file" -d "$unzip_root"
   app_path="$(find "$unzip_root/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
   [[ -n "$app_path" ]] || {
     echo "ipa has no .app payload: $ipa_file" >&2
-    rm -rf "$unzip_root"
     return 1
   }
 
@@ -514,7 +533,6 @@ validate_ipa_signing() {
   done
 
   validate_app_signing "$app_path" "$expected_team_id" "$expected_bundle_id"
-  rm -rf "$unzip_root"
 }
 
 if [[ -z "$upload_ipa" ]]; then
@@ -553,6 +571,12 @@ if [[ -z "$upload_ipa" ]]; then
   export_status=${pipestatus[1]}
   set -e
 
+  # The early check was minutes ago, and another build can use the same path.
+  if [[ -e "$ipa_path" || -L "$ipa_path" ]]; then
+    echo "release output appeared during the build: $ipa_path" >&2
+    exit 1
+  fi
+
   if [[ $export_status -eq 0 ]]; then
     exported_ipa="$(find "$export_path" -maxdepth 1 -name '*.ipa' -print -quit)"
     [[ -n "$exported_ipa" ]] || {
@@ -572,24 +596,38 @@ if [[ -z "$upload_ipa" ]]; then
   fi
 fi
 
+validation_root="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-validation.XXXXXX")"
 # In subshells: zsh skips the EXIT trap when a command fails inside a function,
 # and the key and the unchecked build would stay on disk.
 (validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$build_number")
 (validate_ipa_app_review_hardware_metadata "$ipa_path")
 (validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier")
-
 outputs_validated=1
+
+# The upload can take long and does not need the unpacked app.
+cleanup_validation
 
 if [[ -z "$upload_ipa" ]]; then
   # The folder may have changed while the archive was built.
   if [[ "$(git -C "$repo_root" rev-parse HEAD)" != "$source_commit" || "$(working_folder_state)" != "clean" ]]; then
     source_state="modified"
   fi
-  {
-    print "commit $source_commit"
-    print "state $source_state"
-    print "sha256 $(shasum -a 256 "$ipa_path" | awk '{print $1}')"
-  } > "$ipa_path.source"
+  source_record="$ipa_path.source"
+  source_record_text="commit $source_commit
+state $source_state
+sha256 $(shasum -a 256 "$ipa_path" | awk '{print $1}')"
+  # The early check was minutes ago. With noclobber the shell creates the file or
+  # fails, so a record that appeared since then is never replaced.
+  if [[ -e "$source_record" || -L "$source_record" ]] ||
+    ! (setopt noclobber; print -r -- "$source_record_text" > "$source_record"); then
+    echo "cannot write the commit record: $source_record" >&2
+    echo "Something else is there since the build started, or the folder cannot be written. Nothing was replaced or uploaded." >&2
+    echo "The checked build is kept: $ipa_path" >&2
+    echo "Archive with crash symbols: $archive_path" >&2
+    echo "To upload it later, move the other file away and save these lines as $source_record:" >&2
+    print -r -- "$source_record_text" >&2
+    exit 1
+  fi
 fi
 echo "==> IPA ready: $ipa_path"
 echo "==> Source commit: $source_commit ($source_state)"
@@ -604,6 +642,9 @@ fi
 if [[ "$source_state" != "clean" ]]; then
   echo "refusing to upload: the working folder changed during the build" >&2
   exit 1
+fi
+if [[ -n "$metadata_commit" ]]; then
+  require_metadata_checkout
 fi
 
 export API_PRIVATE_KEYS_DIR="$(dirname "$api_key_path")"
@@ -621,6 +662,10 @@ xcrun altool \
 
 # Last, so that a failed build or upload leaves the store listing as it was.
 if [[ $skip_metadata_sync -eq 0 ]]; then
+  if [[ -n "$metadata_commit" ]] && ! require_metadata_checkout; then
+    echo "The build is uploaded. Store metadata was not sent." >&2
+    exit 1
+  fi
   echo "==> Syncing App Store metadata for ${marketing_version}"
   "$repo_root/scripts/sync_app_store_metadata.sh" --marketing-version "$marketing_version" || {
     echo "The build is uploaded, but the store text is not complete. Run scripts/sync_app_store_metadata.sh again." >&2

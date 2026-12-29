@@ -155,9 +155,17 @@ final class SFTPDecoderHardeningTests: XCTestCase {
     }
 
     func testUnknownPacketTypeThrows() throws {
-        // frameLength = 1, payload = single unknown type byte (200).
-        var b = buffer([0x00, 0x00, 0x00, 0x01, 200])
-        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b))
+        var b = buffer([0x00, 0x00, 0x00, 0x01, 254])
+        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b)) {
+            XCTAssertEqual($0 as? SFTPError, .invalidPacket)
+        }
+    }
+
+    func testKnownRequestTypeIsNotAReply() throws {
+        var b = buffer([0x00, 0x00, 0x00, 0x01, SFTPPacketType.extended.rawValue])
+        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b)) {
+            XCTAssertEqual($0 as? SFTPError, .unexpectedPacket)
+        }
     }
 
     func testHugeNameCountThrowsWithoutOverallocating() throws {

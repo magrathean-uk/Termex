@@ -72,7 +72,7 @@ struct TerminalSessionScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.termexSceneID) private var sceneID
     private var viewModel: TerminalSessionViewModel
-    @State private var showingForwards = false
+    @State private var forwardsSheet = ForwardsSheetState()
     @State private var showingSnippets = false
     @State private var snippetToFill: Snippet?
     @State private var pendingSnippet: Snippet?
@@ -89,13 +89,11 @@ struct TerminalSessionScreen: View {
     @State private var showingKeyDeployment = false
     @State private var showingShellIntegrationOffer = false
     @State private var uploadCoordinator = UploadPickerCoordinator()
-    @State private var exportURL: URL?
-    @State private var isPreparingDiagnostics = false
+    /// The transcript or the diagnostics bundle that is shared or being prepared.
+    @State private var export = ShareExport()
     @State private var webPreviewRequest: WebPreviewRequest?
-    @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
-    /// Asks tmux for the shell's folder while the user picks the files to upload.
-    @State private var tmuxFolder: Task<String?, Never>?
+    @State private var uploadSelection = TerminalUploadSelection()
     private let closeNavigation: (() -> Void)?
     private let onShowSession: (_ server: ServerProfile, _ takesKeyboard: Bool) -> Void
     private var theme: TerminalColorScheme {
@@ -109,7 +107,7 @@ struct TerminalSessionScreen: View {
             progress: transferProgress,
             reportsFolder: viewModel.terminalController.remoteCWD != nil,
             onUpload: {
-                tmuxFolder = askTmuxForFolder()
+                uploadSelection.begin(folder: askTmuxForFolder())
                 showingUploadImporter = true
             },
             onBrowse: { showingRemoteFiles = true },
@@ -199,7 +197,7 @@ struct TerminalSessionScreen: View {
         switch route {
         case .palette: showingPalette = true
         case .connectionReport: showingConnectionReport = true
-        case .forwards: showingForwards = true
+        case .forwards: forwardsSheet.isPresented = true
         case .files: showingRemoteFiles = true
         case .snippets: showingSnippets = true
         case .installKey: showingKeyDeployment = true
@@ -220,7 +218,7 @@ struct TerminalSessionScreen: View {
             // Saves this terminal's zoom as the default for every terminal.
             let controller = viewModel.terminalController
             if let size = controller.fontSizeOverride {
-                AppSettings.shared.terminalFontSize = size
+                AppSettings.shared.useAsDefaultFontSize(size)
                 controller.fontSizeOverride = nil
             }
         }
@@ -270,6 +268,11 @@ struct TerminalSessionScreen: View {
                 .onChange(of: transfersAvailable, initial: true) { _, available in
                     if available { _ = currentTransferEngine() }
                 }
+                // Covers another session, another window and a disconnect. The full-screen Transfers list can
+                // hide the terminal too, but the user has not left it.
+                .onDisappear {
+                    if !showingTransfersSheet { uploadSelection.retire() }
+                }
             }
         }
         .terminalNavigationChrome(
@@ -285,7 +288,7 @@ struct TerminalSessionScreen: View {
                 onClose: { disconnectAndClose() },
                 onBackToLibrary: { backToLibrary() },
                 // The screen's Forwards sheet can open the web preview.
-                onForwards: { showingForwards = true },
+                onForwards: { forwardsSheet.isPresented = true },
                 onSearch: { showingSearch = true },
                 onActions: { showingActions = true }
             )
@@ -303,17 +306,15 @@ struct TerminalSessionScreen: View {
             ).deliver()
         }
         .terminalAlerts(viewModel)
-        .sheet(isPresented: $showingForwards, onDismiss: {
+        .sheet(isPresented: $forwardsSheet.isPresented, onDismiss: {
             // A sheet cannot present over another one, so the preview opens
             // once the Forwards sheet has gone.
-            if let url = pendingWebPreviewURL {
-                pendingWebPreviewURL = nil
+            if let url = forwardsSheet.takePreview() {
                 webPreviewRequest = WebPreviewRequest(url: url)
             }
         }) {
             ForwardsView(viewModel: viewModel) { url in
-                pendingWebPreviewURL = url
-                showingForwards = false
+                forwardsSheet.choosePreview(url)
             }
         }
         .sheet(isPresented: $showingSnippets, onDismiss: runPendingSnippet) {
@@ -376,7 +377,7 @@ struct TerminalSessionScreen: View {
                 }
             }
         }
-        .sheet(item: $uploadCoordinator.prompt) { prompt in
+        .sheet(item: uploadCoordinator.promptBinding) { prompt in
             PreTransferWarningSheet(
                 prompt: prompt,
                 onConfirm: { dontShowAgain, folder in
@@ -390,12 +391,10 @@ struct TerminalSessionScreen: View {
         .fileImporter(
             isPresented: $showingUploadImporter,
             allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case let .success(urls) = result {
-                prepareUpload(urls)
-            }
-        }
+            allowsMultipleSelection: true,
+            onCompletion: uploadPicked,
+            onCancellation: { uploadSelection.retire() }
+        )
         .sheet(isPresented: $showingShellIntegrationOffer) {
             ShellIntegrationOfferSheet(destination: remoteDestinationLabel) { rcPath, snippet in
                 try await installShellIntegration(rcPath: rcPath, snippet: snippet)
@@ -458,12 +457,12 @@ struct TerminalSessionScreen: View {
         .overlay(alignment: .top) { diagnosticsProgress }
         .sheet(
             isPresented: Binding(
-                get: { exportURL != nil },
-                set: { if !$0 { cleanupExportURL() } }
+                get: { export.url != nil },
+                set: { if !$0 { export.finishSharing() } }
             )
         ) {
-            if let exportURL {
-                ActivityView(activityItems: [exportURL])
+            if let url = export.url {
+                ActivityView(activityItems: [url])
                     .ignoresSafeArea()
             }
         }
@@ -483,7 +482,7 @@ struct TerminalSessionScreen: View {
 
     @ViewBuilder
     private var diagnosticsProgress: some View {
-        if isPreparingDiagnostics {
+        if export.isPreparing {
             ProgressView("Preparing diagnostics…")
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -520,10 +519,10 @@ struct TerminalSessionScreen: View {
 
     /// Any sheet, cover, importer or prompt this screen has up.
     private var modalActive: Bool {
-        viewModel.hasOpenPrompt || showingForwards || showingSnippets || snippetToFill != nil || showingConnectionReport
+        viewModel.hasOpenPrompt || forwardsSheet.isPresented || showingSnippets || snippetToFill != nil || showingConnectionReport
             || showingSearch || showingActions || showingPalette || paletteDestination != nil
             || showingTransfersSheet || showingUploadImporter || showingRemoteFiles
-            || showingKeyDeployment || showingShellIntegrationOffer || exportURL != nil
+            || showingKeyDeployment || showingShellIntegrationOffer || export.url != nil
             || webPreviewRequest != nil || uploadCoordinator.prompt != nil
     }
 
@@ -539,13 +538,17 @@ struct TerminalSessionScreen: View {
         else if showingRemoteFiles { showingRemoteFiles = false }
         else if showingTransfersSheet { showingTransfersSheet = false }
         else if showingSearch { showingSearch = false }
-        else if showingForwards { showingForwards = false }
+        else if forwardsSheet.isPresented { forwardsSheet.isPresented = false }
         else if showingSnippets { showingSnippets = false }
         else if showingConnectionReport { showingConnectionReport = false }
         else if showingPalette { showingPalette = false }
         else if showingActions { showingActions = false }
-        else if exportURL != nil { cleanupExportURL() }
+        else if export.url != nil { export.finishSharing() }
         else if showingUploadImporter { showingUploadImporter = false }
+        else if showingUploadImporter {
+            showingUploadImporter = false
+            uploadSelection.retire()
+        }
     }
 
     /// What the Terminal menu and hardware shortcuts can do in this window. While a modal is up the
@@ -564,7 +567,7 @@ struct TerminalSessionScreen: View {
         var handlers: [TerminalCommand: () -> Void] = [
             .closeTerminal: { backToLibrary() },
             .search: { showingSearch = true },
-            .forwards: { showingForwards = true },
+            .forwards: { forwardsSheet.isPresented = true },
             .exportDiagnostics: { prepareDiagnosticsExport() },
             .clearScreen: { controller.clearScreen() },
             .clearScrollback: { controller.clearScrollback() },
@@ -638,36 +641,26 @@ struct TerminalSessionScreen: View {
         return Task { await TmuxPaneFolder.current(serverID: serverID, executor: executor) }
     }
 
-    private func prepareUpload(_ urls: [URL]) {
-        guard !urls.isEmpty, let engine = requireTransferEngine(action: "Upload") else {
-            return
-        }
-        guard let question = tmuxFolder else {
-            submitUpload(urls, engine: engine, destination: viewModel.uploadDestination)
-            return
-        }
-        tmuxFolder = nil
-        Task {
-            let folder = await question.value
-            submitUpload(
-                urls,
-                engine: engine,
-                destination: viewModel.uploadDestination.insideTmux(paneFolder: folder)
-            )
-        }
+    private func uploadPicked(_ result: Result<[URL], any Error>) {
+        uploadSelection.finish(
+            result,
+            engine: { requireTransferEngine(action: "Upload") },
+            destination: { viewModel.uploadDestination },
+            submit: submitUpload,
+            fail: { viewModel.errorMessage = $0 }
+        )
     }
 
     /// Always asks first: the folder comes from the terminal's output or from the server, and the user has to see
     /// where the files go.
-    private func submitUpload(_ urls: [URL], engine: TransferEngine, destination: UploadDestination) {
+    private func submitUpload(_ urls: [URL], engine: any UploadEnqueuing, destination: UploadDestination) {
         guard !isClosing else { return }
         // Server, destination and selection are captured here and never resolved again.
-        let result = uploadCoordinator.submit(
+        let result = uploadCoordinator.submitFromTerminal(
             urls: urls,
             engine: engine,
             serverName: viewModel.server.name,
-            destination: destination,
-            alwaysConfirm: true
+            destination: destination
         )
         if result == .rejected, !urls.isEmpty {
             viewModel.errorMessage = "Finish the upload that is waiting for confirmation first."
@@ -691,6 +684,8 @@ struct TerminalSessionScreen: View {
     /// Leaves this window's view only. The session, and any tmux session on the server, keep running.
     private func backToLibrary() {
         guard !isClosing else { return }
+        uploadSelection.retire()
+        export.cancelPreparation()
         RootRoutePersistence.clear(scene: sceneID)
         dismiss()
         closeNavigation?()
@@ -700,6 +695,7 @@ struct TerminalSessionScreen: View {
     private func disconnectAndClose() {
         guard !isClosing else { return }
         isClosing = true
+        export.cancelPreparation()
         ShortcutSnippetDelivery.abandon(for: viewModel.server)
         // Otherwise the next launch opens this server and connects again.
         RootRoutePersistence.clear(scene: sceneID)
@@ -729,37 +725,25 @@ struct TerminalSessionScreen: View {
             .replacingOccurrences(of: ":", with: "-")
 
         do {
-            exportURL = try TranscriptExport.write(transcript, fileName: "\(safeServerName)-transcript.txt")
+            export.share(try TranscriptExport.write(transcript, fileName: "\(safeServerName)-transcript.txt"))
         } catch {
             viewModel.errorMessage = "Failed to export transcript: \(error.localizedDescription)"
         }
     }
 
     private func prepareDiagnosticsExport() {
-        guard !isPreparingDiagnostics else { return }
-        isPreparingDiagnostics = true
-        Task {
-            defer { isPreparingDiagnostics = false }
-            do {
-                exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
-                    for: DiagnosticsArchiveRequest(
-                        scopeName: viewModel.server.displayName,
-                        serverID: viewModel.server.id,
-                        connectionReport: viewModel.connectionReport,
-                        transcript: viewModel.terminalController.exportTranscript()
-                    )
+        export.prepare { [viewModel] in
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                for: DiagnosticsArchiveRequest(
+                    scopeName: viewModel.server.displayName,
+                    serverID: viewModel.server.id,
+                    connectionReport: viewModel.connectionReport,
+                    transcript: viewModel.terminalController.exportTranscript()
                 )
-            } catch {
-                viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
-            }
+            )
+        } onFailure: { [viewModel] error in
+            viewModel.errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
         }
-    }
-
-    private func cleanupExportURL() {
-        if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
-        }
-        exportURL = nil
     }
 }
 
@@ -773,9 +757,7 @@ extension TerminalInputRouter {
         state: inout TerminalInputModifierState,
         settings: TerminalRuntimeSettings
     ) -> ArraySlice<UInt8> {
-        let bytes = snippetBytes(for: payload, bracketedPaste: bracketedPaste)
-        guard settings.forceLineMode else { return bytes[...] }
-        guard payload.utf8.last == 0x0D else {
+        if settings.forceLineMode, payload.utf8.last != 0x0D {
             // Only text with a line break counts as a paste, as in `snippetBytes`.
             if payload.utf8.contains(0x0A) {
                 state.appendLineModePaste(TerminalPaste(text: payload, bracketed: bracketedPaste))
@@ -784,6 +766,8 @@ extension TerminalInputRouter {
             }
             return []
         }
+        let bytes = snippetBytes(for: payload, bracketedPaste: bracketedPaste)
+        guard settings.forceLineMode else { return bytes[...] }
         let heldLine = state.appendLineMode([0x0D], bracketedPaste: bracketedPaste).dropLast()
         return heldLine + bytes
     }
@@ -1013,7 +997,6 @@ private struct CommandPaletteDestinationSheet: View {
             if let record = transferRecord(id) {
                 List {
                     TransferRowView(
-                        registry: .shared,
                         record: record,
                         onCancel: { engine(for: record)?.cancel(recordID: record.id) },
                         onRetry: { engine(for: record)?.retry(record) },

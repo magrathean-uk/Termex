@@ -129,6 +129,7 @@ struct ImportPlan: Equatable, Sendable {
 
     /// Keeps at most one item per id, in first-occurrence order, and records the repeats.
     ///
+    /// Without `sameItem`, all copies of an id are one item and are not compared with each other.
     /// Copies of an id that `sameItem` treats as one item collapse to the copy with the
     /// highest `secretCount` (the earliest on a tie), with `merge` folding in what the other
     /// copies of that item add (counted in `count`, not listed as skipped: nothing is lost).
@@ -148,7 +149,7 @@ struct ImportPlan: Equatable, Sendable {
         kind: ItemKind,
         id: (Item) -> UUID,
         secretCount: (Item) -> Int = { _ in 0 },
-        sameItem: (Item, Item) -> Bool = { _, _ in true },
+        sameItem: ((Item, Item) -> Bool)? = nil,
         merge: (Item, Item) -> Item = { kept, _ in kept },
         matchesExisting: (Item) -> Bool? = { _ in nil },
         identified: (Item) -> Bool = { _ in true },
@@ -171,12 +172,16 @@ struct ImportPlan: Equatable, Sendable {
             let copies = hasIdentified ? allCopies.filter(identified) : allCopies
             let unidentified = hasIdentified ? allCopies.filter { !identified($0) } : []
             var clusters: [[Item]] = []
-            for copy in copies {
-                if let index = clusters.firstIndex(where: { $0.allSatisfy { sameItem($0, copy) } }) {
-                    clusters[index].append(copy)
-                } else {
-                    clusters.append([copy])
+            if let sameItem {
+                for copy in copies {
+                    if let index = clusters.firstIndex(where: { $0.allSatisfy { sameItem($0, copy) } }) {
+                        clusters[index].append(copy)
+                    } else {
+                        clusters.append([copy])
+                    }
                 }
+            } else {
+                clusters = [copies]
             }
             let representatives = clusters.compactMap { cluster in
                 Self.mostSecrets(cluster, secretCount: secretCount).map { cluster.reduce($0, merge) }

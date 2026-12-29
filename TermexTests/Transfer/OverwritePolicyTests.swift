@@ -5,18 +5,19 @@ import XCTest
 final class OverwritePolicyTests: XCTestCase {
     func testOverwriteWithoutApplyToAllReprompts() async {
         let policy = OverwritePolicy()
-        var calls = 0
-        policy.uiPresenter = { _, _, _ in
-            calls += 1
-            return .overwrite(applyToAll: false)
+        let batchID = UUID()
+        var asked: [String] = []
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return path == "/a" ? .overwrite(applyToAll: false) : .cancel
         }
 
-        let first = await policy.resolve(path: "/a", batchID: UUID(), batchSize: 3)
-        let second = await policy.resolve(path: "/b", batchID: UUID(), batchSize: 3)
+        let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
+        let second = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
 
         XCTAssertEqual(first, .overwrite)
-        XCTAssertEqual(second, .overwrite)
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(second, .cancel)
+        XCTAssertEqual(asked, ["/a", "/b"])
     }
 
     func testApplyToAllPersistsForBatchOnly() async {
@@ -87,7 +88,78 @@ final class OverwritePolicyTests: XCTestCase {
         XCTAssertEqual(calls, 1)
 
         policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
-        let retried = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3, reusesStickySkip: false)
+        let retried = await policy.resolve(
+            path: "/a", batchID: batchID, batchSize: 3, questionsBeforeRetry: policy.questionCount
+        )
         XCTAssertEqual(retried, .overwrite)
+    }
+
+    func testReplaceAllIsRememberedForTheBatchButNotForARetry() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        var asked: [String] = []
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return .overwrite(applyToAll: true)
+        }
+        _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
+        let beforeRetry = policy.questionCount
+
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return .cancel
+        }
+        let retried = await policy.resolve(
+            path: "/a", batchID: batchID, batchSize: 3, reusesStickyRename: false, questionsBeforeRetry: beforeRetry
+        )
+        let pending = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
+
+        XCTAssertEqual(retried, .cancel)
+        XCTAssertEqual(pending, .overwrite, "the choice still holds for the rest of the batch")
+        XCTAssertEqual(asked, ["/a", "/a"])
+    }
+
+    func testAChoiceForAllMadeAfterTheRetryAppliesToEveryRetriedTransfer() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        var asked: [String] = []
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return .overwrite(applyToAll: true)
+        }
+        _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 2)
+        let beforeRetry = policy.questionCount
+
+        for path in ["/a", "/b"] {
+            let decision = await policy.resolve(
+                path: path, batchID: batchID, batchSize: 2, questionsBeforeRetry: beforeRetry
+            )
+            XCTAssertEqual(decision, .overwrite)
+        }
+
+        XCTAssertEqual(asked, ["/a", "/a"])
+    }
+
+    /// Where the download cannot be checked, the question says that Replace keeps the existing file.
+    func testReplaceAllThatKeepsTheFilesDoesNotReplaceOneLater() async {
+        let policy = OverwritePolicy()
+        let batchID = UUID()
+        var asked: [String] = []
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return .overwrite(applyToAll: true)
+        }
+        _ = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3, canReplace: false)
+        let kept = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3, canReplace: false)
+        XCTAssertEqual(kept, .overwrite)
+
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return .cancel
+        }
+        let replaceable = await policy.resolve(path: "/c", batchID: batchID, batchSize: 3)
+
+        XCTAssertEqual(replaceable, .cancel)
+        XCTAssertEqual(asked, ["/a", "/c"])
     }
 }

@@ -162,11 +162,19 @@ z00jQkHg==
         let loop = EmbeddedEventLoop()
         let delegate = makeAuthDelegate(for: host, resolved: resolved, onRejection: {}, onExhausted: { _ in })
         var offers: [NIOSSHPublicKey?] = []
-        for _ in 0..<count {
+        for index in 0...count {
             let promise = loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
-            delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+            delegate.nextAuthenticationType(
+                after: .init(lastStep: index == 0 ? .started : .rejected, availableMethods: methods, serverMethodNames: []),
+                nextChallengePromise: promise
+            )
             loop.run()
-            switch try XCTUnwrap(try promise.futureResult.wait()).offer {
+            let result = try promise.futureResult.wait()
+            if index == count {
+                XCTAssertNil(result, "All offers should be exhausted after the last rejection")
+                break
+            }
+            switch try XCTUnwrap(result).offer {
             case .privateKey(let key):
                 offers.append(key.publicKey)
             case .password:

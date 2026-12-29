@@ -219,13 +219,13 @@ struct KeyReimportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case let .success(urls) = result, let url = urls.first {
-                viewModel.loadFile(url: url)
-            }
+            viewModel.filePicked(result)
         }
+        .onDisappear { viewModel.discardPendingFile() }
     }
 
     private func save() {
+        guard !viewModel.isFilePending else { return }
         viewModel.errorMessage = nil
         guard key.modelContext != nil else {
             viewModel.errorMessage = "This key was deleted. Import the file as a new key instead."

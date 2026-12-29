@@ -96,6 +96,17 @@ func snippetActionLabel(insertMode: SnippetInsertMode, sendMode: SnippetSendMode
 struct SnippetRecipient: Identifiable, Equatable {
     let id: UUID
     let label: String
+    /// The session that the pane showed when it was offered. Only the workspace compares it; a terminal on its
+    /// own sends to the session it holds.
+    var session: SnippetSession?
+}
+
+/// Tells the session of a server from a later one of the same server.
+struct SnippetSession: Equatable {
+    /// The store's end count of the server. It rises when the session is removed.
+    let endCount: Int
+    /// Rises when a reconnect starts another shell, but not when it returns to the same tmux session.
+    let shellGeneration: UInt64
 }
 
 /// Who a snippet goes to. Chosen in the confirmation sheet, never inferred at send time.
@@ -124,11 +135,11 @@ struct SnippetDeliveryReport: Equatable {
             if skippedLabels.isEmpty {
                 return "There is no session to send to. Open a session and try again."
             }
-            return "Nothing was sent. No connected session to receive it (\(skippedLabels.joined(separator: ", ")) not connected). Reconnect and try again."
+            return "Nothing was sent. Not connected, moved, closed or restarted: \(skippedLabels.joined(separator: ", ")). Check the terminal and try again."
         }
         let sent = "Sent to \(sentLabels.count) \(sentLabels.count == 1 ? "session" : "sessions") (\(sentLabels.joined(separator: ", ")))."
         guard !skippedLabels.isEmpty else { return sent }
-        return "\(sent) Skipped \(skippedLabels.count) not connected (\(skippedLabels.joined(separator: ", ")))."
+        return "\(sent) Skipped \(skippedLabels.count) not connected, moved, closed or restarted (\(skippedLabels.joined(separator: ", ")))."
     }
 }
 
@@ -162,11 +173,12 @@ func snippetRecipientIDs(for scope: SnippetDeliveryScope, in recipients: [Snippe
     }
 }
 
+/// The copy goes one place after the original. `SnippetInsertion` makes room first when there is no higher number.
 func makeSnippetDuplicate(from snippet: Snippet) -> Snippet {
     Snippet(
         name: snippet.name.isEmpty ? "" : "\(snippet.name) Copy",
         command: snippet.command,
-        sortOrder: snippet.sortOrder + 1,
+        sortOrder: snippet.sortOrder == .max ? .max : snippet.sortOrder + 1,
         insertModeRaw: snippet.insertMode.rawValue,
         sendModeRaw: snippet.sendMode.rawValue
     )
@@ -255,16 +267,19 @@ struct SnippetsView: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("snippets.addFromEmpty")
             }
-        } else if filteredSnippets.isEmpty {
-            ContentUnavailableView.search(text: searchText)
         } else {
-            snippetList
+            let matches = filteredSnippets
+            if matches.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else {
+                snippetList(matches)
+            }
         }
     }
 
-    private var snippetList: some View {
+    private func snippetList(_ matches: [Snippet]) -> some View {
         List {
-            ForEach(filteredSnippets) { snippet in
+            ForEach(matches) { snippet in
                 snippetRow(for: snippet)
             }
             .onMove(perform: moveSnippets)
@@ -355,12 +370,9 @@ struct SnippetsView: View {
     }
 
     private func duplicate(_ snippet: Snippet) {
-        let duplicate = makeSnippetDuplicate(from: snippet)
-        modelContext.insert(duplicate)
         do {
-            try modelContext.save()
+            try SnippetInsertion.duplicate(snippet, in: modelContext)
         } catch {
-            modelContext.rollback()
             Log.general.error("Failed to duplicate snippet: \(error.localizedDescription, privacy: .private)")
             changeError = ChangeError(title: "Could Not Duplicate Snippet", message: error.localizedDescription)
         }
@@ -373,18 +385,16 @@ struct SnippetEditorView: View {
 
     private let snippet: Snippet?
     @State private var name = ""
-    @State private var command = ""
+    @State private var draft: SnippetCommandDraft
     @State private var insertMode: SnippetInsertMode = .send
     @State private var sendMode: SnippetSendMode = .enter
     @State private var nlPrompt = ""
-    @State private var generating = false
-    @State private var generationError: String?
     @State private var saveError: String?
 
     init(snippet: Snippet? = nil) {
         self.snippet = snippet
         _name = State(initialValue: snippet?.name ?? "")
-        _command = State(initialValue: snippet?.command ?? "")
+        _draft = State(initialValue: SnippetCommandDraft(command: snippet?.command ?? ""))
         _insertMode = State(initialValue: snippet?.insertMode ?? .send)
         _sendMode = State(initialValue: snippet?.sendMode ?? .enter)
     }
@@ -395,7 +405,7 @@ struct SnippetEditorView: View {
                 Section {
                     TextField("Name (optional)", text: $name)
                         .accessibilityIdentifier("snippetEditor.name")
-                    TextField("Command", text: $command, axis: .vertical)
+                    TextField("Command", text: $draft.command, axis: .vertical)
                         .lineLimit(4...8)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -423,18 +433,18 @@ struct SnippetEditorView: View {
                             .lineLimit(1...3)
                             .accessibilityIdentifier("snippetEditor.nlPrompt")
                         Button {
-                            generateCommand()
+                            draft.generate(from: nlPrompt)
                         } label: {
                             HStack {
                                 Label("Generate command", systemImage: "sparkles")
-                                if generating {
+                                if draft.isGenerating {
                                     Spacer()
                                     ProgressView()
                                 }
                             }
                         }
-                        .disabled(nlPrompt.trimmingCharacters(in: .whitespaces).isEmpty || generating)
-                        if let generationError {
+                        .disabled(nlPrompt.trimmingCharacters(in: .whitespaces).isEmpty || draft.isGenerating)
+                        if let generationError = draft.generationError {
                             Text(generationError)
                                 .font(TermexDesign.Typography.caption)
                                 .foregroundStyle(.red)
@@ -467,38 +477,27 @@ struct SnippetEditorView: View {
                     Button("Save") {
                         save()
                     }
-                    .disabled(command.isEmpty)
+                    .disabled(draft.command.isEmpty)
                     .accessibilityIdentifier("snippetEditor.save")
                 }
             }
         }
+        .onDisappear { draft.cancelGeneration() }
     }
 
     /// What the double braces in the command mean, so that a template is not taken for a value or the reverse.
     private var placeholderNote: String {
-        let names = SnippetPlaceholders.names(in: command)
+        let names = SnippetPlaceholders.names(in: draft.command)
         if names.isEmpty {
             return "Write {{name}} where Termex should ask for a value. Other braces, such as {{.Names}}, are sent as written."
         }
         return "Asks before sending for: \(names.joined(separator: ", ")). To send the braces as written, put a backslash before them: \\{{\(names[0])}}."
     }
 
-    private func generateCommand() {
-        let request = nlPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !request.isEmpty else { return }
-        generating = true
-        generationError = nil
-        Task {
-            defer { generating = false }
-            do {
-                command = try await OnDeviceAssistant.generateCommand(from: request)
-            } catch {
-                generationError = "Couldn't generate a command. \(error.localizedDescription)"
-            }
-        }
-    }
-
     private func save() {
+        // A late answer must not change the command that is being saved.
+        draft.cancelGeneration()
+        let command = draft.command
         do {
             if let snippet {
                 try StartupSnippetCopies.update(for: snippet, to: command, in: modelContext)
@@ -506,17 +505,16 @@ struct SnippetEditorView: View {
                 snippet.command = command
                 snippet.insertMode = insertMode
                 snippet.sendMode = sendMode
+                try modelContext.save()
             } else {
                 let snippet = Snippet(
                     name: name,
                     command: command,
-                    sortOrder: nextSortOrder(),
                     insertModeRaw: insertMode.rawValue,
                     sendModeRaw: sendMode.rawValue
                 )
-                modelContext.insert(snippet)
+                try SnippetInsertion.add(snippet, in: modelContext)
             }
-            try modelContext.save()
         } catch {
             modelContext.rollback()
             Log.general.error("Failed to save snippet: \(error.localizedDescription, privacy: .private)")
@@ -524,11 +522,5 @@ struct SnippetEditorView: View {
             return
         }
         dismiss()
-    }
-
-    private func nextSortOrder() -> Int {
-        let descriptor = FetchDescriptor<Snippet>()
-        let existing = (try? modelContext.fetch(descriptor)) ?? []
-        return (existing.map(\.sortOrder).max() ?? -1) + 1
     }
 }

@@ -56,15 +56,12 @@ private enum IdentityImportTarget {
 }
 
 private enum OnboardingDocumentImportRequest: Identifiable, Equatable {
-    case key(IdentityImportTarget)
-    case certificate(IdentityImportTarget)
+    case key(IdentityImportTarget, id: UUID)
+    case certificate(IdentityImportTarget, id: UUID)
 
-    var id: String {
+    var id: UUID {
         switch self {
-        case let .key(target):
-            return "key-\(target.debugName)"
-        case let .certificate(target):
-            return "certificate-\(target.debugName)"
+        case let .key(_, id), let .certificate(_, id): id
         }
     }
 }
@@ -102,6 +99,8 @@ struct OnboardingView: View {
     @State private var identitiesOnly = false
 
     @State private var portForwards: [PortForwardConfig] = []
+    /// The forwards that the last applied SSH config entry offered.
+    @State private var configForwards: [PortForwardConfig] = []
 
     /// Set by an unresolved ProxyJump import; cleared only by an explicit jump-host choice (D35).
     @State private var jumpHostChoiceMessage: String?
@@ -123,11 +122,12 @@ struct OnboardingView: View {
     @State private var jumpSelectedCertificateIDs: Set<UUID> = []
     @State private var jumpIdentitiesOnly = false
 
-    @State private var configHosts: [ResolvedHostConfig] = []
-    @State private var configError: String?
+    @State private var sshConfig = SSHConfigHostLoader()
+    @State private var configImportJob = SSHConfigImportJob()
     @State private var didLoadConfigHosts = false
 
     @State private var activeDocumentImport: OnboardingDocumentImportRequest?
+    @State private var identityFileImport = ServerFormFileImport()
     @State private var showingConfigImport = false
     @State private var errorMessage: String?
     @State private var showSSHConfig = false
@@ -136,6 +136,8 @@ struct OnboardingView: View {
     @State private var connectionTest = ServerConnectionTestModel()
     @State private var pendingExit: OnboardingExit?
     @FocusState private var focusedField: Field?
+    @State private var focusRequest = OnboardingFocusRequest()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         onComplete: @escaping (OnboardingServerDraft?) -> Void,
@@ -166,6 +168,9 @@ struct OnboardingView: View {
             .onDisappear {
                 // A test must not go on, or wait for a passphrase, behind the next screen.
                 connectionTest.cancel()
+                focusRequest.cancel()
+                identityFileImport.cancel()
+                configImportJob.cancel()
             }
     }
 
@@ -176,7 +181,7 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     footer
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(footerTransition)
                 }
                 .background(Color(.systemGroupedBackground).ignoresSafeArea())
                 // The welcome step shows its title below the icon.
@@ -202,29 +207,17 @@ struct OnboardingView: View {
                         Spacer()
                         Button("Done") {
                             focusedField = nil
+                            // The fields of a port forward are not in `Field`.
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         }
                         .accessibilityIdentifier("onboarding.keyboardDone")
                     }
                 }
         }
         .sheet(item: $activeDocumentImport) { request in
-            switch request {
-            case let .key(target):
-                DocumentImportSheet(
-                    title: "Import Key",
-                    contentTypes: [.data, .plainText],
-                    onPick: { url in
-                        importKeyFile(url, target: target)
-                    }
-                )
-            case let .certificate(target):
-                DocumentImportSheet(
-                    title: "Import Certificate",
-                    contentTypes: [.data, .plainText],
-                    onPick: { url in
-                        importCertificateFile(url, target: target)
-                    }
-                )
+            DocumentImportSheet(contentTypes: [.data, .plainText]) { url in
+                guard activeDocumentImport?.id == request.id else { return }
+                importIdentityFile(url, request: request)
             }
         }
         .fileImporter(
@@ -235,12 +228,16 @@ struct OnboardingView: View {
             switch result {
             case let .success(urls):
                 guard let url = urls.first else { return }
-                do {
-                    // Names what the config changes for saved servers and what Termex does not use.
-                    errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
-                    loadConfigHosts()
-                } catch {
-                    errorMessage = UserFacingMessage.config(error)
+                configImportJob.start(from: url, in: modelContext) { result in
+                    switch result {
+                    case .success(let imported):
+                        errorMessage = imported.message
+                        // The new config can send the same details elsewhere.
+                        connectionTest.cancel()
+                        sshConfig.presentCommitted(imported.overview)
+                    case .failure(let error):
+                        errorMessage = UserFacingMessage.config(error)
+                    }
                 }
             case let .failure(error):
                 errorMessage = UserFacingMessage.config(error)
@@ -259,9 +256,9 @@ struct OnboardingView: View {
         }
         .onChange(of: activeDocumentImport) { _, request in
             switch request {
-            case let .key(target):
+            case let .key(target, _):
                 Log.keyImport.debug("onboarding activeDocumentImport=key target=\(target.debugName, privacy: .public)")
-            case let .certificate(target):
+            case let .certificate(target, _):
                 Log.certImport.debug("onboarding activeDocumentImport=certificate target=\(target.debugName, privacy: .public)")
             case nil:
                 Log.general.debug("onboarding activeDocumentImport cleared")
@@ -279,6 +276,8 @@ struct OnboardingView: View {
     }
 
     private func leave(_ exit: OnboardingExit) {
+        identityFileImport.cancel()
+        configImportJob.cancel()
         switch exit {
         case .withoutServer:
             onComplete(nil)
@@ -301,7 +300,12 @@ struct OnboardingView: View {
         }
     }
 
+    private var footerTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
     private var stepTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
         let insertEdge: Edge = isAdvancing ? .trailing : .leading
         let removeEdge: Edge = isAdvancing ? .leading : .trailing
 
@@ -440,7 +444,7 @@ struct OnboardingView: View {
         .onAppear {
             if !didLoadConfigHosts {
                 didLoadConfigHosts = true
-                loadConfigHosts()
+                sshConfig.refresh()
             }
         }
     }
@@ -510,9 +514,16 @@ struct OnboardingView: View {
         }
     }
 
-    private func passwordRow(_ title: String, prompt: String, text: Binding<String>, id: String? = nil) -> some View {
+    private func passwordRow(
+        _ title: String,
+        prompt: String,
+        text: Binding<String>,
+        id: String? = nil,
+        focus: Field
+    ) -> some View {
         LabeledContent(title) {
             SecureField(prompt, text: text)
+                .focused($focusedField, equals: focus)
                 .textContentType(.password)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -581,6 +592,7 @@ struct OnboardingView: View {
             Picker("Auth Mode", selection: Binding(
                 get: { authMode },
                 set: { mode in
+                    if mode != authMode { identityFileImport.cancel() }
                     authMode = mode
                     selectedKeyIDs = preselectingDefaultKey(in: selectedKeyIDs, for: mode)
                 }
@@ -591,7 +603,7 @@ struct OnboardingView: View {
             .pickerStyle(.segmented)
 
             if authMode == .password {
-                passwordRow("Password", prompt: "Enter password", text: $password, id: "onboarding.password")
+                passwordRow("Password", prompt: "Enter password", text: $password, id: "onboarding.password", focus: .password)
             }
 
             if authMode == .key {
@@ -691,8 +703,10 @@ struct OnboardingView: View {
     @ViewBuilder
     private var selectedKeyCertificateSummary: some View {
         if !selectedKeyIDs.isEmpty {
-            ForEach(selectedKeys) { key in
-                let attached = attachedCertificateNames(for: key)
+            let selected = selectedKeys
+            let lookup = ServerFormCertificateLookup(selected.isEmpty ? [] : certificates)
+            ForEach(selected) { key in
+                let attached = lookup.names(for: key)
                 LabeledContent(
                     key.displayName,
                     value: attached.isEmpty ? "No certificates attached." : attached.joined(separator: ", ")
@@ -703,8 +717,8 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var sshConfigContent: some View {
-        if !configHosts.isEmpty {
-            ForEach(configHosts) { host in
+        if !sshConfig.hosts.isEmpty {
+            ForEach(sshConfig.hosts) { host in
                 Button {
                     applyConfigHost(host)
                 } label: {
@@ -722,7 +736,7 @@ struct OnboardingView: View {
                     }
                 }
             }
-        } else if let configError {
+        } else if let configError = sshConfig.errorMessage {
             OnboardingInlineNotice(text: configError, kind: .info)
         } else {
             Text("Import or refresh your SSH config to fill this form.")
@@ -731,12 +745,14 @@ struct OnboardingView: View {
         }
 
         Button {
-            loadConfigHosts()
+            sshConfig.refresh()
         } label: {
             Label("Refresh", systemImage: "arrow.clockwise")
         }
 
         Button {
+            identityFileImport.cancel()
+            configImportJob.cancel()
             showingConfigImport = true
         } label: {
             Label("Import", systemImage: "square.and.arrow.down")
@@ -747,7 +763,8 @@ struct OnboardingView: View {
         Binding(
             get: { jumpHostMode },
             set: { mode in
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                if mode != jumpHostMode { identityFileImport.cancel() }
+                withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.86)) {
                     jumpHostMode = mode
                 }
                 // Direct and Create are explicit choices; Existing waits for the picker below.
@@ -775,6 +792,14 @@ struct OnboardingView: View {
 
         if let jumpHostChoiceMessage {
             OnboardingInlineNotice(text: jumpHostChoiceMessage, kind: .warning)
+            // The picker already shows Direct then, so choosing it there may change nothing.
+            if jumpHostMode == .direct {
+                Button("Connect Directly") {
+                    if errorMessage == jumpHostChoiceMessage { errorMessage = nil }
+                    self.jumpHostChoiceMessage = nil
+                }
+                .accessibilityIdentifier("onboarding.jump.connectDirectly")
+            }
         }
 
         switch jumpHostMode {
@@ -869,7 +894,13 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var customJumpHostAuthenticationRows: some View {
-        Toggle("Use same auth + identities as destination", isOn: $jumpReuseMainAuthentication)
+        Toggle("Use same auth + identities as destination", isOn: Binding(
+            get: { jumpReuseMainAuthentication },
+            set: { usesDestination in
+                if usesDestination != jumpReuseMainAuthentication { identityFileImport.cancel() }
+                jumpReuseMainAuthentication = usesDestination
+            }
+        ))
 
         if jumpReuseMainAuthentication {
             Text(jumpReuseSummary)
@@ -879,6 +910,7 @@ struct OnboardingView: View {
             Picker("Jump Auth Mode", selection: Binding(
                 get: { jumpAuthMode },
                 set: { mode in
+                    if mode != jumpAuthMode { identityFileImport.cancel() }
                     jumpAuthMode = mode
                     jumpSelectedKeyIDs = preselectingDefaultKey(in: jumpSelectedKeyIDs, for: mode)
                 }
@@ -889,7 +921,7 @@ struct OnboardingView: View {
             .pickerStyle(.segmented)
 
             if jumpAuthMode == .password {
-                passwordRow("Jump Password", prompt: "Enter jump-host password", text: $jumpPassword)
+                passwordRow("Jump Password", prompt: "Enter jump-host password", text: $jumpPassword, focus: .jumpPassword)
             }
 
             if jumpAuthMode == .key {
@@ -940,8 +972,10 @@ struct OnboardingView: View {
                     }
                 }
 
-                ForEach(jumpSelectedKeys) { key in
-                    let attached = attachedCertificateNames(for: key)
+                let selected = jumpSelectedKeys
+                let lookup = ServerFormCertificateLookup(selected.isEmpty ? [] : certificates)
+                ForEach(selected) { key in
+                    let attached = lookup.names(for: key)
                     LabeledContent(
                         key.displayName,
                         value: attached.isEmpty ? "No certificates attached to this key." : attached.joined(separator: ", ")
@@ -1001,7 +1035,8 @@ struct OnboardingView: View {
                     "Directory",
                     prompt: "~/",
                     text: $tmuxWorkingDirectory,
-                    id: "onboarding.tmux.directory"
+                    id: "onboarding.tmux.directory",
+                    focus: .tmuxDirectory
                 )
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -1015,7 +1050,8 @@ struct OnboardingView: View {
                 "Startup Command",
                 prompt: "Optional",
                 text: $startupCommand,
-                id: "onboarding.startupCommand"
+                id: "onboarding.startupCommand",
+                focus: .startupCommand
             )
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -1085,11 +1121,7 @@ struct OnboardingView: View {
             }
 
             Button {
-                if step == .finish {
-                    submitServer()
-                } else {
-                    advance()
-                }
+                advance()
             } label: {
                 Text(footerPrimaryButtonTitle)
             }
@@ -1108,17 +1140,26 @@ struct OnboardingView: View {
     }
 
     private func setStep(_ newStep: OnboardingStep, forward: Bool, focus: Field? = nil) {
+        identityFileImport.cancel()
+        configImportJob.cancel()
         isAdvancing = forward
+        focusRequest.cancel()
         if focus == nil {
             focusedField = nil
         }
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.88, blendDuration: 0.15)) {
+        // With Reduce Motion the step only fades.
+        withAnimation(
+            reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.88, blendDuration: 0.15)
+        ) {
             step = newStep
         }
         if let focus {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                focusedField = focus
-            }
+            // A field that the user has tapped meanwhile keeps the cursor.
+            focusRequest.schedule(
+                after: .milliseconds(160),
+                isWanted: { step == newStep && focusedField == nil },
+                perform: { focusedField = focus }
+            )
         }
     }
 
@@ -1144,6 +1185,9 @@ struct OnboardingView: View {
         case .server:
             setStep(.welcome, forward: false)
         case .finish:
+            // The server can be changed there, so a running test must not report later. A finished one stays: it
+            // counts until the details change.
+            connectionTest.cancelIfRunning()
             setStep(.server, forward: false)
         }
     }
@@ -1344,35 +1388,14 @@ struct OnboardingView: View {
             jumpHost: jumpHost,
             usePersistentTmux: usePersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
-            startupCommand: startupCommand
+            startupCommand: startupCommand,
+            configForwards: configForwards
         )
-    }
-
-    private func loadConfigHosts() {
-        Task {
-            do {
-                let hosts = try await Task.detached(priority: .userInitiated) {
-                    try ConfigStore.resolveHosts()
-                }.value
-
-                await MainActor.run {
-                    configHosts = hosts
-                    configError = nil
-                }
-            } catch ConfigStoreError.missingBookmark {
-                // Nothing is imported yet, which needs no attention.
-                configHosts = []
-                configError = nil
-            } catch {
-                await MainActor.run {
-                    configHosts = []
-                    configError = UserFacingMessage.config(error)
-                }
-            }
-        }
+        .orderingKeys(listed: keys.map(\.keychainID))
     }
 
     private func applyConfigHost(_ host: ResolvedHostConfig) {
+        identityFileImport.cancel()
         let result = configImport.apply(
             host,
             to: SSHConfigFormFields(
@@ -1389,6 +1412,7 @@ struct OnboardingView: View {
             availableServers: availableJumpHosts,
             keys: keys
         )
+        configForwards = SSHConfigImportSupport.portForwards(from: host)
         name = result.fields.name
         hostname = result.fields.hostname
         port = result.fields.port
@@ -1397,17 +1421,12 @@ struct OnboardingView: View {
         selectedKeyIDs = result.fields.keyIDs
         identitiesOnly = result.fields.identitiesOnly
         portForwards = result.fields.portForwards
-        if let jumpID = result.fields.jumpHostID {
-            jumpHostMode = .existing
-            selectedJumpHostID = jumpID
-        } else if jumpHostMode == .existing || result.jumpHostMessage != nil {
-            // Direct, not an empty existing selection: validateJumpHost would fill that with the
-            // first server.
-            jumpHostMode = .direct
-            selectedJumpHostID = nil
-        }
+        jumpHostMode = JumpHostMode(configJumpHostID: result.fields.jumpHostID)
+        selectedJumpHostID = result.fields.jumpHostID
         errorMessage = result.jumpHostMessage
         jumpHostChoiceMessage = result.jumpHostMessage
+        // The choice is made in there, and the section is closed at first.
+        if result.jumpHostMessage != nil { showJumpHost = true }
     }
 
     private func deletePortForward(id: UUID) {
@@ -1419,6 +1438,7 @@ struct OnboardingView: View {
         Log.keyImport.debug("onboarding beginKeyImport target=\(target.debugName, privacy: .public)")
 
         if let fixture = UITestBootstrap.keyFixture {
+            identityFileImport.cancel()
             importKey(
                 name: fixture.name,
                 text: fixture.text,
@@ -1427,7 +1447,7 @@ struct OnboardingView: View {
             return
         }
 
-        activeDocumentImport = .key(target)
+        activeDocumentImport = .key(target, id: identityFileImport.begin())
     }
 
     private func beginCertificateImport(for target: IdentityImportTarget) {
@@ -1435,6 +1455,7 @@ struct OnboardingView: View {
         Log.certImport.debug("onboarding beginCertificateImport target=\(target.debugName, privacy: .public)")
 
         if let fixture = UITestBootstrap.certificateFixture {
+            identityFileImport.cancel()
             importCertificate(
                 name: fixture.name,
                 text: fixture.text,
@@ -1443,32 +1464,22 @@ struct OnboardingView: View {
             return
         }
 
-        activeDocumentImport = .certificate(target)
+        activeDocumentImport = .certificate(target, id: identityFileImport.begin())
     }
 
-    private func importKeyFile(_ url: URL, target: IdentityImportTarget) {
-        Log.keyImport.debug("onboarding importKeyFile target=\(target.debugName, privacy: .public)")
-        do {
-            try importKey(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: readUTF8TextFile(from: url, logger: Log.keyImport),
-                target: target
-            )
-        } catch {
-            errorMessage = UserFacingMessage.keyImport(error)
-        }
-    }
-
-    private func importCertificateFile(_ url: URL, target: IdentityImportTarget) {
-        Log.certImport.debug("onboarding importCertificateFile target=\(target.debugName, privacy: .public)")
-        do {
-            try importCertificate(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: readUTF8TextFile(from: url, logger: Log.certImport),
-                target: target
-            )
-        } catch {
-            errorMessage = UserFacingMessage.certificateImport(error)
+    private func importIdentityFile(_ url: URL, request: OnboardingDocumentImportRequest) {
+        let name = url.deletingPathExtension().lastPathComponent
+        identityFileImport.load(url, for: request.id) { result in
+            switch (request, result) {
+            case let (.key(target, _), .success(text)):
+                importKey(name: name, text: text, target: target)
+            case let (.certificate(target, _), .success(text)):
+                importCertificate(name: name, text: text, target: target)
+            case let (.key, .failure(error)):
+                errorMessage = UserFacingMessage.keyImport(error)
+            case let (.certificate, .failure(error)):
+                errorMessage = UserFacingMessage.certificateImport(error)
+            }
         }
     }
 
@@ -1510,35 +1521,12 @@ struct OnboardingView: View {
         }
     }
 
-    private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
-        logger.debug(" inline onboarding import file selected: \(url.lastPathComponent, privacy: .public)")
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if hasAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text.",
-            ])
-        }
-        return text
-    }
-
     private var selectedKeys: [KeyRecord] {
         keys.filter { selectedKeyIDs.contains($0.keychainID) }
     }
 
     private var jumpSelectedKeys: [KeyRecord] {
         keys.filter { jumpSelectedKeyIDs.contains($0.keychainID) }
-    }
-
-    private func attachedCertificateNames(for key: KeyRecord) -> [String] {
-        let lookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return key.certificateIDs.compactMap { lookup[$0]?.displayName }
     }
 
     private var availableJumpHosts: [ServerProfile] {
@@ -1585,10 +1573,10 @@ struct OnboardingView: View {
     }
 
     private var sshConfigSummary: String {
-        if !configHosts.isEmpty {
-            return "\(TermexDesign.plural(configHosts.count, "host")) found"
+        if !sshConfig.hosts.isEmpty {
+            return "\(TermexDesign.plural(sshConfig.hosts.count, "host")) found"
         }
-        if configError != nil {
+        if sshConfig.errorMessage != nil {
             return "Needs attention"
         }
         return "Optional"
@@ -1640,10 +1628,16 @@ enum OnboardingStep: Hashable, CaseIterable {
     }
 }
 
-private enum JumpHostMode: String, CaseIterable, Identifiable {
+enum JumpHostMode: String, CaseIterable, Identifiable {
     case direct
     case existing
     case custom
+
+    /// The mode after an SSH config entry was applied, whatever was chosen before. Without a jump host it is
+    /// Direct, not an empty Existing: validation would fill that with the first server.
+    init(configJumpHostID: UUID?) {
+        self = configJumpHostID == nil ? .direct : .existing
+    }
 
     var id: String {
         rawValue
@@ -1674,10 +1668,14 @@ private enum Field: Hashable {
     case host
     case port
     case username
+    case password
+    case tmuxDirectory
+    case startupCommand
     case jumpName
     case jumpHost
     case jumpPort
     case jumpUsername
+    case jumpPassword
 }
 
 enum OnboardingLayoutMetrics {

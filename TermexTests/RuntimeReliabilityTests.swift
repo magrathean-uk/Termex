@@ -8,13 +8,6 @@ import XCTest
 
 @MainActor
 final class RuntimeReliabilityTests: XCTestCase {
-    override func setUp() async throws {
-        try await super.setUp()
-        DiagnosticsLogStore.shared.clearAll()
-        try? DiagnosticsArchiveBuilder.clearStoredDiagnostics()
-        try? FileManager.default.removeItem(at: Log.liveLogFileURL)
-    }
-
     func testAutoResumeReconnectBudgetAllowsMultipleAttempts() {
         var budget = TerminalSessionViewModel.AutoResumeReconnectBudget()
 
@@ -75,7 +68,11 @@ final class RuntimeReliabilityTests: XCTestCase {
         let engine = TerminalSessionEngine(
             server: ServerProfile(name: "Demo", hostname: "demo.termex.app", username: "demo"),
             isDemoModeEnabled: { true },
-            transport: transport.adapter
+            transport: transport.adapter,
+            makeDemoForwardListener: { _, onEvent in
+                Task { @MainActor in onEvent(.ready) }
+                return IdleDemoListener()
+            }
         )
 
         engine.start(using: context)
@@ -494,7 +491,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
     }
 
-    func testInactiveAndErrorForwardsUseDismissInsteadOfRemoteStop() {
+    func testInactiveAndErrorForwardsOfferDismiss() {
         let inactive = ForwardSession(
             handle: SSHForwardHandle(id: UUID()),
             forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
@@ -693,14 +690,23 @@ final class RuntimeReliabilityTests: XCTestCase {
         let secondSession = try XCTUnwrap(
             engine.activeForwards.first(where: { $0.forward.bindPort == 9090 })
         )
+        let firstSession = try XCTUnwrap(
+            engine.activeForwards.first(where: { $0.forward.bindPort == 8080 })
+        )
+        let stoppedBefore = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stoppedBefore, [])
         await engine.stopForward(secondSession)
 
-        XCTAssertEqual(engine.activeForwards.count, 1)
+        // An inactive row can still hold its listener, so dismissing it has to stop that one.
+        let stoppedFirst = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stoppedFirst, [secondSession.handle.id])
+        XCTAssertEqual(engine.activeForwards.map(\.id), [firstSession.id])
         XCTAssertEqual(engine.forwardError, inactiveForwardMessage(for: firstForward))
 
-        let firstSession = try XCTUnwrap(engine.activeForwards.first)
         await engine.stopForward(firstSession)
 
+        let stoppedBoth = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stoppedBoth, [secondSession.handle.id, firstSession.handle.id])
         XCTAssertTrue(engine.activeForwards.isEmpty)
         XCTAssertNil(engine.forwardError)
 
@@ -867,6 +873,64 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(forwards(config(ports: [5432, 6432])), ["5432 db1"])
     }
 
+    func testForwardRemovedInTheFirstRunSetupStaysAwayAfterTheSave() throws {
+        let suite = "forward-setup-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let context = ModelContext(try makeContainer())
+        let store = ArchiveImportMemoryStore()
+        func entry(_ alias: String, ports: [Int]) -> ResolvedHostConfig {
+            ResolvedHostConfig(
+                hostAlias: alias,
+                hostName: "example.com",
+                localForwards: ports.map {
+                    SSHForwardSpec(kind: .local, bindAddress: "127.0.0.1", bindPort: $0, targetHost: "db1", targetPort: 5432)
+                }
+            )
+        }
+        /// The draft that the setup makes once an entry was applied and its rows were edited.
+        func draft(_ entry: ResolvedHostConfig, keeping forwards: [PortForwardConfig]) throws -> OnboardingServerDraft {
+            try XCTUnwrap(ServerProfileDraftBuilder(
+                name: entry.hostAlias, hostname: entry.hostName, port: "22", username: "deploy", password: "",
+                authMode: .auto, selectedKeyIDs: ["key"], selectedCertificateIDs: [], identitiesOnly: false,
+                portForwards: forwards, jumpHost: .direct,
+                configForwards: SSHConfigImportSupport.portForwards(from: entry)
+            ).makeDraft())
+        }
+        func started(_ entry: ResolvedHostConfig, on id: UUID) throws -> [String] {
+            let server = try XCTUnwrap(context.fetch(FetchDescriptor<ServerProfile>()).first { $0.id == id })
+            return ForwardingCoordinator.configuredForwards(
+                config: entry, server: ServerSnapshot(server: server), defaults: defaults
+            ).forwards.map { "\($0.bindPort) \($0.targetHost ?? "")" }
+        }
+        let first = entry("first", ports: [5432, 6432])
+        var offered = SSHConfigImportSupport.portForwards(from: first)
+        offered[0].targetAddress = "db2"
+        let own = PortForwardConfig(type: .local, bindPort: 7432, targetAddress: "db3", targetPort: 5432)
+
+        // One changed, one removed and one new. A failed save notes nothing; the same draft can be saved again.
+        let edited = try draft(first, keeping: [offered[0], own])
+        XCTAssertThrowsError(
+            try OnboardingCompletionPolicy.save(edited, context: context, secureStore: store.adapter, defaults: defaults) { _ in
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        )
+        XCTAssertTrue(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+        let id = try OnboardingCompletionPolicy.save(
+            edited, context: context, secureStore: store.adapter, defaults: defaults
+        )
+        XCTAssertEqual(try started(first, on: id), ["5432 db2", "7432 db3"])
+        XCTAssertEqual(try started(entry("first", ports: [5432, 6432, 8432]), on: id), ["5432 db2", "7432 db3", "8432 db1"])
+
+        // Only the entry that was applied last counts, and only for the server that was saved from it.
+        let second = entry("second", ports: [6432])
+        let other = try OnboardingCompletionPolicy.save(
+            draft(second, keeping: []), context: context, secureStore: store.adapter, defaults: defaults
+        )
+        XCTAssertEqual(try started(second, on: other), [])
+        XCTAssertEqual(try started(first, on: other), ["5432 db1"])
+    }
+
     func testOnlyAddressesOfTheLocalNetworkAskForItsPermission() {
         for host in ["192.168.1.4", "10.0.0.1", "nas.local", "fd00::1", "fc00::1", "FE80::1%en0", "[fd12::1]", "::1"] {
             XCTAssertTrue(LocalNetworkPermissionTrigger.requiresLocalNetworkPermission(for: host), host)
@@ -940,42 +1004,61 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
     }
 
-    func testArchiveImportDeduplicatesKnownHostEndpoints() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
-        sourceContext.insert(
-            KnownHostRecord(
-                hostname: "example.com",
-                port: 22,
-                keyFingerprint: "SHA256:first",
-                keyType: "ssh-ed25519"
+    /// The archive is written by hand, because an export never holds two keys for one endpoint.
+    func testArchiveImportKeepsTheOlderOfTwoKeysForOneEndpoint() throws {
+        let olderID = UUID()
+        let newerID = UUID()
+        let archiveURL = try ArchiveImportFixture.writeArchive(knownHosts: [
+            ArchiveImportFixture.knownHost(
+                id: newerID, hostname: "example.com", fingerprint: "SHA256:newer",
+                createdAt: Date(timeIntervalSince1970: 2_000)
+            ),
+            ArchiveImportFixture.knownHost(
+                id: olderID, hostname: "example.com", fingerprint: "SHA256:older",
+                createdAt: Date(timeIntervalSince1970: 1_000)
             )
-        )
-        sourceContext.insert(
-            KnownHostRecord(
-                hostname: "example.com",
-                port: 22,
-                keyFingerprint: "SHA256:second",
-                keyType: "ssh-ed25519"
-            )
-        )
-        try sourceContext.save()
+        ])
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+        let targetContext = ModelContext(try makeContainer())
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
-        let targetContainer = try makeContainer()
-        let targetContext = ModelContext(targetContainer)
-
-        _ = try TermexArchiveTransfer.importArchive(
+        let summary = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "archive-secret",
-            into: targetContext
+            password: ArchiveImportFixture.password,
+            into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+            options: TermexArchiveImportOptions(configLookup: { _ in nil })
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
-        XCTAssertEqual(knownHosts.count, 1)
-        XCTAssertEqual(knownHosts[0].hostname, "example.com")
-        XCTAssertEqual(knownHosts[0].port, 22)
-        XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:first")
+        XCTAssertEqual(knownHosts.map(\.id), [olderID])
+        XCTAssertEqual(knownHosts.map(\.keyFingerprint), ["SHA256:older"])
+        XCTAssertEqual(summary.insertedKnownHosts, 1)
+        XCTAssertEqual(summary.plan.conflicts.map(\.id), [newerID])
+        XCTAssertEqual(
+            summary.plan.conflicts.map(\.action),
+            [.conflict(.hostKeyChanged(trustedFingerprint: "SHA256:older", incomingFingerprint: "SHA256:newer"))]
+        )
+    }
+
+    func testArchiveExportHoldsTheOlderOfTwoKeysForOneEndpoint() throws {
+        let context = ModelContext(try makeContainer())
+        context.insert(KnownHostRecord(
+            hostname: "example.com", port: 22, keyFingerprint: "SHA256:newer", keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 2_000)
+        ))
+        context.insert(KnownHostRecord(
+            hostname: "Example.com", port: 22, keyFingerprint: "SHA256:older", keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 1_000)
+        ))
+        try context.save()
+
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: context, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
+
+        let export = try ArchiveImportFixture.readExport(from: archiveURL, password: "archive-secret")
+        let knownHosts = try XCTUnwrap(export.payload["knownHosts"] as? [[String: Any]])
+        XCTAssertEqual(knownHosts.map { $0["keyFingerprint"] as? String }, ["SHA256:older"])
     }
 
     func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {
@@ -991,7 +1074,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
         let localRecord = KnownHostRecord(
@@ -1017,7 +1103,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
             password: "archive-secret",
-            into: targetContext
+            into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+            options: TermexArchiveImportOptions(configLookup: { _ in nil })
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
@@ -1100,97 +1187,84 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testArchiveImportRollsBackSecureWritesOnFailure() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
+        let serverID = UUID()
+        let archiveURL = try ArchiveImportFixture.writeArchive(servers: [
+            ArchiveImportFixture.server(
+                id: serverID, name: "Test", hostname: "example.com", passwordData: Data("new password".utf8)
+            ),
+            ArchiveImportFixture.server(
+                id: UUID(), name: "Second", hostname: "second.example.com", passwordData: Data("second".utf8)
+            )
+        ])
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
 
-        let passwordKeychainID = UUID().uuidString
-        try LocalSecureStore.save(id: passwordKeychainID, data: Data("pw".utf8))
-        defer { LocalSecureStore.delete(id: passwordKeychainID) }
-
-        let privateKeyID = UUID().uuidString
-        try LocalSecureStore.save(id: privateKeyID, data: Data("private-key".utf8))
-        defer { LocalSecureStore.delete(id: privateKeyID) }
-
-        let server = ServerProfile(
-            name: "Test",
-            hostname: "example.com",
-            username: "root",
-            passwordKeychainID: passwordKeychainID
+        // This device has the first server already, so the first write replaces a password.
+        let targetContext = ModelContext(try makeContainer())
+        targetContext.insert(ServerProfile(
+            id: serverID, name: "Device", hostname: "example.com", username: "deploy",
+            passwordKeychainID: "device-password"
+        ))
+        try targetContext.save()
+        let secureStore = FailingSecureStore(
+            storage: ["device-password": Data("old password".utf8)], failingSave: 2
         )
-        let key = KeyRecord(
-            name: "Test Key",
-            keyType: "ed25519",
-            keychainID: privateKeyID
-        )
-        sourceContext.insert(server)
-        sourceContext.insert(key)
-        try sourceContext.save()
-
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
-        let targetContainer = try makeContainer()
-        let targetContext = ModelContext(targetContainer)
-        let secureStore = FailingSecureStore(failAfterSaveCount: 1)
 
         XCTAssertThrowsError(
             try TermexArchiveTransfer.importArchive(
                 from: archiveURL,
-                password: "archive-secret",
+                password: ArchiveImportFixture.password,
                 into: targetContext,
                 secureStore: secureStore.adapter
             )
-        )
+        ) { XCTAssertTrue($0 is FailingSecureStore.InjectedFailure, "\($0)") }
 
-        XCTAssertTrue(secureStore.storage.isEmpty)
-        XCTAssertTrue(try targetContext.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
-        XCTAssertTrue(try targetContext.fetch(FetchDescriptor<KeyRecord>()).isEmpty)
+        XCTAssertEqual(secureStore.firstSave?.id, "device-password")
+        XCTAssertEqual(secureStore.firstSave?.data, Data("new password".utf8))
+        XCTAssertEqual(secureStore.storage, ["device-password": Data("old password".utf8)])
+        XCTAssertFalse(targetContext.hasChanges)
+        for context in [targetContext, ModelContext(targetContext.container)] {
+            let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+            XCTAssertEqual(servers.map(\.name), ["Device"])
+            XCTAssertEqual(servers.map(\.passwordKeychainID), ["device-password"])
+        }
     }
 
-    func testResumeTargetRoundTripsDispositionAndLoadsLegacyData() throws {
-        defer { SessionResumeStore.clear() }
-
+    func testResumeTargetRoundTripsItsDisposition() {
+        let defaults = MemoryDefaults().adapter
+        let serverID = UUID()
         let target = ResumeTarget(
-            serverIDs: [UUID(uuidString: "11111111-1111-1111-1111-111111111111")!],
-            primaryServerID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
-            disposition: .tmux(
-                serverID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
-                workspaceID: nil,
-                sessionName: nil
-            ),
+            serverIDs: [UUID(), serverID],
+            primaryServerID: serverID,
+            // Neither value is one that a missing disposition would be filled in with.
+            disposition: .tmux(serverID: serverID, workspaceID: UUID(), sessionName: "build"),
             expectsPersistentTmux: true,
             lastUpdatedAt: Date(timeIntervalSince1970: 100)
         )
 
-        SessionResumeStore.save(target)
-        let loaded = SessionResumeStore.load()
-        XCTAssertEqual(loaded, target)
+        SessionResumeStore.save(target, defaults: defaults)
 
+        XCTAssertEqual(SessionResumeStore.load(defaults: defaults), target)
+        SessionResumeStore.clear(defaults: defaults)
+        XCTAssertNil(SessionResumeStore.load(defaults: defaults))
+    }
+
+    func testResumeTargetOfAnEarlierVersionGetsItsDisposition() throws {
+        let defaults = MemoryDefaults().adapter
+        let serverID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
         let legacyPayload: [String: Any] = [
-            "serverIDs": ["22222222-2222-2222-2222-222222222222"],
-            "primaryServerID": "22222222-2222-2222-2222-222222222222",
+            "serverIDs": [serverID.uuidString],
+            "primaryServerID": serverID.uuidString,
             "expectsPersistentTmux": true,
             "lastUpdatedAt": 100
         ]
-        let legacyData = try JSONSerialization.data(withJSONObject: legacyPayload)
-        UserDefaults.standard.set(legacyData, forKey: SessionResumeStore.storageKey)
+        defaults.setData(try JSONSerialization.data(withJSONObject: legacyPayload), SessionResumeStore.storageKey)
 
-        let legacyLoaded = SessionResumeStore.load()
-        XCTAssertEqual(
-            legacyLoaded?.serverIDs,
-            [UUID(uuidString: "22222222-2222-2222-2222-222222222222")!]
-        )
-        XCTAssertEqual(
-            legacyLoaded?.primaryServerID,
-            UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
-        )
-        XCTAssertEqual(legacyLoaded?.expectsPersistentTmux, true)
-        XCTAssertEqual(
-            legacyLoaded?.disposition,
-            .tmux(
-                serverID: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!,
-                workspaceID: nil,
-                sessionName: nil
-            )
-        )
+        let loaded = try XCTUnwrap(SessionResumeStore.load(defaults: defaults))
+
+        XCTAssertEqual(loaded.serverIDs, [serverID])
+        XCTAssertEqual(loaded.primaryServerID, serverID)
+        XCTAssertTrue(loaded.expectsPersistentTmux)
+        XCTAssertEqual(loaded.disposition, .tmux(serverID: serverID, workspaceID: nil, sessionName: nil))
     }
 
     func testArchiveImportRejectsFutureManifestVersion() throws {
@@ -1205,7 +1279,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
         let tamperedURL = archiveURL.deletingLastPathComponent()
             .appendingPathComponent("future-\(archiveURL.lastPathComponent)")
 
@@ -1229,7 +1306,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             try TermexArchiveTransfer.importArchive(
                 from: tamperedURL,
                 password: "archive-secret",
-                into: targetContext
+                into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+                options: TermexArchiveImportOptions(configLookup: { _ in nil })
             )
         ) { error in
             guard case .futureArchiveVersion(999) = error as? TermexArchiveTransferError else {
@@ -1250,7 +1328,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         try sourceContext.save()
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
         let tamperedURL = archiveURL.deletingLastPathComponent()
             .appendingPathComponent("iterations-\(archiveURL.lastPathComponent)")
         let archiveData = try Data(contentsOf: archiveURL)
@@ -1273,7 +1354,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             try TermexArchiveTransfer.importArchive(
                 from: tamperedURL,
                 password: "archive-secret",
-                into: targetContext
+                into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+                options: TermexArchiveImportOptions(configLookup: { _ in nil })
             )
         ) { error in
             guard case .unsupportedSecurityParameters = error as? TermexArchiveTransferError else {
@@ -1283,8 +1365,10 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testDiagnosticsArchiveIncludesMirroredLogFile() throws {
-        Log.sessionInfo("mirror me")
-        try Log.flushMirroredLogs()
+        let folder = try makeFixtureDirectory()
+        let log = folder.appendingPathComponent("mirror.txt")
+        Log.mirror(category: "Session", level: "info", message: "mirror me", serverID: nil, at: log)
+        try Log.flushMirroredLogs(at: log)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -1292,7 +1376,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: nil,
                 connectionReport: nil,
                 transcript: nil
-            )
+            ),
+            in: folder.appendingPathComponent("exports", isDirectory: true),
+            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
         )
         let mirroredLogURL = archiveURL.appendingPathComponent("app-log.txt")
 
@@ -1302,11 +1388,13 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testServerScopedDiagnosticsArchiveFiltersMirroredLogs() throws {
+        let folder = try makeFixtureDirectory()
+        let log = folder.appendingPathComponent("mirror.txt")
         let keepID = UUID()
         let dropID = UUID()
-        Log.sessionInfo("keep me", serverID: keepID)
-        Log.sessionInfo("drop me", serverID: dropID)
-        try Log.flushMirroredLogs()
+        Log.mirror(category: "Session", level: "info", message: "keep me", serverID: keepID, at: log)
+        Log.mirror(category: "Session", level: "info", message: "drop me", serverID: dropID, at: log)
+        try Log.flushMirroredLogs(at: log)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -1314,7 +1402,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: keepID,
                 connectionReport: nil,
                 transcript: nil
-            )
+            ),
+            in: folder.appendingPathComponent("exports", isDirectory: true),
+            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
         )
         let mirroredLogURL = archiveURL.appendingPathComponent("app-log.txt")
 
@@ -1334,8 +1424,10 @@ final class RuntimeReliabilityTests: XCTestCase {
         super-secret-key-material
         -----END OPENSSH PRIVATE KEY-----
         """
-        Log.sessionInfo(sensitive)
-        try Log.flushMirroredLogs()
+        let folder = try makeFixtureDirectory()
+        let log = folder.appendingPathComponent("mirror.txt")
+        Log.mirror(category: "Session", level: "info", message: sensitive, serverID: nil, at: log)
+        try Log.flushMirroredLogs(at: log)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
@@ -1343,7 +1435,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: nil,
                 connectionReport: nil,
                 transcript: Data(sensitive.utf8)
-            )
+            ),
+            in: folder.appendingPathComponent("exports", isDirectory: true),
+            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
         )
 
         let transcript = try String(
@@ -1374,22 +1468,23 @@ final class RuntimeReliabilityTests: XCTestCase {
 
     func testDiagnosticsArchiveRedactsStructuredMessages() throws {
         let serverID = UUID()
-        SessionEventStore.shared.record(
-            serverID: serverID,
-            state: "failed",
-            message: "password=letmein"
-        )
-        DiagnosticsLogStore.shared.record(
-            category: "SSH",
-            level: "error",
-            message: "Authorization: Bearer abc123",
-            serverID: serverID
-        )
-        DiagnosticsLogStore.shared.record(
-            category: "HTTP",
-            level: "error",
-            message: "X-API-Key: key-123",
-            serverID: serverID
+        let inputs = DiagnosticsArchiveBuilder.Inputs(
+            sessionEvents: [
+                SessionEvent(
+                    timestamp: Date(), subsystem: "fixture", state: "failed",
+                    serverID: serverID, message: "password=letmein"
+                )
+            ],
+            diagnosticsEntries: [
+                DiagnosticsLogEntry(
+                    id: UUID(), date: Date(), serverID: serverID, category: "SSH",
+                    level: "error", message: "Authorization: Bearer abc123"
+                ),
+                DiagnosticsLogEntry(
+                    id: UUID(), date: Date(), serverID: serverID, category: "HTTP",
+                    level: "error", message: "X-API-Key: key-123"
+                ),
+            ]
         )
         let report = ConnectionReport(
             serverName: "Prod",
@@ -1409,7 +1504,9 @@ final class RuntimeReliabilityTests: XCTestCase {
                 serverID: serverID,
                 connectionReport: report,
                 transcript: nil
-            )
+            ),
+            in: try makeFixtureDirectory(),
+            inputs: inputs
         )
 
         let sessionEvents = try String(
@@ -1453,6 +1550,14 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(command.contains(ShellIntegrationSnippet.marker))
         XCTAssertTrue(command.contains(ShellIntegrationSnippet.endMarker))
         XCTAssertFalse(command.contains("skip && NF==0"))
+    }
+
+    private func makeFixtureDirectory() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RuntimeReliabilityTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        return folder
     }
 
     private func makeContainer() throws -> ModelContainer {
@@ -1529,6 +1634,19 @@ private final class ManualTrustProgress {
     }
 }
 
+private final class MemoryDefaults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Data] = [:]
+
+    var adapter: DefaultsAdapter {
+        var adapter = DefaultsAdapter.live
+        adapter.data = { [self] key in lock.withLock { values[key] } }
+        adapter.setData = { [self] data, key in lock.withLock { values[key] = data } }
+        adapter.remove = { [self] key in lock.withLock { _ = values.removeValue(forKey: key) } }
+        return adapter
+    }
+}
+
 private final class MemorySecureStore: @unchecked Sendable {
     private var storage: [String: Data] = [:]
 
@@ -1548,52 +1666,42 @@ private final class MemorySecureStore: @unchecked Sendable {
     }
 }
 
+/// Refuses one save and takes the ones before and after it, so that a rollback can put things back.
 private final class FailingSecureStore: @unchecked Sendable {
+    struct InjectedFailure: Error {}
+
     private let lock = NSLock()
-    private var backingStorage: [String: Data] = [:]
-    private let failAfterSaveCount: Int
-    private var saveCount = 0
+    private var backingStorage: [String: Data]
+    private let failingSave: Int
+    private var saves: [(id: String, data: Data)] = []
 
-    init(failAfterSaveCount: Int) {
-        self.failAfterSaveCount = failAfterSaveCount
+    init(storage: [String: Data], failingSave: Int) {
+        backingStorage = storage
+        self.failingSave = failingSave
     }
 
-    var storage: [String: Data] {
-        lock.withLock { backingStorage }
-    }
+    var storage: [String: Data] { lock.withLock { backingStorage } }
+    var firstSave: (id: String, data: Data)? { lock.withLock { saves.first } }
 
     var adapter: SecureStoreAdapter {
         SecureStoreAdapter(
-            read: { [self] id in
-                storage[id]
-            },
-            presenceStatus: { [self] id in
-                storage[id] == nil ? .missing : .present
-            },
+            read: { [self] id in storage[id] },
+            presenceStatus: { [self] id in storage[id] == nil ? .missing : .present },
             save: { [self] id, data in
-                try save(id: id, data: data)
-            },
-            delete: { [self] id in
-                lock.withLock {
-                    _ = backingStorage.removeValue(forKey: id)
+                try lock.withLock {
+                    saves.append((id, data))
+                    if saves.count == failingSave { throw InjectedFailure() }
+                    backingStorage[id] = data
                 }
-            }
+            },
+            delete: { [self] id in lock.withLock { _ = backingStorage.removeValue(forKey: id) } }
         )
     }
+}
 
-    private func save(id: String, data: Data) throws {
-        try lock.withLock {
-            if saveCount >= failAfterSaveCount {
-                throw TestFailure.injected
-            }
-            saveCount += 1
-            backingStorage[id] = data
-        }
-    }
-
-    private enum TestFailure: Error {
-        case injected
-    }
+private struct IdleDemoListener: DemoForwardListener {
+    func stop() {}
+    func waitUntilClosed() async {}
 }
 
 private actor RecordingSSHTransport {
@@ -1691,6 +1799,7 @@ private actor ForwardRecoverySSHTransport {
     private var startedForwards: [SSHForward] = []
     private var activeBindPorts: Set<Int> = []
     private var failStartBindPorts: Set<Int> = []
+    private var stoppedHandles: [UUID] = []
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
@@ -1716,7 +1825,7 @@ private actor ForwardRecoverySSHTransport {
                     boundPort: forward.bindPort
                 )
             },
-            stopForward: { _, _ in },
+            stopForward: { [self] _, handle in await stopped(handle) },
             checkForward: { [self] _, handle in
                 await isActive(handle)
             },
@@ -1730,6 +1839,13 @@ private actor ForwardRecoverySSHTransport {
 
     func startedBindPorts() -> [Int] {
         startedForwards.map(\.bindPort)
+    }
+
+    /// In the order of the calls, with every repetition.
+    func stoppedHandleIDs() -> [UUID] { stoppedHandles }
+
+    private func stopped(_ handle: SSHForwardHandle) {
+        stoppedHandles.append(handle.id)
     }
 
     func setActiveBindPorts(_ ports: Set<Int>) {

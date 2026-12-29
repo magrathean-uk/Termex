@@ -19,7 +19,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModeManager.self) private var appModeManager
 
-    @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
+    @Query(sort: ShortcutRecords.serverOrder) private var servers: [ServerProfile]
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
     private var sessionStore: SessionStore = .shared
@@ -99,6 +99,7 @@ struct RootView: View {
                     switch dashboardContent {
                     case .empty:
                         activeSessionsSection
+                        needsAttentionSection
                         emptyStateSection
                     case .search:
                         searchResultSections
@@ -290,6 +291,7 @@ struct RootView: View {
             }
             .onChange(of: transferRegistry.engineList.count, initial: true) { countDetachedTransfers() }
             .onChange(of: showingTransfersSheet) { countDetachedTransfers() }
+            .onChange(of: transferRegistry.detachedRemovalRevision) { countDetachedTransfers() }
             .sheet(isPresented: $showingTailnetImport) {
                 TailnetImportView()
             }
@@ -601,10 +603,6 @@ struct RootView: View {
 
     @ViewBuilder
     private var librarySections: some View {
-        let summaries = DashboardLayout.summaries(
-            transfersNeedingAttention: transfersNeedingAttentionCount,
-            credentialIssues: credentialIssueCount
-        )
         let colliding = ServerRowFormatter.collidingNames(servers)
         let ordered = filteredServers
         let pinned = ordered.filter(\.isFavorite)
@@ -613,13 +611,7 @@ struct RootView: View {
         activeSessionsSection
         resumableSessionsSection(colliding: colliding)
 
-        if !summaries.isEmpty {
-            Section("Needs Attention") {
-                ForEach(summaries, id: \.self) { summary in
-                    summaryRow(summary)
-                }
-            }
-        }
+        needsAttentionSection
 
         if !pinned.isEmpty {
             Section("Pinned") {
@@ -671,6 +663,21 @@ struct RootView: View {
             Section("Sessions to Resume") {
                 ForEach(resumable) { server in
                     serverRow(server, colliding: colliding, idPrefix: "root.resume")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var needsAttentionSection: some View {
+        let summaries = DashboardLayout.summaries(
+            transfersNeedingAttention: transfersNeedingAttentionCount,
+            credentialIssues: credentialIssueCount
+        )
+        if !summaries.isEmpty {
+            Section("Needs Attention") {
+                ForEach(summaries, id: \.self) { summary in
+                    summaryRow(summary)
                 }
             }
         }
@@ -960,8 +967,10 @@ struct RootView: View {
     }
 
     private func countDetachedTransfers() {
-        let saved = (try? modelContext.fetch(FetchDescriptor<TransferRecord>())) ?? []
-        detachedTransferCount = transferRegistry.transfersWithoutEngine(in: saved).count
+        let context = ModelContext(modelContext.container)
+        if let saved = try? context.fetch(FetchDescriptor<TransferRecord>()) {
+            detachedTransferCount = transferRegistry.transfersWithoutEngine(in: saved).count
+        }
     }
 
     private var dashboardContent: DashboardLayout.Content {
@@ -1176,7 +1185,8 @@ struct RootView: View {
         }
 
         let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate { $0.id == serverID }
+            predicate: #Predicate { $0.id == serverID },
+            sortBy: ShortcutRecords.serverOrder
         )
         let fetched = try? modelContext.fetch(descriptor).first
         if fetched != nil {
@@ -1211,7 +1221,8 @@ struct RootView: View {
         pendingAutoOpenTask = Task { @MainActor in
             let feedback = ShortcutFeedbackCenter.shared
             for attempt in 0 ..< 20 {
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, pendingAutoOpenServerID == serverID,
+                      pendingShortcut?.id == envelope?.id else { return }
                 if sensitiveContentIsBlocked {
                     pendingAutoOpenTask = nil
                     if let envelope {
@@ -1219,10 +1230,6 @@ struct RootView: View {
                     }
                     return
                 }
-                // Superseded or expired while waiting: stop quietly, the newer
-                // request or the expiry watcher reports.
-                if let envelope, pendingShortcut?.id != envelope.id { return }
-
                 let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
                 if let resolved {
                     Log.sessionDebug("root preparing pending auto-open server id=\(serverID.uuidString) attempt=\(attempt)")
@@ -1231,9 +1238,14 @@ struct RootView: View {
                     pendingAutoOpenTask = nil
                     if let envelope {
                         pendingShortcut = nil
+                        // Before navigating, so that the target terminal finds a snippet. Another window may have
+                        // taken a newer request, which now decides what opens.
+                        if !TermexShortcutRequestStore().handOver(envelope) {
+                            shortcutExpiryTask?.cancel()
+                            feedback.dismiss(requestID: envelope.id)
+                            return
+                        }
                         if envelope.request.snippetID != nil {
-                            // Hand over before navigating so the target terminal finds it.
-                            TermexShortcutRequestStore().activate(envelope)
                             feedback.show(.progress, "Opening \(resolved.displayName)…", requestID: envelope.id)
                         } else {
                             shortcutExpiryTask?.cancel()
@@ -1253,9 +1265,17 @@ struct RootView: View {
                     return
                 }
 
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                } catch {
+                    return
+                }
             }
+            // The lookup that replaced this one owns the task and the request now.
+            guard !Task.isCancelled else { return }
 
+            guard !Task.isCancelled, pendingAutoOpenServerID == serverID,
+                  pendingShortcut?.id == envelope?.id else { return }
             Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
             pendingAutoOpenTask = nil
             if let envelope, pendingShortcut?.id == envelope.id {
@@ -1460,21 +1480,20 @@ private struct ServerRouteView: View {
         guard server == nil else { return }
 
         let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate { $0.id == serverID }
+            predicate: #Predicate { $0.id == serverID },
+            sortBy: ShortcutRecords.serverOrder
         )
 
-        for attempt in 0 ..< 20 {
-            if let resolved = try? modelContext.fetch(descriptor).first {
-                Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt)")
-                server = resolved
-                didExhaustLookup = false
-                return
-            }
-
-            try? await Task.sleep(nanoseconds: 100_000_000)
+        switch await ServerRouteLookup.run(fetch: { try? modelContext.fetch(descriptor).first }) {
+        case let .found(resolved, attempt):
+            Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt)")
+            server = resolved
+            didExhaustLookup = false
+        case .notFound:
+            Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
+            didExhaustLookup = true
+        case .cancelled:
+            Log.sessionDebug("server route lookup cancelled id=\(serverID.uuidString)")
         }
-
-        Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
-        didExhaustLookup = true
     }
 }

@@ -49,6 +49,40 @@ final class SecureStoreSaveSafetyTests: XCTestCase {
     private let old = Data("old-secret".utf8)
     private let new = Data("new-secret".utf8)
 
+    func testStagingAnUnreadableCredentialPerformsNoWritesOrDeletes() {
+        let statuses: [LocalSecureStore.SecretPresenceStatus] = [
+            .present, .unavailable(errSecInteractionNotAllowed), .unavailable(errSecAuthFailed)
+        ]
+        for status in statuses {
+            var staged = StagedSecrets(SecureStoreAdapter(
+                read: { _ in nil },
+                presenceStatus: { _ in status },
+                save: { _, _ in XCTFail("An unreadable credential must never be replaced") },
+                delete: { _ in XCTFail("An unreadable credential must never be deleted") }
+            ))
+            XCTAssertThrowsError(try staged.save("synthetic", new))
+            staged.rollback()
+        }
+    }
+
+    func testStagingRollsBackReadableAndNewCredentialsAfterRepeatedWrites() throws {
+        for previous in [old, nil] {
+            let keychain = FakeKeychain(existing: previous)
+            var staged = StagedSecrets(SecureStoreAdapter(
+                read: { _ in keychain.stored },
+                presenceStatus: { _ in keychain.stored == nil ? .missing : .present },
+                save: { _, value in keychain.stored = value },
+                delete: { _ in keychain.stored = nil }
+            ))
+            try staged.save("synthetic", new)
+            XCTAssertEqual(keychain.stored, new)
+            try staged.save("synthetic", Data())
+            XCTAssertEqual(keychain.stored, Data())
+            staged.rollback()
+            XCTAssertEqual(keychain.stored, previous)
+        }
+    }
+
     private func assertSaveFails(
         _ keychain: FakeKeychain,
         with expected: OSStatus,

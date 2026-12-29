@@ -199,11 +199,19 @@ final class SSHCoreHardeningTests: XCTestCase {
     /// Decrypting a key can take seconds and cannot be interrupted, so the caller must not wait for it.
     func testACancelledCallerDoesNotWaitForTheKey() async throws {
         let work = BlockedWork()
-        let task = Task { try await runOffEventLoop { work.run() } }
+        defer { work.finish() }
+        let returned = XCTestExpectation(description: "The caller returns while key work is held")
+        let task = Task {
+            defer { returned.fulfill() }
+            return try await runOffEventLoop { work.run() }
+        }
         let began = try await waitUntil { work.hasBegun }
         XCTAssertTrue(began)
 
         task.cancel()
+        let result = await XCTWaiter.fulfillment(of: [returned], timeout: 2)
+        XCTAssertEqual(result, .completed)
+        work.finish()
 
         do {
             _ = try await task.value
@@ -212,7 +220,6 @@ final class SSHCoreHardeningTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
-        work.finish()
     }
 }
 

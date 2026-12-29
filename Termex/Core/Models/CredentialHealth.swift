@@ -196,6 +196,8 @@ struct CredentialHealthSnapshot {
 /// comparing it needs no decoding and no secure-store access.
 struct CredentialHealthInputs: Hashable {
     private struct ServerInput: Hashable {
+        /// The snapshot finds a row by its object, so a new object with the same fields is a change.
+        var object: ObjectIdentifier
         var id: UUID
         var passwordKeychainID: String?
         var preferredKeyIDsData: Data?
@@ -212,7 +214,12 @@ struct CredentialHealthInputs: Hashable {
 
     init(servers: [ServerProfile], keys: [KeyRecord]) {
         self.servers = servers.map {
-            ServerInput(id: $0.id, passwordKeychainID: $0.passwordKeychainID, preferredKeyIDsData: $0.preferredKeyIDsData)
+            ServerInput(
+                object: ObjectIdentifier($0),
+                id: $0.id,
+                passwordKeychainID: $0.passwordKeychainID,
+                preferredKeyIDsData: $0.preferredKeyIDsData
+            )
         }
         self.keys = keys.map {
             KeyInput(id: $0.id, keychainID: $0.keychainID, passphraseKeychainID: $0.passphraseKeychainID)
@@ -384,13 +391,21 @@ enum CertificateLinks {
     /// Links each certificate to every key it was issued for; login offers only
     /// linked certificates. Returns the number of links added.
     @discardableResult
-    static func attach(_ certificates: [CertificateRecord], to keys: [KeyRecord]) -> Int {
+    static func attach(
+        _ certificates: [CertificateRecord],
+        to keys: [KeyRecord],
+        fingerprint: (KeyRecord) -> String? = { $0.comparableFingerprint }
+    ) -> Int {
         guard !keys.isEmpty else { return 0 }
+        // Each fingerprint is a hash, so all certificates share one pass over the keys.
+        var keysByFingerprint: [String?: [KeyRecord]]?
         var added = 0
         for certificate in certificates {
             let line = "\(certificate.certType) \(certificate.publicKeyData.base64EncodedString())"
             guard let subject = OpenSSHPublicKeyParser.parseCertificate(line)?.subjectFingerprint else { continue }
-            for key in keys where key.comparableFingerprint == subject {
+            let index = keysByFingerprint ?? Dictionary(grouping: keys, by: fingerprint)
+            keysByFingerprint = index
+            for key in index[subject] ?? [] {
                 var ids = key.certificateIDs
                 guard !ids.contains(certificate.id) else { continue }
                 ids.append(certificate.id)
@@ -407,8 +422,15 @@ enum CertificateLinks {
 struct StagedSecrets {
     private struct Entry {
         var id: String
-        var isNew: Bool
         var previous: Data?
+    }
+
+    private struct UnreadableSecret: LocalizedError {
+        let cause: SecretUnavailability
+
+        var errorDescription: String? {
+            cause.message(for: "The existing credential") + "."
+        }
     }
 
     private let secureStore: SecureStoreAdapter
@@ -420,18 +442,25 @@ struct StagedSecrets {
 
     mutating func save(_ id: String, _ data: Data) throws {
         if !entries.contains(where: { $0.id == id }) {
-            let isNew = secureStore.presenceStatus(id) == .missing
-            entries.append(Entry(id: id, isNew: isNew, previous: isNew ? nil : secureStore.read(id)))
+            let previous: Data?
+            switch secureStore.lookUp(id) {
+            case .found(let value): previous = value
+            case .missing: previous = nil
+            case .unavailable(let cause): throw UnreadableSecret(cause: cause)
+            }
+            try secureStore.save(id, data)
+            entries.append(Entry(id: id, previous: previous))
+        } else {
+            try secureStore.save(id, data)
         }
-        try secureStore.save(id, data)
     }
 
     mutating func rollback() {
         for entry in entries.reversed() {
-            if entry.isNew {
-                secureStore.delete(entry.id)
-            } else if let previous = entry.previous {
+            if let previous = entry.previous {
                 try? secureStore.save(entry.id, previous)
+            } else {
+                secureStore.delete(entry.id)
             }
         }
         entries.removeAll()

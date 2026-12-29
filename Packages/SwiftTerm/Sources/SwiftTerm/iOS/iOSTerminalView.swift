@@ -200,6 +200,10 @@ open class TerminalView: UIScrollView, UITextInputTraits, UIKeyInput, UIScrollVi
     var search: SearchService!
     var debug: UIView?
     var pendingDisplay: Bool = false
+    /// Termex: runs the delayed redraw on the main thread. Tests replace it to hold the callback.
+    var termexScheduleDisplay: (DispatchTime, @escaping () -> Void) -> Void = {
+        DispatchQueue.main.asyncAfter(deadline: $0, execute: $1)
+    }
     var textBlinkVisible = true
     var textBlinkTimer: Timer?
     var textBlinkObservers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -3830,7 +3834,6 @@ extension TerminalView: UIAccessibilityReadingContent {
         let start = Position(col: 0, row: startingLine)
         let end = Position(col: terminal.buffer.lines[endingLine].count,
                            row: endingLine)
-        var text =  terminal.getDisplayText(start: start, end: end)
         return terminal.getDisplayText(start: start, end: end)
     }
 

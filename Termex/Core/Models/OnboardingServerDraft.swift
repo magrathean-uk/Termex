@@ -42,6 +42,8 @@ struct OnboardingServerDraft: Equatable {
     var keepAliveIntervalOverride: Int? = nil
     var sshfpCheckOverride: Bool? = nil
     var agentForwardingOverride: Bool? = nil
+    /// The forwards that the last applied SSH config entry offered. One that is not in `portForwards` was removed.
+    var configForwards: [PortForwardConfig] = []
     var customJumpHost: OnboardingJumpHostDraft?
 }
 

@@ -121,6 +121,10 @@ final class RemoteFileBrowserViewModel {
     /// Reasons for items left selected after a partial batch action.
     private(set) var itemFailures: [String: String] = [:]
     private var loadGeneration = 0
+    /// Where "~" leads, once a listing of it was shown.
+    private var homeFolder: String?
+    /// Counts what the user opened from the list. Only the latest choice may show its result.
+    private var openRequest = 0
     @ObservationIgnored private var snapshotWrite: Task<Void, Never>?
     var errorMessage: String?
     var pendingDeletion: RemoteBrowserPendingDeletion?
@@ -136,8 +140,8 @@ final class RemoteFileBrowserViewModel {
     private let draftStore: RemoteEditorDraftStore
     /// Unsaved text from an earlier visit, offered before its file is opened again.
     var draftOffer: RemoteEditorDraft?
-    /// Editors whose text is in `draftStore`. A draft of another window is left alone.
-    private var editorsWithDraft: Set<UUID> = []
+    /// What each editor stored last. `draftStore` has one draft per file, so another window may have replaced it since.
+    private var keptDrafts: [UUID: RemoteEditorDraft] = [:]
     /// Files in the demo sandbox are simulated; the browser says so.
     var isDemo: Bool { backend is DemoRemoteFileBrowserBackend }
 
@@ -184,29 +188,54 @@ final class RemoteFileBrowserViewModel {
         listingState == .live
     }
 
-    /// Operations that depend on metadata call this first; a cached listing is refreshed.
-    private func ensureConfirmedMetadata(action: String) async -> Bool {
-        if hasConfirmedMetadata { return true }
-        await load(path: currentPath)
-        if hasConfirmedMetadata { return true }
-        errorMessage = "\(action) needs details from the server, and this folder could not be refreshed. Try again when the connection is back."
-        return false
+    /// Operations that depend on metadata call this first; a cached listing is refreshed. Returns the folder that the
+    /// server has confirmed. When the user opens another folder meanwhile, that one does not count, and the operation
+    /// is cancelled with a message.
+    private func confirmedFolder(_ folder: String, action: String) async -> String? {
+        var movedOn = !isOnScreen(folder)
+        if !movedOn {
+            if hasConfirmedMetadata { return currentPath }
+            let path = currentPath
+            await load(path: path)
+            if hasConfirmedMetadata, isOnScreen(folder) { return currentPath }
+            movedOn = requestedPath != path
+        }
+        errorMessage = movedOn
+            ? "\(action) was cancelled because another folder was opened."
+            : "\(action) needs details from the server, and this folder could not be refreshed. Try again when the connection is back."
+        return nil
+    }
+
+    /// "~" is the same folder before and after its real name is known.
+    private func isOnScreen(_ folder: String) -> Bool {
+        currentPath == (folder == "~" ? homeFolder ?? folder : folder)
     }
 
     /// Opens a folder, or the editor for a file. The listing does not say where a link leads, so that is looked up first.
     func open(_ entry: SFTPClient.DirectoryEntry) async {
+        openRequest &+= 1
+        let request = openRequest
+        // Two quick taps can both arrive before the first editor or offer is on screen. The later one counts.
+        if editor?.hasUnsavedChanges != true { editor = nil }
+        draftOffer = nil
         var isDirectory = entry.isDirectory
+        var failure: Error?
         if entry.kind == .symlink || entry.kind == .unknown {
             let generation = loadGeneration
             do {
                 isDirectory = try await backend.remoteIsDirectory(entry.path)
             } catch {
-                guard generation == loadGeneration else { return }
-                errorMessage = "Can't open \(RemoteNameDisplay.name(entry.filename)). \(error.localizedDescription)"
-                return
+                failure = error
             }
-            // The user may have moved on while the server answered.
-            guard generation == loadGeneration, editor == nil else { return }
+            // The user may have opened something else or left the folder while the server answered.
+            guard request == openRequest, generation == loadGeneration else { return }
+            if Task.isCancelled || failure is CancellationError { return }
+        }
+        // An editor comes back by itself when its save fails. Nothing may replace its unsaved text.
+        guard editor == nil else { return }
+        if let failure {
+            errorMessage = "Can't open \(RemoteNameDisplay.name(entry.filename)). \(failure.localizedDescription)"
+            return
         }
         if isDirectory {
             await load(path: entry.path)
@@ -223,11 +252,12 @@ final class RemoteFileBrowserViewModel {
         await load(path: parent.isEmpty ? "/" : parent)
     }
 
-    func createFolder(named name: String) async {
+    /// `folder` is the one that was on screen when the user confirmed; without it, the one on screen now.
+    func createFolder(named name: String, in folder: String? = nil) async {
         guard let trimmed = validatedName(name) else { return }
-        guard await ensureConfirmedMetadata(action: "Creating a folder") else { return }
+        guard let parent = await confirmedFolder(folder ?? currentPath, action: "Creating a folder") else { return }
         do {
-            try await backend.createDirectory(path: join(currentPath, trimmed))
+            try await backend.createDirectory(path: join(parent, trimmed))
             await refresh()
         } catch {
             errorMessage = error.localizedDescription
@@ -236,7 +266,7 @@ final class RemoteFileBrowserViewModel {
 
     func rename(_ entry: SFTPClient.DirectoryEntry, to name: String) async {
         guard let trimmed = validatedName(name) else { return }
-        guard await ensureConfirmedMetadata(action: "Renaming") else { return }
+        guard await confirmedFolder(currentPath, action: "Renaming") != nil else { return }
         guard entries.contains(where: { $0.path == entry.path }) else {
             errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
             return
@@ -250,10 +280,15 @@ final class RemoteFileBrowserViewModel {
     }
 
     func delete(_ entry: SFTPClient.DirectoryEntry) async {
-        guard await ensureConfirmedMetadata(action: "Deleting") else { return }
+        guard await confirmedFolder(currentPath, action: "Deleting") != nil else { return }
         // Use the refreshed entry so a file replaced by a folder is not removed as a file.
         guard let current = entries.first(where: { $0.path == entry.path }) else {
             errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
+            return
+        }
+        // The user confirmed what was on screen, which the refresh may have shown to be something else by now.
+        guard current.kind == entry.kind else {
+            errorMessage = "\(RemoteNameDisplay.name(entry.filename)) has changed on the server. Check it, then delete it again."
             return
         }
         do {
@@ -279,7 +314,7 @@ final class RemoteFileBrowserViewModel {
 
     func deleteEntries(matching paths: Set<String>) async -> RemoteBrowserDeleteResult {
         let shownKinds = Dictionary(entries.map { ($0.path, $0.kind) }, uniquingKeysWith: { first, _ in first })
-        guard await ensureConfirmedMetadata(action: "Deleting") else {
+        guard await confirmedFolder(currentPath, action: "Deleting") != nil else {
             return RemoteBrowserDeleteResult(
                 deletedPaths: [],
                 failedPaths: paths,
@@ -536,7 +571,11 @@ final class RemoteFileBrowserViewModel {
             errorMessage = "Enter an octal mode like 644 or 755."
             return
         }
-        guard await ensureConfirmedMetadata(action: "Changing the mode") else { return }
+        guard await confirmedFolder(currentPath, action: "Changing the mode") != nil else { return }
+        guard entries.contains(where: { $0.path == entry.path }) else {
+            errorMessage = "\(RemoteNameDisplay.name(entry.filename)) is no longer in this folder."
+            return
+        }
         do {
             try await backend.chmod(path: entry.path, permissions: permissions)
             await refresh()
@@ -557,7 +596,7 @@ final class RemoteFileBrowserViewModel {
             )
         }
 
-        guard await ensureConfirmedMetadata(action: "Changing the mode") else {
+        guard await confirmedFolder(currentPath, action: "Changing the mode") != nil else {
             return RemoteBrowserChmodResult(
                 updatedPaths: [],
                 failedPaths: paths,
@@ -671,30 +710,36 @@ final class RemoteFileBrowserViewModel {
         }
     }
 
-    /// Stores the text of an editor that has unsaved changes, and removes it once there are none.
+    /// Stores the text of an editor that has unsaved changes, and removes it once there are none. When two windows edit
+    /// the same file, the text that was changed last is the one that stays.
     func updateDraft(of editor: RemoteFileEditorViewModel) {
         guard editor.hasUnsavedChanges, let originalHash = editor.draft.originalHash else {
             discardDraft(of: editor)
             return
         }
+        if let stored = draftStore.load(serverID: serverID, remotePath: editor.draft.remotePath),
+           stored.storedFile != keptDrafts[editor.id]?.storedFile, stored.lastEdit > editor.textEditedAt {
+            return
+        }
+        let draft = RemoteEditorDraft(
+            serverID: serverID,
+            remotePath: editor.draft.remotePath,
+            originalHash: originalHash,
+            originalContents: editor.draft.contents,
+            text: editor.text,
+            savedAt: Date(),
+            editedAt: editor.textEditedAt
+        )
         do {
-            try draftStore.save(RemoteEditorDraft(
-                serverID: serverID,
-                remotePath: editor.draft.remotePath,
-                originalHash: originalHash,
-                originalContents: editor.draft.contents,
-                text: editor.text,
-                savedAt: Date()
-            ))
-            editorsWithDraft.insert(editor.id)
+            keptDrafts[editor.id] = try draftStore.save(draft)
         } catch {
             Log.general.error("Failed to keep an editor draft: \(error.localizedDescription, privacy: .private)")
         }
     }
 
     func discardDraft(of editor: RemoteFileEditorViewModel) {
-        guard editorsWithDraft.remove(editor.id) != nil else { return }
-        draftStore.remove(serverID: serverID, remotePath: editor.draft.remotePath)
+        guard let kept = keptDrafts.removeValue(forKey: editor.id) else { return }
+        draftStore.remove(kept)
     }
 
     func removeExpiredDrafts() {
@@ -715,13 +760,15 @@ final class RemoteFileBrowserViewModel {
         await restored.load()
         guard editor == nil else { return }
         restored.text = draft.text
-        editorsWithDraft.insert(restored.id)
+        // Showing the text again is not an edit.
+        restored.textEditedAt = draft.lastEdit
+        keptDrafts[restored.id] = draft
         editor = restored
     }
 
     /// Drops the draft and opens the file as it is on the server.
     func discard(_ draft: RemoteEditorDraft) {
-        draftStore.remove(serverID: serverID, remotePath: draft.remotePath)
+        draftStore.remove(draft)
         guard editor == nil else { return }
         editor = editorViewModel(forPath: draft.remotePath)
     }
@@ -757,7 +804,10 @@ final class RemoteFileBrowserViewModel {
             requestedPath = resolvedPath
             listingState = .live
             isLoading = false
-            if path == "~" { saveOfflineHome(resolvedPath) }
+            if path == "~" {
+                homeFolder = resolvedPath
+                saveOfflineHome(resolvedPath)
+            }
             // A newer load can have started when this is done, so it is the last step.
             await saveOfflineSnapshot(path: resolvedPath, entries: listed)
             return
@@ -772,6 +822,8 @@ final class RemoteFileBrowserViewModel {
             let cachedPath = resolvedPath == "~" ? offlineHome() ?? resolvedPath : resolvedPath
             if !loadOfflineSnapshot(path: cachedPath, reason: reason) {
                 listingState = .unavailable(path: path, reason: reason)
+            } else if path == "~" {
+                homeFolder = currentPath
             }
         }
         isLoading = false
@@ -1107,10 +1159,7 @@ struct RemoteFileBrowserSheet: View {
             }
             .navigationTitle("Files")
             .screenTitleStyle()
-            .sheet(item: Binding(
-                get: { viewModel.uploadCoordinator.prompt },
-                set: { if $0 == nil { viewModel.uploadCoordinator.cancel() } }
-            )) { prompt in
+            .sheet(item: viewModel.uploadCoordinator.promptBinding) { prompt in
                 PreTransferWarningSheet(
                     prompt: prompt,
                     onConfirm: { dontShowAgain, folder in
@@ -1224,8 +1273,9 @@ struct RemoteFileBrowserSheet: View {
                 TextField("Name", text: $newFolderName)
                 Button("Create") {
                     let name = newFolderName
+                    let folder = viewModel.currentPath
                     newFolderName = ""
-                    Task { await viewModel.createFolder(named: name) }
+                    Task { await viewModel.createFolder(named: name, in: folder) }
                 }
                 Button("Cancel", role: .cancel) {}
             }

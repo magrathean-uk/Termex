@@ -55,6 +55,12 @@ final class TerminalCommandsTests: XCTestCase {
         XCTAssertEqual(runs, 1)
     }
 
+    func testKeyboardHelpSaysThatClosingAPaneDisconnects() {
+        let detail = TerminalCommand.closeTerminal.settingsDetail
+        XCTAssertTrue(detail.contains("Disconnect and Close Pane"), detail)
+        XCTAssertTrue(detail.contains("Leave Terminal in full screen (the session keeps running)"), detail)
+    }
+
     func testEscapeGoesToAModalBeforeTheTerminal() {
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: true), .dismissModal)
         XCTAssertEqual(TerminalEscapeRoute.route(modalActive: false), .passToTerminal)
@@ -125,7 +131,9 @@ final class TerminalCommandsTests: XCTestCase {
                 onInput: { _ in },
                 onResize: { _, _ in _ = session }
             ).makeCoordinator()
-            coordinator.sizeChanged(source: TerminalView(frame: .zero), newCols: 80, newRows: 24)
+            let view = TerminalView(frame: .zero)
+            defer { view.updateUiClosed() }
+            coordinator.sizeChanged(source: view, newCols: 80, newRows: 24)
         }
         XCTAssertNotNil(held, "the resize handler was not kept, so this test proves nothing")
 
@@ -174,9 +182,18 @@ final class TerminalCommandsTests: XCTestCase {
 
     /// The view's delegate is held weakly, so the test keeps it alive.
     private var coordinator: TerminalEmulatorView.Coordinator?
+    /// A display link keeps each view alive until its controller is disposed of. A second time does nothing.
+    private var controllers: [TerminalController] = []
 
-    private func makeAttachedController() -> (TerminalController, TerminalEmulatorView.UIViewType) {
-        let controller = TerminalController()
+    override func tearDown() async throws {
+        controllers.forEach { $0.dispose() }
+        controllers = []
+    }
+
+    private func makeAttachedController(
+        _ controller: TerminalController = TerminalController()
+    ) -> (TerminalController, TerminalEmulatorView.UIViewType) {
+        controllers.append(controller)
         let emulator = TerminalEmulatorView(controller: controller, onPaste: { _ in false }, onInput: { _ in }, onResize: { _, _ in })
         let coordinator = emulator.makeCoordinator()
         self.coordinator = coordinator
@@ -201,6 +218,31 @@ final class TerminalCommandsTests: XCTestCase {
     private func fillHistory(_ controller: TerminalController) {
         for index in 0..<100 {
             controller.ingest(Data("row-\(String(format: "%03d", index))\r\n".utf8))
+        }
+    }
+
+    /// A view that is made later gets the transcript, so that must hold what still counts, in order: a clear
+    /// that is missing or comes late shows old text again, or hides new output.
+    func testNewViewReplaysClearAndResetInTheOrderTheyHappened() {
+        let actions: [(name: String, run: (TerminalController) -> Void, transcript: String)] = [
+            ("clear screen", { $0.clearScreen() }, "old-1\r\nold-2\r\n\u{1B}[2J\u{1B}[Hnew-1\r\nnew-2"),
+            ("clear scrollback", { $0.clearScrollback() }, "new-1\r\nnew-2"),
+            ("reset", { $0.resetTerminal() }, "\u{1B}cnew-1\r\nnew-2")
+        ]
+        for action in actions {
+            let controller = TerminalController()
+            defer { controller.dispose() }
+            for chunk in ["old-1\r\n", "old-2\r\n"] { controller.ingest(Data(chunk.utf8)) }
+            XCTAssertEqual(controller.transcriptText(), "old-1\r\nold-2\r\n", action.name)
+            action.run(controller)
+            for chunk in ["new-1\r\n", "new-2"] { controller.ingest(Data(chunk.utf8)) }
+            XCTAssertEqual(controller.transcriptText(), action.transcript, action.name)
+
+            let (_, view) = makeAttachedController(controller)
+            let lines = bufferText(view).split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces.union(.controlCharacters)) }
+                .filter { !$0.isEmpty }
+            XCTAssertEqual(lines, ["new-1", "new-2"], action.name)
         }
     }
 

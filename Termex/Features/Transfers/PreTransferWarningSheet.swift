@@ -25,7 +25,7 @@ struct PreTransferWarningSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(prompt.isLargeTransfer ? "Large transfer" : "Confirm upload")
+                Text(prompt.showsLargeTransferWarning ? "Large transfer" : "Confirm upload")
                     .font(TermexDesign.Typography.display)
                 Text(Self.summary(for: prompt))
                     .accessibilityIdentifier("transfers.preTransferWarning.summary")
@@ -68,7 +68,7 @@ struct PreTransferWarningSheet: View {
                     }
                 }
 
-                if prompt.isLargeTransfer {
+                if prompt.showsLargeTransferWarning {
                     Text("Keep Termex open for best speed. If the network drops or the app pauses, Termex will keep resumable progress and retry when it can.")
                         .foregroundStyle(.secondary)
                     Toggle("Don't show this again", isOn: $dontShowAgain)

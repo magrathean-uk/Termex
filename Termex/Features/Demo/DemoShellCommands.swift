@@ -129,6 +129,7 @@ final class DemoShellCommands {
         let targets = args.filter { !$0.hasPrefix("-") }
         let paths = targets.isEmpty ? ["."] : targets
 
+        let formatter = long ? Self.listingDateFormatter() : nil
         var output = ""
         for (index, path) in paths.enumerated() {
             let url = try shell.resolve(path)
@@ -148,7 +149,7 @@ final class DemoShellCommands {
                 .filter { showAll || !$0.hasPrefix(".") }
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             let base = isDirectory.boolValue ? url : url.deletingLastPathComponent()
-            if long {
+            if let formatter {
                 if isDirectory.boolValue { output += "total \(names.count * 4)\n" }
                 if showAll, isDirectory.boolValue {
                     names = [".", ".."] + names
@@ -157,7 +158,7 @@ final class DemoShellCommands {
                     let childURL = name == "." ? base : name == ".." ? base.deletingLastPathComponent() : base.appendingPathComponent(name)
                     let attrs = (try? DemoServer.attributes(for: childURL))
                         ?? SFTPFileAttributes(size: 4096, permissions: 0o040755, mtime: UInt32(Date().timeIntervalSince1970))
-                    output += Self.longListingLine(name: colored(name, attrs: attrs), attrs: attrs, humanSizes: human) + "\n"
+                    output += Self.longListingLine(name: colored(name, attrs: attrs), attrs: attrs, formatter: formatter, humanSizes: human) + "\n"
                 }
             } else if !names.isEmpty {
                 output += names.map { name in
@@ -169,7 +170,19 @@ final class DemoShellCommands {
         return output
     }
 
-    static func longListingLine(name: String, attrs: SFTPFileAttributes, humanSizes: Bool = false) -> String {
+    static func listingDateFormatter() -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MMM dd HH:mm"
+        return formatter
+    }
+
+    static func longListingLine(
+        name: String,
+        attrs: SFTPFileAttributes,
+        formatter: DateFormatter,
+        humanSizes: Bool = false
+    ) -> String {
         let permissions = attrs.permissions ?? 0o100644
         let isDirectory = permissions & 0o170000 == 0o040000
         let symbols = ["r", "w", "x"]
@@ -182,9 +195,6 @@ final class DemoShellCommands {
         let size = isDirectory ? 4096 : (attrs.size ?? 0)
         let sizeText = humanSizes ? humanSize(size) : String(size)
         let date = Date(timeIntervalSince1970: TimeInterval(attrs.mtime ?? 0))
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM dd HH:mm"
         // Narrower than GNU ls (no link count or group) so lines fit a phone.
         return "\(mode) demo \(String(repeating: " ", count: max(0, 6 - sizeText.count)))\(sizeText) \(formatter.string(from: date)) \(name)"
     }
@@ -232,8 +242,9 @@ final class DemoShellCommands {
         var index = 0
         while index < args.count {
             let arg = args[index]
-            if arg == "-n", index + 1 < args.count {
-                count = Int(args[index + 1]) ?? count
+            if arg == "-n" {
+                guard index + 1 < args.count else { throw DemoShellError.missingArgument("n") }
+                count = try lineCount(args[index + 1])
                 index += 2
                 continue
             }
@@ -241,8 +252,9 @@ final class DemoShellCommands {
                 index += 1
                 continue
             }
-            if arg.hasPrefix("-"), let value = Int(arg.dropFirst()) {
-                count = value
+            let digits = arg.dropFirst()
+            if arg.hasPrefix("-"), digits.contains(where: \.isNumber), digits.allSatisfy({ "+-0123456789".contains($0) }) {
+                count = try lineCount(String(digits))
             } else {
                 files.append(arg)
             }
@@ -255,12 +267,18 @@ final class DemoShellCommands {
         return selected.joined(separator: "\n") + (selected.isEmpty ? "" : "\n")
     }
 
+    /// `prefix` and `suffix` stop the app on a negative count, so refuse it here.
+    private func lineCount(_ text: String) throws -> Int {
+        guard let count = Int(text), count >= 0 else { throw DemoShellError.invalidLineCount(text) }
+        return count
+    }
+
     private func wc(_ args: [String], in shell: LocalTerminalSession) throws -> String {
         let files = args.filter { !$0.hasPrefix("-") }
         guard !files.isEmpty else { throw DemoShellError.missingOperand("wc") }
         return try files.map { file in
             let text = try readText(file, in: shell)
-            let lines = text.filter { $0 == "\n" }.count
+            let lines = text.count { $0 == "\n" }
             if args.contains("-l") { return "\(lines) \(file)" }
             let words = text.split(whereSeparator: \.isWhitespace).count
             return "\(lines) \(words) \(text.utf8.count) \(file)"
@@ -300,15 +318,113 @@ final class DemoShellCommands {
         if fileManager.fileExists(atPath: destination.path, isDirectory: &isDirectory), isDirectory.boolValue {
             destination.appendPathComponent(source.lastPathComponent)
         }
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
+        // Refuse before anything is touched: these targets are the source, lie
+        // inside it or contain it, so replacing them would destroy the source.
+        if encloses(source, destination) {
+            throw encloses(destination, source)
+                ? DemoShellError.sameFile(operands[0], operands[1])
+                : DemoShellError.intoItself(operands[0], operands[1])
         }
-        if move {
-            try fileManager.moveItem(at: source, to: destination)
-        } else {
-            try fileManager.copyItem(at: source, to: destination)
+        if encloses(destination, source) {
+            throw DemoShellError.containsSource(operands[0], operands[1])
+        }
+        guard isFolder(destination.deletingLastPathComponent()) else {
+            throw DemoServerError.noSuchFile(operands[1])
+        }
+
+        do {
+            if move {
+                try place(source, at: destination)
+            } else {
+                // Copy completely before the existing target is replaced.
+                let staged = hiddenSibling(of: destination)
+                do {
+                    try fileManager.copyItem(at: source, to: staged)
+                    try place(staged, at: destination)
+                } catch {
+                    discard(staged)
+                    throw error
+                }
+            }
+        } catch {
+            throw DemoShellError.failed(move ? "move" : "copy", operands[0], operands[1], error)
         }
         return ""
+    }
+
+    /// Moves `item` to `destination`. One rename replaces an existing file. A
+    /// folder cannot be replaced that way, so it is set aside first and put
+    /// back when the move fails.
+    private func place(_ item: URL, at destination: URL) throws {
+        guard fileManager.fileExists(atPath: destination.path) else {
+            try fileManager.moveItem(at: item, to: destination)
+            return
+        }
+        guard isFolder(item) || isFolder(destination) else {
+            guard rename(item.path, destination.path) == 0 else {
+                let code = errno
+                throw code == EACCES || code == EPERM
+                    ? CocoaError(.fileWriteNoPermission)
+                    : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+            }
+            return
+        }
+        let setAside = hiddenSibling(of: destination)
+        try fileManager.moveItem(at: destination, to: setAside)
+        do {
+            try fileManager.moveItem(at: item, to: destination)
+        } catch {
+            try? fileManager.moveItem(at: setAside, to: destination)
+            throw error
+        }
+        discard(setAside)
+    }
+
+    /// Removes a hidden item, also when it holds read-only folders. Left behind,
+    /// it would take up space that neither `ls` nor the file browser shows.
+    private func discard(_ url: URL) {
+        guard (try? fileManager.removeItem(at: url)) == nil else { return }
+        unlockFolders(in: url)
+        try? fileManager.removeItem(at: url)
+    }
+
+    private func unlockFolders(in url: URL) {
+        // The type is that of a link itself, so nothing outside is changed.
+        let type = try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        guard type == .typeDirectory else { return }
+        try? fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: url.path)
+        for name in (try? fileManager.contentsOfDirectory(atPath: url.path)) ?? [] {
+            unlockFolders(in: url.appendingPathComponent(name))
+        }
+    }
+
+    private func isFolder(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// A free name in the same folder. `ls` and the file browser hide the prefix.
+    private func hiddenSibling(of url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent(".termex-demo-\(UUID().uuidString)")
+    }
+
+    /// Whether `url` is `item` itself or lies inside it. Compares file numbers,
+    /// because two spellings can name one file on a case-insensitive volume.
+    private func encloses(_ item: URL, _ url: URL) -> Bool {
+        guard let itemID = fileID(item) else { return false }
+        var current = url.standardizedFileURL
+        while current.path != "/" {
+            if fileID(current) == itemID { return true }
+            current.deleteLastPathComponent()
+        }
+        return false
+    }
+
+    private func fileID(_ url: URL) -> [UInt64]? {
+        guard let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+              let volume = attributes[.systemNumber] as? NSNumber,
+              let file = attributes[.systemFileNumber] as? NSNumber else { return nil }
+        return [volume.uint64Value, file.uint64Value]
     }
 
     private func removeRecursive(_ args: [String], in shell: LocalTerminalSession) throws -> String {
@@ -316,8 +432,8 @@ final class DemoShellCommands {
         guard !operands.isEmpty else { throw DemoShellError.missingOperand("rm") }
         for operand in operands {
             let url = try shell.resolve(operand)
-            guard url.path != DemoServer.homeURL.standardizedFileURL.path,
-                  url.path.hasPrefix(DemoServer.homeURL.standardizedFileURL.path + "/") else {
+            guard url.path != shell.homeURL.path,
+                  url.path.hasPrefix(shell.homeURL.path + "/") else {
                 throw DemoServerError.permissionDenied(operand)
             }
             guard fileManager.fileExists(atPath: url.path) else {
@@ -386,12 +502,25 @@ final class DemoShellCommands {
         }
         do {
             let url = try shell.resolve(redirect.path)
-            var data = redirect.append ? ((try? Data(contentsOf: url)) ?? Data()) : Data()
+            guard fileManager.fileExists(atPath: url.deletingLastPathComponent().path) else {
+                return "bash: \(redirect.path): No such file or directory\n"
+            }
+            var data = redirect.append ? try contentsToExtend(at: url) : Data()
             data.append(Data(output.utf8))
             try data.write(to: url, options: .atomic)
             return ""
         } catch {
             return "bash: \(redirect.path): \(error.localizedDescription)\n"
+        }
+    }
+
+    /// What an append adds to. Only a missing file counts as empty: after any
+    /// other read error the write would replace text that nobody has read.
+    private func contentsToExtend(at url: URL) throws -> Data {
+        do {
+            return try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Data()
         }
     }
 
@@ -574,9 +703,14 @@ final class DemoShellCommands {
             """
         case "backup.sh":
             let stamp = Date().formatted(.iso8601.year().month().day())
-            let destination = DemoServer.homeURL.appendingPathComponent("backups/site-backup-\(stamp).tar.gz")
+            let destination = shell.homeURL.appendingPathComponent("backups/site-backup-\(stamp).tar.gz")
             if !fileManager.fileExists(atPath: destination.path) {
-                fileManager.createFile(atPath: destination.path, contents: DemoServerContent.archive(seed: 7, size: 768 * 1024))
+                guard fileManager.fileExists(atPath: destination.deletingLastPathComponent().path) else {
+                    throw DemoServerError.noSuchFile("~/backups")
+                }
+                // Atomic, so that a failed write leaves no partial archive that
+                // the next run would take for a finished one.
+                try DemoServerContent.archive(seed: 7, size: 768 * 1024).write(to: destination, options: .atomic)
             }
             return """
             Creating backups/site-backup-\(stamp).tar.gz
@@ -607,6 +741,12 @@ private enum DemoShellError: LocalizedError {
     case missingOperand(String)
     case isDirectory(String)
     case invalidMode(String)
+    case sameFile(String, String)
+    case intoItself(String, String)
+    case containsSource(String, String)
+    case failed(String, String, String, Error)
+    case invalidLineCount(String)
+    case missingArgument(String)
 
     var errorDescription: String? {
         switch self {
@@ -616,6 +756,22 @@ private enum DemoShellError: LocalizedError {
             return "\(path): Is a directory"
         case .invalidMode(let mode):
             return "invalid mode: '\(mode)'"
+        case .sameFile(let source, let target):
+            return "'\(source)' and '\(target)' are the same file"
+        case .intoItself(let source, let target):
+            return "'\(source)' cannot go into itself at '\(target)'"
+        case .containsSource(let source, let target):
+            return "'\(source)' cannot replace a folder in '\(target)' that contains it"
+        case .failed(let action, let source, let target, let error):
+            let code = (error as? CocoaError)?.code
+            let reason = code == .fileReadNoPermission || code == .fileWriteNoPermission
+                ? "Permission denied"
+                : error.localizedDescription
+            return "cannot \(action) '\(source)' to '\(target)': \(reason)"
+        case .invalidLineCount(let count):
+            return "invalid number of lines: '\(count)'"
+        case .missingArgument(let option):
+            return "option requires an argument -- '\(option)'"
         }
     }
 }

@@ -19,6 +19,8 @@ struct ExtraKeysSettingsView: View {
                     // width match the terminal.
                     ExtraKeysView(ctrlMode: .inactive, altMode: .inactive, onHideKeyboard: {}) { _, _ in }
                         .allowsHitTesting(false)
+                        // Its keys do nothing here, and VoiceOver and Switch Control could still activate them.
+                        .accessibilityHidden(true)
                         .clipShape(.rect(cornerRadius: TermexDesign.Radius.card, style: .continuous))
                 }
                 .padding(.vertical, 4)
@@ -42,10 +44,13 @@ struct ExtraKeysSettingsView: View {
                         Image(systemName: "line.3.horizontal")
                             .foregroundStyle(.secondary)
                             .frame(width: 20)
+                            .accessibilityHidden(true)
+                        // The switch says the key's name, so the symbol is not read as well.
                         Text(key.label)
                             .font(TermexDesign.Typography.body.monospaced())
+                            .accessibilityHidden(true)
                         Spacer()
-                        Toggle("", isOn: Binding(
+                        Toggle(key.accessibilityName, isOn: Binding(
                             get: { enabledIDs.contains(key.rawValue) },
                             set: { enabled in
                                 if enabled {
@@ -57,6 +62,7 @@ struct ExtraKeysSettingsView: View {
                             }
                         ))
                         .labelsHidden()
+                        .accessibilityIdentifier("settings.extraKeys.toggle.\(key.rawValue)")
                     }
                 }
                 .onMove { from, to in
@@ -64,7 +70,7 @@ struct ExtraKeysSettingsView: View {
                     save()
                 }
             } footer: {
-                Text("Drag to reorder. Enabled keys appear in the terminal accessory bar. Turn every key off to show only the keyboard button.")
+                Text("Drag to reorder. Enabled keys appear in the terminal accessory bar. Turn every key off to show only the keyboard button and, where the terminal has one, the Files button.")
             }
 
             Section {
@@ -99,7 +105,6 @@ struct ExtraKeysSettingsView: View {
 
     private func load() {
         let savedIDs = settings.extraKeyIDs
-        enabledIDs = Set(savedIDs)
         // Build ordered list: saved enabled keys first (in saved order), then remaining keys
         // Same resolution as the terminal tray: unknown and repeated ids are dropped. An empty saved
         // list stays empty (no extra keys); it is not replaced by the defaults.

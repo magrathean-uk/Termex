@@ -1,5 +1,4 @@
 import ConfigKit
-import os
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -31,15 +30,12 @@ struct ServerDraftSeed: Identifiable, Hashable {
 }
 
 private enum EditServerDocumentImportRequest: Identifiable {
-    case key
-    case certificate
+    case key(id: UUID)
+    case certificate(id: UUID)
 
-    var id: String {
+    var id: UUID {
         switch self {
-        case .key:
-            return "key"
-        case .certificate:
-            return "certificate"
+        case let .key(id), let .certificate(id): id
         }
     }
 }
@@ -75,8 +71,8 @@ struct EditServerView: View {
     @State private var username: String
     @State private var password: String
     @State private var errorMessage: String?
-    @State private var configHosts: [ResolvedHostConfig] = []
-    @State private var configError: String?
+    @State private var sshConfig = SSHConfigHostLoader()
+    @State private var configImportJob = SSHConfigImportJob()
     @State private var authMode: AuthMode
     @State private var selectedKeyIDs: Set<String>
     @State private var selectedCertificateIDs: Set<UUID>
@@ -107,6 +103,7 @@ struct EditServerView: View {
     @State private var configImport = SSHConfigFormImport()
     @State private var isStoredPasswordMissing = false
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
+    @State private var identityFileImport = ServerFormFileImport()
     @State private var showingConfigImport = false
     @State private var showAdvancedTerminal = false
     /// Names the environment line that kept the form from being saved.
@@ -156,7 +153,13 @@ struct EditServerView: View {
                 serverSection
 
                 Section("Connection") {
-                    Picker("Transport", selection: $connectionTransport) {
+                    Picker("Transport", selection: Binding(
+                        get: { connectionTransport },
+                        set: { transport in
+                            if transport != connectionTransport { identityFileImport.cancel() }
+                            connectionTransport = transport
+                        }
+                    )) {
                         ForEach(ConnectionTransport.offered(savedTransport: server?.connectionTransport)) { transport in
                             Text(transportLabel(for: transport))
                                 .tag(transport)
@@ -310,16 +313,19 @@ struct EditServerView: View {
                 if capabilities.showsAuthentication {
                     if authMode != .password, !selectedKeyIDs.isEmpty {
                         Section("Key Certificates") {
-                            ForEach(selectedKeys) { key in
+                            let selected = selectedKeys
+                            let lookup = ServerFormCertificateLookup(selected.isEmpty ? [] : certificates)
+                            ForEach(selected) { key in
+                                let attached = lookup.names(for: key)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(key.displayName)
                                         .font(TermexDesign.Typography.body)
-                                    if attachedCertificateNames(for: key).isEmpty {
+                                    if attached.isEmpty {
                                         Text("No certificates attached.")
                                             .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.secondary)
                                     } else {
-                                        Text(attachedCertificateNames(for: key).joined(separator: ", "))
+                                        Text(attached.joined(separator: ", "))
                                             .font(TermexDesign.Typography.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -404,7 +410,7 @@ struct EditServerView: View {
                         if hasUnsavedChanges {
                             isConfirmingDiscard = true
                         } else {
-                            dismiss()
+                            closeForm()
                         }
                     }
                     .confirmationDialog(
@@ -412,7 +418,7 @@ struct EditServerView: View {
                         isPresented: $isConfirmingDiscard,
                         titleVisibility: .visible
                     ) {
-                        Button("Discard Changes", role: .destructive) { dismiss() }
+                        Button("Discard Changes", role: .destructive) { closeForm() }
                         Button("Keep Editing", role: .cancel) {}
                     }
                 }
@@ -438,30 +444,16 @@ struct EditServerView: View {
             }
             .onAppear {
                 if startingValues == nil { startingValues = formValues }
-                loadConfigHosts()
+                sshConfig.refresh()
                 // Only .missing: a Keychain that cannot answer right now may still hold the password.
                 if let passwordID = server?.passwordKeychainID {
                     isStoredPasswordMissing = SecureStoreAdapter.live.presenceStatus(passwordID) == .missing
                 }
             }
             .sheet(item: $activeDocumentImport) { request in
-                switch request {
-                case .key:
-                    DocumentImportSheet(
-                        title: "Import Key",
-                        contentTypes: [.data, .plainText],
-                        onPick: { url in
-                            importKeyFile(url)
-                        }
-                    )
-                case .certificate:
-                    DocumentImportSheet(
-                        title: "Import Certificate",
-                        contentTypes: [.data, .plainText],
-                        onPick: { url in
-                            importCertificateFile(url)
-                        }
-                    )
+                DocumentImportSheet(contentTypes: [.data, .plainText]) { url in
+                    guard activeDocumentImport?.id == request.id else { return }
+                    importIdentityFile(url, request: request)
                 }
             }
             .fileImporter(
@@ -472,12 +464,16 @@ struct EditServerView: View {
                 switch result {
                 case .success(let urls):
                     guard let url = urls.first else { return }
-                    do {
-                        // Names what the config changes for saved servers and what Termex does not use.
-                        errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
-                        loadConfigHosts()
-                    } catch {
-                        errorMessage = UserFacingMessage.config(error)
+                    configImportJob.start(from: url, in: modelContext) { result in
+                        switch result {
+                        case .success(let imported):
+                            errorMessage = imported.message
+                            // The new config can send the same details elsewhere.
+                            connectionTest.cancel()
+                            sshConfig.presentCommitted(imported.overview)
+                        case .failure(let error):
+                            errorMessage = UserFacingMessage.config(error)
+                        }
                     }
                 case .failure(let error):
                     errorMessage = UserFacingMessage.config(error)
@@ -485,7 +481,11 @@ struct EditServerView: View {
             }
         }
         .interactiveDismissDisabled(hasUnsavedChanges)
-        .onDisappear { connectionTest.cancel() }
+        .onDisappear {
+            connectionTest.cancel()
+            identityFileImport.cancel()
+            configImportJob.cancel()
+        }
     }
 
     private var serverSection: some View {
@@ -550,19 +550,21 @@ struct EditServerView: View {
     /// Hidden while no SSH config is imported. One that cannot be read can be imported again here.
     @ViewBuilder
     private var sshConfigRow: some View {
-        if !configHosts.isEmpty {
+        if !sshConfig.hosts.isEmpty {
             NavigationLink("Fill from SSH Config") {
-                SSHConfigHostPicker(hosts: configHosts, onSelect: applyConfigHost)
+                SSHConfigHostPicker(hosts: sshConfig.hosts, onSelect: applyConfigHost)
             }
             .accessibilityIdentifier("editServer.sshConfig")
             Text("These values win over an imported SSH config. The config is used for the port while it is 22 here, for the address when the host is one of its aliases, and for the jump host when none is chosen.")
                 .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
-        } else if let configError {
+        } else if let configError = sshConfig.errorMessage {
             Text(configError)
                 .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
             Button("Import SSH Config") {
+                identityFileImport.cancel()
+                configImportJob.cancel()
                 showingConfigImport = true
             }
         }
@@ -681,6 +683,7 @@ struct EditServerView: View {
     }
 
     private func chooseAuthMode(_ mode: AuthMode) {
+        if mode != authMode { identityFileImport.cancel() }
         authMode = mode
         selectedKeyIDs = ServerKeySelection.preselecting(
             AppSettings.shared.defaultKeyID,
@@ -840,11 +843,26 @@ struct EditServerView: View {
             }
             return
         }
+        closeForm()
+    }
+
+    private func closeForm() {
+        identityFileImport.cancel()
+        configImportJob.cancel()
         dismiss()
     }
 
     /// Nil while the host or the user name of a remote server is empty.
     private func serverDraft() -> OnboardingServerDraft? {
+        var builder = serverDraftBuilder
+        builder.startupCommand = startupCommand
+        builder.startupSnippetIDs = Array(startupSnippetIDs)
+        builder.startupSnippetCommands = startupSnippetSelection.commands(for: startupSnippetIDs)
+        builder.environmentVariables = StartupCommandPlan.parseEnvironmentLines(environmentText)
+        return builder.makeDraft()
+    }
+
+    private var serverDraftBuilder: ServerProfileDraftBuilder {
         let keyIDs = ServerKeySelection.ordered(
             selectedKeyIDs,
             stored: server?.preferredKeyIDs ?? [],
@@ -864,10 +882,6 @@ struct EditServerView: View {
             jumpHost: .existing(selectedJumpHostID),
             usePersistentTmux: usePersistentTmux && capabilities.showsPersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
-            startupCommand: startupCommand,
-            startupSnippetIDs: Array(startupSnippetIDs),
-            startupSnippetCommands: startupSnippetSelection.commands(for: startupSnippetIDs),
-            environmentVariables: StartupCommandPlan.parseEnvironmentLines(environmentText),
             connectionTransport: connectionTransport,
             terminalTypeOverride: terminalTypeOverride,
             textEncoding: textEncoding,
@@ -880,15 +894,19 @@ struct EditServerView: View {
             keepAliveIntervalOverride: Int(keepAliveIntervalOverride.trimmingCharacters(in: .whitespacesAndNewlines)),
             sshfpCheckOverride: sshfpCheck,
             agentForwardingOverride: agentForwarding
-        ).makeDraft()
+        )
+    }
+
+    private var connectionTestDraft: OnboardingServerDraft? {
+        capabilities.showsRemoteEndpoint ? serverDraftBuilder.makeDraft() : nil
     }
 
     private var testFingerprint: OnboardingProbeFingerprint? {
-        capabilities.showsRemoteEndpoint ? serverDraft().map(OnboardingProbeFingerprint.init) : nil
+        connectionTestDraft.map(OnboardingProbeFingerprint.init)
     }
 
     private func testConnection() {
-        guard validateFields(), let draft = serverDraft() else { return }
+        guard validateFields(), let draft = connectionTestDraft else { return }
         dismissKeyboard()
         connectionTest.start(
             draft,
@@ -898,31 +916,8 @@ struct EditServerView: View {
         )
     }
 
-    private func loadConfigHosts() {
-        Task {
-            do {
-                // Ensure IO happens off main thread
-                let hosts = try await Task.detached(priority: .userInitiated) {
-                    try ConfigStore.resolveHosts()
-                }.value
-
-                await MainActor.run {
-                    configHosts = hosts
-                    configError = nil
-                }
-            } catch ConfigStoreError.missingBookmark {
-                configHosts = []
-                configError = nil
-            } catch {
-                await MainActor.run {
-                    configHosts = []
-                    configError = UserFacingMessage.config(error)
-                }
-            }
-        }
-    }
-
     private func applyConfigHost(_ host: ResolvedHostConfig) {
+        identityFileImport.cancel()
         let result = configImport.apply(
             host,
             to: SSHConfigFormFields(
@@ -1003,52 +998,43 @@ struct EditServerView: View {
         errorMessage = nil
 
         if let fixture = UITestBootstrap.keyFixture {
+            identityFileImport.cancel()
             importKey(name: fixture.name, text: fixture.text)
             return
         }
 
-        activeDocumentImport = .key
+        activeDocumentImport = .key(id: identityFileImport.begin())
     }
 
     private func beginCertificateImport() {
         errorMessage = nil
 
         if let fixture = UITestBootstrap.certificateFixture {
+            identityFileImport.cancel()
             importCertificate(name: fixture.name, text: fixture.text)
             return
         }
 
-        activeDocumentImport = .certificate
-    }
-
-    private func attachedCertificateNames(for key: KeyRecord) -> [String] {
-        let lookup = Dictionary(certificates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return key.certificateIDs.compactMap { lookup[$0]?.displayName }
+        activeDocumentImport = .certificate(id: identityFileImport.begin())
     }
 
     private func deletePortForward(at offsets: IndexSet) {
         portForwards.remove(atOffsets: offsets)
     }
 
-    private func importKeyFile(_ url: URL) {
-        do {
-            importKey(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: try readUTF8TextFile(from: url, logger: Log.keyImport)
-            )
-        } catch {
-            errorMessage = UserFacingMessage.keyImport(error)
-        }
-    }
-
-    private func importCertificateFile(_ url: URL) {
-        do {
-            importCertificate(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: try readUTF8TextFile(from: url, logger: Log.certImport)
-            )
-        } catch {
-            errorMessage = UserFacingMessage.certificateImport(error)
+    private func importIdentityFile(_ url: URL, request: EditServerDocumentImportRequest) {
+        let name = url.deletingPathExtension().lastPathComponent
+        identityFileImport.load(url, for: request.id) { result in
+            switch (request, result) {
+            case let (.key, .success(text)):
+                importKey(name: name, text: text)
+            case let (.certificate, .success(text)):
+                importCertificate(name: name, text: text)
+            case let (.key, .failure(error)):
+                errorMessage = UserFacingMessage.keyImport(error)
+            case let (.certificate, .failure(error)):
+                errorMessage = UserFacingMessage.certificateImport(error)
+            }
         }
     }
 
@@ -1078,24 +1064,6 @@ struct EditServerView: View {
         } catch {
             errorMessage = UserFacingMessage.certificateImport(error)
         }
-    }
-
-    private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
-        logger.debug(" inline import file selected: \(url.lastPathComponent, privacy: .public)")
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if hasAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: "Termex.FileImport", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Imported file must be UTF-8 text."
-            ])
-        }
-        return text
     }
 
     /// Servers available as jump hosts (excludes self to prevent circular reference)

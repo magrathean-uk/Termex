@@ -27,6 +27,12 @@ struct KeyGenerationView: View {
     @State private var generatedPublicKey: String?
     @State private var errorMessage: String?
     @State private var isSaved = false
+    private let onSaved: ((KeyRecord) -> Void)?
+
+    /// `onSaved` gets the new key once, after it has been saved.
+    init(onSaved: ((KeyRecord) -> Void)? = nil) {
+        self.onSaved = onSaved
+    }
 
     var body: some View {
         Form {
@@ -43,6 +49,7 @@ struct KeyGenerationView: View {
                     Toggle("Require Face ID or passcode", isOn: $requireUserPresence)
                 }
             }
+            .disabled(isSaved)
 
             Section {
                 Text("Type: \(keyStorageMode.label)")
@@ -118,6 +125,7 @@ struct KeyGenerationView: View {
 
             generatedPublicKey = generated.publicKeyLine
             isSaved = true
+            onSaved?(record)
         } catch {
             errorMessage = "Failed to generate key: \(error.localizedDescription)"
         }

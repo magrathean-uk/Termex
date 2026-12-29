@@ -1,10 +1,24 @@
 import ConfigKit
+import Foundation
 import NIOCore
-import SSHCore
 import XCTest
 @testable import Termex
 
 final class ServerFormSupportTests: XCTestCase {
+    func testCertificateSummaryKeepsFirstCopyAndKeyOrder() {
+        let first = CertificateRecord(name: "First", certType: "A", publicKeyData: Data())
+        let duplicate = CertificateRecord(id: first.id, name: "Copy", certType: "A", publicKeyData: Data())
+        let other = CertificateRecord(name: "", certType: "B", publicKeyData: Data())
+        let key = KeyRecord(name: "Example", keyType: "Example", keychainID: "example")
+        let lookup = ServerFormCertificateLookup([first, duplicate, other])
+
+        XCTAssertTrue(lookup.names(for: key).isEmpty)
+        key.certificateIDs = [other.id, UUID(), first.id, other.id]
+        XCTAssertEqual(lookup.names(for: key), ["B", "First", "B"])
+        first.name = "Updated"
+        XCTAssertEqual(lookup.names(for: key), ["B", "Updated", "B"])
+    }
+
     private func draft(
         host: String = "example.test",
         port: Int = 22,
@@ -81,6 +95,9 @@ final class ServerFormSupportTests: XCTestCase {
         tracker.complete(generation: token, status: .success("ok"))
         var edited = draft()
         edited.startupCommand = "uptime"
+        edited.startupSnippetIDs = [UUID()]
+        edited.startupSnippetCommands = ["printf synthetic"]
+        edited.environmentVariables = StartupCommandPlan.parseEnvironmentLines("TERMEX_TEST=synthetic")
         tracker.draftChanged(to: fingerprint(edited))
         XCTAssertEqual(tracker.visibleStatus(for: fingerprint(edited)), .success("ok"))
     }
@@ -96,6 +113,90 @@ final class ServerFormSupportTests: XCTestCase {
 
     func testKeyOrderDoesNotChangeFingerprint() {
         XCTAssertEqual(fingerprint(draft(keys: ["a", "b"])), fingerprint(draft(keys: ["b", "a"])))
+    }
+
+    // MARK: File import
+
+    @MainActor
+    func testServerFormFileRequiresUTF8AndPreservesWhitespace() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let text = " café \r\n"
+        try Data(text.utf8).write(to: url)
+        XCTAssertEqual(try ServerFormFile.readUTF8Text(from: url), text)
+        let providerText = try await ServerFormFile.readUTF8TextOffMain(from: url)
+        XCTAssertEqual(providerText, text)
+
+        try Data([0xff]).write(to: url)
+        XCTAssertThrowsError(try ServerFormFile.readUTF8Text(from: url)) { error in
+            XCTAssertEqual((error as NSError).domain, "Termex.FileImport")
+            XCTAssertEqual((error as NSError).code, 1)
+        }
+    }
+
+    private struct PendingIdentityRead: Sendable {
+        let url: URL
+        let result: CheckedContinuation<String, any Error>
+    }
+
+    @MainActor
+    func testNewIdentitySelectionWinsWhileEarlierProviderIsStillReading() async throws {
+        let (reads, started) = AsyncStream<PendingIdentityRead>.makeStream()
+        let importer = ServerFormFileImport { url in
+            try await withCheckedThrowingContinuation { result in
+                started.yield(PendingIdentityRead(url: url, result: result))
+            }
+        }
+        var next = reads.makeAsyncIterator()
+        var imported: [String] = []
+        let first = URL(fileURLWithPath: "/first")
+        let second = URL(fileURLWithPath: "/second")
+
+        let oldTask = try XCTUnwrap(importer.load(first, for: importer.begin()) { _ in
+            XCTFail("The earlier read must not update the form")
+        })
+        let pendingFirst = await next.next()
+        let firstRead = try XCTUnwrap(pendingFirst)
+        XCTAssertEqual(firstRead.url, first)
+
+        // The second request starts and can finish without the first read returning.
+        let newTask = try XCTUnwrap(importer.load(second, for: importer.begin()) { result in
+            switch result {
+            case .success(let text): imported.append(text)
+            case .failure(let error): XCTFail("Unexpected read failure: \(error)")
+            }
+        })
+        let pendingSecond = await next.next()
+        let secondRead = try XCTUnwrap(pendingSecond)
+        XCTAssertEqual(secondRead.url, second)
+        secondRead.result.resume(returning: "new key\n")
+        await newTask.value
+        firstRead.result.resume(returning: "old key\n")
+        await oldTask.value
+        XCTAssertEqual(imported, ["new key\n"])
+    }
+
+    @MainActor
+    func testCancelledIdentityPickerCannotReportAFailureOrStartAnotherRead() async throws {
+        let (reads, started) = AsyncStream<PendingIdentityRead>.makeStream()
+        let importer = ServerFormFileImport { url in
+            try await withCheckedThrowingContinuation { result in
+                started.yield(PendingIdentityRead(url: url, result: result))
+            }
+        }
+        var next = reads.makeAsyncIterator()
+        let url = URL(fileURLWithPath: "/certificate")
+        let request = importer.begin()
+        let task = try XCTUnwrap(importer.load(url, for: request) { _ in
+            XCTFail("A cancelled picker must not show an error")
+        })
+        let pending = await next.next()
+        let read = try XCTUnwrap(pending)
+        importer.cancel()
+        read.result.resume(throwing: CocoaError(.fileReadNoPermission))
+        await task.value
+
+        XCTAssertNil(importer.load(url, for: request) { _ in XCTFail("A stale picker must not start another read") })
     }
 
     // MARK: Ports
@@ -185,6 +286,27 @@ final class ServerFormSupportTests: XCTestCase {
             ),
             ["second", "first", "new"]
         )
+    }
+
+    /// The first-run setup keeps the keys as sets. "gone" is a key that is no longer listed.
+    func testTheDraftsOfTheFirstRunSetupHaveTheKeysInListOrder() throws {
+        let listed = (0..<20).map { "key-\($0)" }
+        for _ in 0..<20 {
+            func fields(_ keys: [String]) -> ServerProfileDraftBuilder.JumpHostFields {
+                .init(
+                    name: "", hostname: "jump.example.com", port: "22", username: "jump", password: "", authMode: .key,
+                    selectedKeyIDs: keys, selectedCertificateIDs: [], identitiesOnly: false
+                )
+            }
+            let builder = ServerProfileDraftBuilder(
+                name: "", hostname: "server.example.com", port: "22", username: "root", password: "", authMode: .key,
+                selectedKeyIDs: (listed + ["gone"]).shuffled(), selectedCertificateIDs: [], identitiesOnly: false,
+                portForwards: [], jumpHost: .custom(fields(Array(listed.prefix(10)).shuffled()))
+            )
+            let draft = try XCTUnwrap(builder.orderingKeys(listed: listed).makeDraft())
+            XCTAssertEqual(draft.preferredKeyIDs, listed + ["gone"])
+            XCTAssertEqual(draft.customJumpHost?.preferredKeyIDs, Array(listed.prefix(10)))
+        }
     }
 
     func testDefaultKeyIsTickedOnlyForANewServerWithoutKeys() {
@@ -278,6 +400,48 @@ final class ServerFormSupportTests: XCTestCase {
         XCTAssertEqual(current.username, "bob")
     }
 
+    /// D37: an entry without a jump host means a direct connection, whatever the form had before.
+    func testConfigEntryWithoutJumpHostMeansDirect() {
+        let jump = ServerProfile(name: "jump", hostname: "jump.example", username: "ops")
+        let earlier = ServerProfile(name: "earlier", hostname: "earlier.example", username: "ops")
+        let servers = [earlier, jump]
+        let direct = ResolvedHostConfig(hostAlias: "direct", hostName: "direct.example")
+        let unmatched = ResolvedHostConfig(hostAlias: "a", hostName: "a.example", proxyJump: ["unknown.example"])
+        let matched = ResolvedHostConfig(hostAlias: "b", hostName: "b.example", proxyJump: ["jump.example"])
+
+        for selected in [nil, earlier.id] {
+            for entries in [[direct], [unmatched, direct], [matched, direct], [matched, unmatched, direct]] {
+                var fields = emptyFields
+                fields.username = "bob"
+                fields.jumpHostID = selected
+                var configImport = SSHConfigFormImport()
+                var message: String?
+                for entry in entries {
+                    (fields, message) = configImport.apply(entry, to: fields, availableServers: servers, keys: [])
+                }
+                XCTAssertNil(fields.jumpHostID, "\(entries.map(\.hostAlias)), selected before: \(selected != nil)")
+                XCTAssertNil(message)
+                XCTAssertEqual(fields.username, "bob")
+            }
+
+            // The entry after a direct one still selects its own jump host, or asks for one.
+            var fields = emptyFields
+            fields.jumpHostID = selected
+            var configImport = SSHConfigFormImport()
+            fields = configImport.apply(direct, to: fields, availableServers: servers, keys: []).fields
+            fields = configImport.apply(matched, to: fields, availableServers: servers, keys: []).fields
+            XCTAssertEqual(fields.jumpHostID, jump.id)
+            let last = configImport.apply(unmatched, to: fields, availableServers: servers, keys: [])
+            XCTAssertNil(last.fields.jumpHostID)
+            XCTAssertNotNil(last.jumpHostMessage)
+        }
+    }
+
+    func testOnboardingJumpHostModeFollowsTheConfigEntry() {
+        XCTAssertEqual(JumpHostMode(configJumpHostID: nil), .direct)
+        XCTAssertEqual(JumpHostMode(configJumpHostID: UUID()), .existing)
+    }
+
     func testConfigEntryWithoutIdentityFileTicksNoDefaultKey() {
         let key = KeyRecord(name: "id_ed25519", keyType: "ed25519", keychainID: "id_ed25519")
         var configImport = SSHConfigFormImport()
@@ -300,20 +464,24 @@ final class ServerFormSupportTests: XCTestCase {
         )
     }
 
-    func testRefusedConnectionIsReportedAsRefused() async throws {
-        let client = SSHClient()
-        addTeardownBlock {
-            try? await client.shutdown()
+    func testRefusedUnreachableAndUnresolvedConnectionsStayDistinct() {
+        let refused = SSHDiagnostic.from(IOError(errnoCode: ECONNREFUSED, reason: "connect"))
+        XCTAssertEqual(refused.title, "Connection Refused")
+        XCTAssertEqual(refused.kind, .refused)
+
+        for code in [ENETUNREACH, EHOSTUNREACH] {
+            let unreachable = SSHDiagnostic.from(IOError(errnoCode: code, reason: "connect"))
+            XCTAssertEqual(unreachable.title, "Host Unreachable", "errno \(code)")
+            XCTAssertEqual(unreachable.kind, .general, "errno \(code)")
         }
-        do {
-            _ = try await client.openShell(
-                on: SSHHost(hostname: "127.0.0.1", port: 1, username: "nobody"),
-                auth: .none
-            )
-            XCTFail("Nothing should listen on this port.")
-        } catch {
-            XCTAssertEqual(SSHDiagnostic.from(error).title, "Connection Refused")
-        }
+
+        // Only SwiftNIO can create the `NIOConnectionError` for a failed lookup, so this passes its parts.
+        let unresolved = SSHDiagnostic.fromConnect(
+            lookupError: SocketAddressError.unknown(host: "missing.example", port: 22),
+            attemptErrors: []
+        )
+        XCTAssertEqual(unresolved.title, "Host Not Found")
+        XCTAssertEqual(unresolved.kind, .general)
     }
 
     func testConnectFailureNamesTheMostUsefulCause() {

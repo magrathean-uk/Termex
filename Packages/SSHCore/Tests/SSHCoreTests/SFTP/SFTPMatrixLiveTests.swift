@@ -81,7 +81,6 @@ final class SFTPMatrixLiveTests: XCTestCase {
             }
             try await runSpecialFilenameRoundTrips(vm)
             try await runPermissionDeniedUpload(vm)
-            try await runShellInstallIdempotency(vm)
             tested += 1
         }
 
@@ -166,7 +165,7 @@ final class SFTPMatrixLiveTests: XCTestCase {
         data.withUnsafeMutableBytes { buffer in
             guard let bytes = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
             for index in 0..<byteCount {
-                bytes[index] = UInt8((index * 31 + 17) & 0xff)
+                bytes[index] = UInt8(truncatingIfNeeded: (index * 31 + 17) ^ (index >> 8) ^ (index >> 16) ^ (index >> 24))
             }
         }
         return data
@@ -241,42 +240,6 @@ final class SFTPMatrixLiveTests: XCTestCase {
         }
     }
 
-    private func runShellInstallIdempotency(_ vm: SFTPTestVM) async throws {
-        let client = SSHClient()
-        await client.setHostKeyValidator(SFTPMatrixAcceptAllHostKeyValidator())
-        let host = SSHHost(hostname: vm.host, port: vm.port, username: vm.username)
-        addTeardownBlock {
-            try? await client.shutdown()
-        }
-
-        let marker = "# termex-osc7-v1"
-        let rcPath = "/tmp/termex-shell-\(UUID().uuidString).rc"
-        let snippet = """
-        \(marker)
-        printf 'termex-osc7'
-        """
-        let installCommand = """
-        set -e
-        TARGET=\(shellEscape(rcPath))
-        touch "$TARGET"
-        if ! grep -q \(shellEscape(marker)) "$TARGET" 2>/dev/null; then
-          printf '\\n%s\\n' \(shellEscape(snippet)) >> "$TARGET"
-        fi
-        grep -c \(shellEscape(marker)) "$TARGET"
-        """
-        let escapedRCPath = shellEscape(rcPath)
-        addTeardownBlock {
-            _ = try? await client.executeCommand("rm -f \(escapedRCPath)", on: host, auth: vm.authentication)
-        }
-
-        _ = try await client.executeCommand(installCommand, on: host, auth: vm.authentication)
-        let second = try await client.executeCommand(installCommand, on: host, auth: vm.authentication)
-        XCTAssertEqual(
-            String(data: second.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            "1"
-        )
-    }
-
     private func remoteSHA256(
         _ path: String,
         client: SSHClient,
@@ -308,10 +271,6 @@ private struct SFTPTestVM: Sendable {
 }
 
 private enum SFTPTestVMMatrix {
-    static var sizeMiB: Int {
-        Int(ProcessInfo.processInfo.environment["TERMEX_SFTP_MATRIX_SIZE_MIB"] ?? "16") ?? 16
-    }
-
     static var sizesMiB: [Int] {
         let raw = ProcessInfo.processInfo.environment["TERMEX_SFTP_MATRIX_SIZES_MIB"]
             ?? ProcessInfo.processInfo.environment["TERMEX_SFTP_MATRIX_SIZE_MIB"]

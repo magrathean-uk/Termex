@@ -19,21 +19,31 @@ class VMFixtureGenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="termex-isolated-") as tmp:
             base = Path(tmp)
             docker = base / "docker-stub"
-            record = base / "calls.txt"
+            record = base / "calls.jsonl"
             docker.write_text(
-                '#!/usr/bin/env bash\n'
-                'case "$1 $2" in\n'
-                '  "container inspect"|"image inspect") exit 1 ;;\n'
-                '  "build --iidfile") printf "sha256:%064d\\n" 7 > "$3" ;;\n'
-                '  "run -d") printf "run %s\\n" "$*" >> "$STUB_RECORD"; '
-                '[[ -n "$TERMEX_ROOT_PASSWORD" && -n "$TERMEX_PASSWORD_USER_PASSWORD" ]] ;;\n'
-                '  *) exit 0 ;;\n'
-                'esac\n', encoding="utf-8"
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "if args[:2] in (['container', 'inspect'], ['image', 'inspect']):\n"
+                "    sys.exit(1)\n"
+                "if args[0] in ('build', 'run'):\n"
+                "    record = Path(os.environ['STUB_RECORD'])\n"
+                "    previous = [json.loads(line) for line in record.read_text().splitlines()] if record.exists() else []\n"
+                "    if args[0] == 'build':\n"
+                "        build = 1 + sum(call[0] == 'build' for call in previous)\n"
+                "        Path(args[args.index('--iidfile') + 1]).write_text(f'sha256:{build:064x}\\n')\n"
+                "    elif not (os.environ.get('TERMEX_ROOT_PASSWORD') and os.environ.get('TERMEX_PASSWORD_USER_PASSWORD')):\n"
+                "        sys.exit('fixture run did not receive synthetic passwords')\n"
+                "    with record.open('a') as output:\n"
+                "        output.write(json.dumps(args) + '\\n')\n",
+                encoding="utf-8",
             )
             docker.chmod(0o700)
-            env = {**os.environ, "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
+            env = {"PATH": os.environ["PATH"], "HOME": str(base), "TERMEX_DOCKER_CMD": str(docker), "STUB_RECORD": str(record),
                    "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker"), "DOCKER_HOST": "unix:///test.sock"}
-            results = []
+            expected_calls = []
+            namespaces = set()
             for index in range(2):
                 root = base / f"job-{index}"
                 subprocess.run([str(GENERATOR), "--root", str(root), "--vm-list", "debian fedora",
@@ -42,12 +52,22 @@ class VMFixtureGenerationTests(unittest.TestCase):
                                cwd=REPO_ROOT, check=True, capture_output=True, text=True)
                 runtime = json.loads((root / "runtime.json").read_text())
                 matrix = json.loads((root / "login.json").read_text())
+                namespace = runtime["namespace"]
+                self.assertTrue(namespace.startswith("same-name-"))
+                namespaces.add(namespace)
+                label = f"com.magrathean.termex.fixture={namespace}"
                 self.assertEqual((root / "docker" / "debian" / "Dockerfile").read_text().splitlines()[0],
                                  "FROM debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c")
                 self.assertEqual((root / "docker" / "fedora" / "Dockerfile").read_text().splitlines()[0],
                                  "FROM fedora:latest@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c")
                 self.assertEqual(stat.S_IMODE((root / "login.json").stat().st_mode), 0o600)
-                for vm in ("debian", "fedora"):
+                for offset, vm in enumerate(("debian", "fedora")):
+                    port = 32000 + index * 2 + offset
+                    image_id = f"sha256:{index * 2 + offset + 1:064x}"
+                    container = f"termex-{namespace}-{vm}"
+                    image = f"{container}:local"
+                    self.assertEqual(runtime["vms"][vm], {"container": container, "image": image})
+                    self.assertEqual(matrix[vm]["port"], port)
                     dockerfile = (root / "docker" / vm / "Dockerfile").read_text().splitlines()
                     install_line = next(line for line in dockerfile if line.startswith("RUN set -eux;"))
                     self.assertIn("openssh-server", install_line)
@@ -56,17 +76,16 @@ class VMFixtureGenerationTests(unittest.TestCase):
                     self.assertIn("ssh-keygen -A", (root / "docker" / vm / "entrypoint.sh").read_text())
                     subprocess.run([str(root / "bin" / "start_vm.sh"), vm], env=env, check=True,
                                    capture_output=True, text=True)
-                    results.append((runtime["vms"][vm], matrix[vm]["port"]))
-            self.assertEqual(len({item[0]["container"] for item in results}), 4)
-            self.assertEqual(len({item[0]["image"] for item in results}), 4)
-            calls = record.read_text()
-            for identity, port in results:
-                self.assertIn(f'--name {identity["container"]}', calls)
-                self.assertIn(f'127.0.0.1:{port}:22', calls)
-                self.assertIn("sha256:" + "0" * 63 + "7", calls)
-                self.assertNotIn(identity["image"], calls)
-            self.assertNotIn("TERMEX_ROOT_PASSWORD=", calls)
-            self.assertNotIn("TERMEX_PASSWORD_USER_PASSWORD=", calls)
+                    expected_calls.extend([
+                        ["build", "--iidfile", str(root / "images" / f"{vm}.iid"), "--label", label,
+                         "-t", image, str(root / "docker" / vm)],
+                        ["run", "-d", "--label", label, "--cidfile", str(root / "images" / f"{vm}.cid"),
+                         "--name", container, "--hostname", f"termex-{vm}", "-p", f"127.0.0.1:{port}:22",
+                         "-e", f"TERMEX_VM_NAME={vm}", "-e", "TERMEX_ROOT_PASSWORD",
+                         "-e", "TERMEX_PASSWORD_USER_PASSWORD", "-v", f"{root / 'keys'}:/termex-keys:ro", image_id],
+                    ])
+            self.assertEqual(len(namespaces), 2)
+            self.assertEqual([json.loads(line) for line in record.read_text().splitlines()], expected_calls)
 
     def test_isolated_fixture_refuses_foreign_container_without_mutation(self):
         with tempfile.TemporaryDirectory(prefix="termex-collision-") as tmp:
@@ -239,6 +258,127 @@ class VMFixtureGenerationTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"fedora missing '{field}'", result.stderr)
 
+    def test_shared_fixture_repair_keeps_other_logins_and_replaces_the_file(self):
+        with tempfile.TemporaryDirectory(prefix="termex-vm-repair-") as tmp:
+            root = Path(tmp)
+            command = [str(GENERATOR), "--root", str(root), "--generate-only"]
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            login_path = root / "login.json"
+            previous = json.loads(login_path.read_text(encoding="utf-8"))
+            previous["debian"]["guest_ssh_port"] = 23
+            for vm in ("fedora", "alma", "opensuse"):
+                previous[vm]["test_metadata"] = vm
+            login_path.write_text(json.dumps(previous), encoding="utf-8")
+            contexts = {vm: (root / "docker" / vm / "Dockerfile").read_bytes()
+                        for vm in ("fedora", "alma", "opensuse")}
+
+            with login_path.open(encoding="utf-8") as old_file:
+                subprocess.run(command + ["--vm-list", "debian"], check=True, capture_output=True, text=True)
+                self.assertEqual(json.load(old_file), previous)
+
+            repaired = json.loads(login_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(repaired), set(previous))
+            for vm, content in contexts.items():
+                self.assertEqual(repaired[vm], previous[vm])
+                self.assertEqual((root / "docker" / vm / "Dockerfile").read_bytes(), content)
+            self.assertEqual(repaired["debian"]["guest_ssh_port"], 22)
+            self.assertEqual(repaired["debian"]["password_logins"], previous["debian"]["password_logins"])
+            self.assertEqual(stat.S_IMODE(login_path.stat().st_mode), 0o600)
+
+    def test_preflight_checks_generated_inventory_and_context_without_docker(self):
+        with tempfile.TemporaryDirectory(prefix="termex-vm-generation-") as tmp:
+            root = Path(tmp)
+            command = [str(GENERATOR), "--root", str(root), "--vm-list", "debian", "--generate-only"]
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            login_path = root / "login.json"
+            entrypoint = root / "docker" / "debian" / "entrypoint.sh"
+            original = login_path.read_text(encoding="utf-8")
+            env = {**os.environ, "TERMEX_VM_ROOT": str(root), "TERMEX_VM_LOGIN_JSON": str(login_path),
+                   "TERMEX_VM_LIST": "debian", "TERMEX_VM_PREFLIGHT_REQUIRE_START_SCRIPT": "1",
+                   "TERMEX_VM_PREFLIGHT_REQUIRE_PORTS": "0"}
+
+            def check_preflight():
+                return subprocess.run([str(PREFLIGHT)], env=env, capture_output=True, text=True)
+
+            self.assertEqual(check_preflight().returncode, 0)
+            for generation in (None, "0" * 64):
+                matrix = json.loads(original)
+                if generation is None:
+                    matrix["debian"].pop("image_generation", None)
+                else:
+                    matrix["debian"]["image_generation"] = generation
+                login_path.write_text(json.dumps(matrix), encoding="utf-8")
+                result = check_preflight()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("debian fixture assets are outdated", result.stderr)
+
+            login_path.write_text(original, encoding="utf-8")
+            entrypoint.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            result = check_preflight()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("debian fixture assets are outdated", result.stderr)
+
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            self.assertEqual(check_preflight().returncode, 0)
+
+    def test_shared_starter_checks_docker_generation_before_reusing_resources(self):
+        with tempfile.TemporaryDirectory(prefix="termex-vm-docker-generation-") as tmp:
+            base = Path(tmp)
+            root = base / "fixtures"
+            subprocess.run([str(GENERATOR), "--root", str(root), "--vm-list", "debian", "--generate-only"],
+                           check=True, capture_output=True, text=True)
+            item = json.loads((root / "login.json").read_text(encoding="utf-8"))["debian"]
+            generation = item["image_generation"]
+            docker = base / "docker-stub"
+            docker.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "with open(os.environ['STUB_RECORD'], 'a') as record:\n"
+                "    record.write(json.dumps(args) + '\\n')\n"
+                "if args[:2] in (['container', 'inspect'], ['image', 'inspect']):\n"
+                "    if args[0] not in os.environ:\n"
+                "        sys.exit(1)\n"
+                "    print(os.environ[args[0]])\n",
+                encoding="utf-8",
+            )
+            docker.chmod(0o700)
+            env = {"PATH": os.environ["PATH"], "HOME": str(base), "TERMEX_DOCKER_CMD": str(docker),
+                   "COLIMA_HOME": str(base / "colima"), "DOCKER_CONFIG": str(base / "docker-config")}
+            label = f"com.magrathean.termex.fixture-generation={generation}"
+            started = root / "bin" / "start_vm.sh"
+            cases = [
+                ({}, ["info", "container", "image", "build", "run"], None),
+                ({"image": ""}, ["info", "container", "image"], "fixture image is outdated"),
+                ({"image": "0" * 64}, ["info", "container", "image"], "fixture image is outdated"),
+                ({"container": "old-container true " + "0" * 64}, ["info", "container"],
+                 "fixture container is outdated"),
+                ({"container": "old-container false", "image": generation}, ["info", "container"],
+                 "fixture container is outdated"),
+                ({"container": f"current-container true {generation}"}, ["info", "container"], None),
+                ({"container": f"current-container false {generation}", "image": generation},
+                 ["info", "container", "image", "rm", "run"], None),
+            ]
+            for index, (inventory, expected_calls, error) in enumerate(cases):
+                with self.subTest(inventory=inventory):
+                    record = base / f"calls-{index}"
+                    result = subprocess.run([str(started), "debian"],
+                                            env={**env, **inventory, "STUB_RECORD": str(record)},
+                                            capture_output=True, text=True)
+                    calls = [json.loads(line) for line in record.read_text().splitlines()]
+                    self.assertEqual([call[0] for call in calls], expected_calls)
+                    if error is not None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(error, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    if "build" in expected_calls:
+                        self.assertEqual(calls[expected_calls.index("build")],
+                                         ["build", "--label", label, "-t", "termex-vm-debian:local",
+                                          str(root / "docker" / "debian")])
+                    if "rm" in expected_calls:
+                        self.assertEqual(calls[expected_calls.index("rm")], ["rm", "current-container"])
+
     def test_start_vm_exports_routed_colima_and_docker_state(self):
         with tempfile.TemporaryDirectory(prefix="termex-vm-fixtures-") as tmp:
             tmp_path = Path(tmp)
@@ -255,6 +395,7 @@ class VMFixtureGenerationTests(unittest.TestCase):
             stub.write_text(
                 "#!/usr/bin/env bash\n"
                 'printf "%s|%s\\n" "${COLIMA_HOME-unset}" "${DOCKER_CONFIG-unset}" >> "$STUB_RECORD"\n'
+                'if [[ "$1 $2" == "container inspect" || "$1 $2" == "image inspect" ]]; then exit 1; fi\n'
                 "exit 0\n",
                 encoding="utf-8",
             )

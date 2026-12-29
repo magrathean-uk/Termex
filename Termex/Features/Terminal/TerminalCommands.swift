@@ -97,7 +97,7 @@ enum TerminalCommand: String, CaseIterable, Identifiable {
     var settingsDetail: String {
         switch self {
         case .sendEscape: "Closes an open sheet first, otherwise sends Escape"
-        case .closeTerminal: "Close Pane, or Leave Terminal (the session keeps running)"
+        case .closeTerminal: "Disconnect and Close Pane in a workspace, or Leave Terminal in full screen (the session keeps running)"
         case .search, .forwards, .exportDiagnostics, .previousSession, .nextSession: "\(title) (full-screen terminal)"
         case .clearScreen: "Clear Screen (history kept)"
         case .clearScrollback: "Clear Scrollback (screen kept)"

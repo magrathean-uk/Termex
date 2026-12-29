@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SSHCore
 import SwiftData
@@ -76,6 +77,48 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         try AppDataMaintenance.repairDanglingReferences(
             in: fixture.context, secureStore: ArchiveImportMemoryStore().adapter, policy: policy
         )
+    }
+
+    func testRepairPreservesOrderAndDuplicatesAcrossLargePreferenceLists() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MaintenancePreferences-\(UUID().uuidString)", isDirectory: true)
+        let server = ServerProfile(name: "App", hostname: "app.example", username: "deploy")
+        let certificates = [UUID(), UUID()]
+        for name in ["first", "second"] {
+            context.insert(KeyRecord(name: name, keyType: "ed25519", keychainID: name))
+        }
+        for id in certificates {
+            context.insert(CertificateRecord(id: id, name: "Cert", certType: "user", publicKeyData: Data([1])))
+        }
+        let keys = Array(repeating: ["second", "first", "second"], count: 256).flatMap { $0 }
+        let retainedCertificates = Array(repeating: certificates.reversed(), count: 256).flatMap { $0 }
+        server.preferredKeyIDs = keys + ["missing-key"]
+        server.preferredCertificateIDs = retainedCertificates + [UUID()]
+        context.insert(server)
+        try context.save()
+
+        let store = ArchiveImportMemoryStore()
+        let startupPolicy = policy(sync: false, launch: UUID(), at: start)
+        func repair() throws -> AppDataMaintenanceResult {
+            try AppDataMaintenance.repairDanglingReferences(
+                in: context, secureStore: store.adapter, policy: startupPolicy,
+                protectedUploadPaths: { [] }, liveTransferIDs: { [] },
+                uploadStagingRoot: root.appendingPathComponent("Uploads"),
+                draftStore: RemoteEditorDraftStore(rootURL: root.appendingPathComponent("Drafts"))
+            )
+        }
+
+        let result = try repair()
+        XCTAssertEqual(result.removedKeyReferences, 1)
+        XCTAssertEqual(result.removedCertificateReferences, 1)
+        let readContext = ModelContext(context.container)
+        let refreshed = try XCTUnwrap(readContext.fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(refreshed.preferredKeyIDs, keys)
+        XCTAssertEqual(refreshed.preferredCertificateIDs, retainedCertificates)
+
+        let repeated = try repair()
+        XCTAssertFalse(repeated.didMutate)
     }
 
     private func assertAllReferencesKept(_ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) {
@@ -583,6 +626,56 @@ final class CertificateLinkTests: XCTestCase {
         XCTAssertTrue(keys.other.certificateIDs.isEmpty)
         XCTAssertFalse(try repair().didMutate)
     }
+
+    func testManyCertificatesReadEachFingerprintOnceAndLinkAsBefore() throws {
+        // The certificate of the fixture with another key inside. Parsing does not check the signature.
+        let line = try XCTUnwrap(OpenSSHPublicKeyParser.parse(publicKey))
+        let certificateLine = try XCTUnwrap(OpenSSHPublicKeyParser.parse(certificateText))
+        func certificate(_ name: String, for raw: Data) throws -> CertificateRecord {
+            var data = certificateLine.data
+            data.replaceSubrange(try XCTUnwrap(data.range(of: line.data.suffix(32))), with: raw)
+            return CertificateRecord(name: name, certType: certificateLine.type, publicKeyData: data)
+        }
+        let rawKeys = (0..<3).map { _ in Curve25519.Signing.PrivateKey().publicKey.rawRepresentation }
+        let publicKeys = rawKeys.map { line.data.dropLast(32) + $0 }
+        let firstText = "SHA256:" + OpenSSHPublicKeyParser.fingerprint(for: publicKeys[0]).dropLast()
+        let earlierLink = UUID()
+        let keys = [
+            KeyRecord(name: "A", keyType: line.type, keychainID: "a", publicKeyData: publicKeys[0]),
+            KeyRecord(name: "B", keyType: line.type, keychainID: "b", publicKeyData: publicKeys[1]),
+            // A second record of the first key, known only by its fingerprint.
+            KeyRecord(name: "A text", keyType: line.type, keychainID: "a-text", fingerprint: firstText),
+            KeyRecord(name: "No certificate", keyType: line.type, keychainID: "c", publicKeyData: publicKeys[2]),
+            KeyRecord(name: "No fingerprint", keyType: line.type, keychainID: "d"),
+        ]
+        keys[1].certificateIDs = [earlierLink]
+        let a1 = try certificate("A1", for: rawKeys[0])
+        let b = try certificate("B", for: rawKeys[1])
+        let a2 = try certificate("A2", for: rawKeys[0])
+        let unreadable = CertificateRecord(name: "Bad", certType: certificateLine.type, publicKeyData: Data([1]))
+        let certificates = [unreadable, a2, b, a1, a2]
+
+        var requests: [String] = []
+        func attach(_ certificates: [CertificateRecord]) -> Int {
+            CertificateLinks.attach(certificates, to: keys) { key in
+                requests.append(key.keychainID)
+                return key.comparableFingerprint
+            }
+        }
+
+        XCTAssertEqual(attach([unreadable]), 0)
+        XCTAssertEqual(requests, [], "a certificate that cannot be read needs no fingerprint")
+
+        XCTAssertEqual(attach(certificates), 5)
+        let expected = [[a2.id, a1.id], [earlierLink, b.id], [a2.id, a1.id], [], []]
+        XCTAssertEqual(keys.map(\.certificateIDs), expected)
+        XCTAssertEqual(requests, keys.map(\.keychainID))
+
+        let stored = keys.map(\.certificateIDsData)
+        XCTAssertEqual(attach(certificates), 0)
+        XCTAssertEqual(keys.map(\.certificateIDsData), stored)
+        XCTAssertEqual(requests.count, 2 * keys.count)
+    }
 }
 
 @MainActor
@@ -675,13 +768,25 @@ final class ServerDeletionTests: XCTestCase {
     }
 
     func testDuplicateIDKeepsSharedRelationshipsTransfersAndPassword() throws {
-        let (context, server, store, defaults, suite) = try makeFixture()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let copy = ServerProfile(id: server.id, name: "Copy", hostname: "copy.test", username: "user", passwordKeychainID: "server-secret")
-        context.insert(copy)
-        try context.save()
-        XCTAssertFalse(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
-        try assertPersistedFixture(context.container, serverID: server.id, store: store)
+        for deletesTheCopy in [false, true] {
+            let (context, server, store, defaults, suite) = try makeFixture()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let serverID = server.id
+            let copy = ServerProfile(id: serverID, name: "Copy", hostname: "copy.test", username: "user", passwordKeychainID: "server-secret")
+            context.insert(copy)
+            try context.save()
+            let doomed = (deletesTheCopy ? copy : server).persistentModelID
+            let kept = (deletesTheCopy ? server : copy).persistentModelID
+            XCTAssertNotEqual(doomed, kept)
+
+            XCTAssertFalse(try AppDataMaintenance.deleteServer(doomed, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+
+            try assertPersistedFixture(context.container, serverID: serverID, store: store)
+            // Both have the same identifier, so only the record itself tells which one is left.
+            let left = try ModelContext(context.container).fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
+            XCTAssertEqual(left.map(\.persistentModelID), [kept])
+            XCTAssertEqual(left.map(\.name), [deletesTheCopy ? "Server" : "Copy"])
+        }
     }
 
     func testKeyOrPassphraseReferenceKeepsPasswordItem() throws {

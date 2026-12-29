@@ -2441,7 +2441,6 @@ extension TerminalView {
     /// Update visible area
     func updateDisplay (notifyAccessibility: Bool)
     {
-        defer { pendingDisplay = false }
         if terminal.synchronizedOutputActive {
             return
         }
@@ -2657,6 +2656,13 @@ extension TerminalView {
         updateTextBlinkLifecycle()
         updateDisplay (notifyAccessibility: true)
         updateDebugDisplay()
+    }
+
+    /// Termex: the one outstanding display callback. Only this clears `pendingDisplay`. A direct `updateDisplay()`,
+    /// for an echo or while scrolling, leaves the callback on its way, so it must not let another one in.
+    private func termexRunPendingDisplay ()
+    {
+        updateDisplay()
         pendingDisplay = false
     }
     
@@ -2679,9 +2685,10 @@ extension TerminalView {
             // let fps30 = 16670000*2
             let fpsDelay = fps60
             pendingDisplay = true
-            DispatchQueue.main.asyncAfter(
-                deadline: DispatchTime (uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + UInt64 (fpsDelay)),
-                execute: updateDisplay)
+            termexScheduleDisplay(
+                DispatchTime (uptimeNanoseconds: DispatchTime.now().uptimeNanoseconds + UInt64 (fpsDelay))) { [weak self] in
+                    self?.termexRunPendingDisplay()
+                }
         } else {
         }
     }
@@ -2987,11 +2994,11 @@ extension TerminalView {
         // bypasses the 16.67ms frame-rate timer so echo feels responsive, while
         // still collapsing a burst of feed chunks into a single main-thread
         // redraw instead of flooding the main queue with one updateDisplay per
-        // chunk. updateDisplay() clears pendingDisplay, reopening the gate.
+        // chunk. The callback clears pendingDisplay, reopening the gate.
         guard !pendingDisplay else { return }
         pendingDisplay = true
         DispatchQueue.main.async { [weak self] in
-            self?.updateDisplay()
+            self?.termexRunPendingDisplay()
         }
     }
 

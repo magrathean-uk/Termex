@@ -12,7 +12,7 @@ import TerminalKit
 final class TerminalInputSession {
     /// A paste that waits for the user's consent, because its line breaks would act as Return.
     struct PasteQuestion: Equatable {
-        let text: String
+        let paste: TerminalPaste
         let lineCount: Int
         /// The first part of the text, with visible line breaks.
         let preview: String
@@ -84,7 +84,7 @@ final class TerminalInputSession {
             let bytes = paste.sanitizedBytes
             if bytes.contains(0x0D) {
                 pasteQuestion = PasteQuestion(
-                    text: paste.text,
+                    paste: paste,
                     lineCount: TerminalInputPreview.lineCount(of: bytes),
                     preview: TerminalInputPreview.text(for: bytes)
                 )
@@ -128,7 +128,7 @@ final class TerminalInputSession {
     func confirmPaste(_ question: PasteQuestion) {
         pasteQuestion = nil
         let bracketed = controller.isBracketedPasteModeActive
-        if route(TerminalPaste(text: question.text, bracketed: bracketed)), !bracketed {
+        if route(question.paste.withBracketedMode(bracketed)), !bracketed {
             // The terminal view registers a paste itself only when it goes out at once.
             controller.noteLineSubmitted()
         }

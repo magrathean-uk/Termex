@@ -194,6 +194,29 @@ final class TerminalPasteInputTests: XCTestCase {
         XCTAssertEqual(received, [BracketedPaste.startSequence + Array("xy".utf8) + BracketedPaste.endSequence])
     }
 
+    func testRejectedPasteNeverReachesEitherDeliveryPath() {
+        let payload = Array("a\rb".utf8)
+        let forwarder = TerminalInputForwarder(
+            shouldForward: {
+                XCTAssertEqual(Array($0), BracketedPaste.startSequence + payload + BracketedPaste.endSequence)
+                return false
+            },
+            onPaste: { _ in XCTFail("Rejected clipboard input reached the paste handler"); return false },
+            onInput: { _ in XCTFail("Rejected clipboard input reached typed input") }
+        )
+        XCTAssertFalse(forwarder.paste(TerminalPaste(text: "a\nb", bracketed: true)))
+    }
+
+    func testDeferredPasteChangesOnlyDeliveryMarkers() {
+        let paste = TerminalPaste(text: "café\r\n\u{1B}[201~界", bracketed: false)
+        let approved = paste.withBracketedMode(true)
+        let payload = Array("café\r界".utf8)
+        XCTAssertEqual(paste.encoded, payload)
+        XCTAssertEqual(approved.sanitizedBytes, payload)
+        XCTAssertEqual(approved.encoded, BracketedPaste.startSequence + payload + BracketedPaste.endSequence)
+        XCTAssertEqual(approved.withBracketedMode(false).encoded, payload)
+    }
+
     func testPasteSanitisedBytesCarryNoEscape() {
         let paste = TerminalPaste(text: "a\u{1B}[201~\nb\u{1B}OA", bracketed: true)
         XCTAssertEqual(paste.sanitizedBytes, Array("a\rb".utf8))

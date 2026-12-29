@@ -32,14 +32,16 @@ final class HostVerificationPresentationTests: XCTestCase {
         XCTAssertNil(KnownHostsPromptCoordinator.owningScene(requested: "a", foreground: "a", registered: []))
     }
 
-    func testRequestRemembersRequestingScene() async {
+    func testRequestRemembersRequestingScene() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
         let trust = KnownHostTrustRequest(hostname: "h.example", port: 22, fingerprint: "SHA256:x", keyType: "ssh-ed25519")
-        let task = Task { await coordinator.requestDecision(for: trust, sceneID: "scene-2") }
-        while coordinator.pendingRequest == nil { await Task.yield() }
-        XCTAssertEqual(coordinator.pendingRequest?.sceneID, "scene-2")
-        coordinator.respond(to: coordinator.pendingRequest!, approved: false)
-        let result = await task.value
+        let task = PromptCaller { await coordinator.requestDecision(for: trust, sceneID: "scene-2") }
+        defer { task.cancel() }
+        try await coordinator.waitForCallers(1)
+        let pending = try XCTUnwrap(coordinator.pendingRequest)
+        XCTAssertEqual(pending.sceneID, "scene-2")
+        coordinator.respond(to: pending, approved: false)
+        let result = try await task.value()
         XCTAssertFalse(result)
     }
 
@@ -47,10 +49,14 @@ final class HostVerificationPresentationTests: XCTestCase {
         let coordinator = KnownHostsPromptCoordinator.shared
         coordinator.registerScene("window-1")
         coordinator.registerScene("window-2")
-        let first = Task { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
-        await waitForRequests(1)
-        let second = Task { await coordinator.requestDecision(for: self.request("b.example.com"), sceneID: "window-2") }
-        await waitForRequests(2)
+        let first = PromptCaller { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
+        defer { first.cancel() }
+        try await coordinator.waitForCallers(1)
+        XCTAssertEqual(coordinator.requests.count, 1)
+        let second = PromptCaller { await coordinator.requestDecision(for: self.request("b.example.com"), sceneID: "window-2") }
+        defer { second.cancel() }
+        try await coordinator.waitForCallers(2)
+        XCTAssertEqual(coordinator.requests.count, 2)
 
         XCTAssertEqual(coordinator.requestToShow(in: "window-1")?.hostname, "a.example.com")
         let shown = try XCTUnwrap(coordinator.requestToShow(in: "window-2"))
@@ -58,11 +64,11 @@ final class HostVerificationPresentationTests: XCTestCase {
         XCTAssertEqual(coordinator.queuedRequestCount, 0)
 
         coordinator.respond(to: shown, approved: true)
-        let secondAnswer = await second.value
+        let secondAnswer = try await second.value()
         XCTAssertTrue(secondAnswer)
         let waiting = try XCTUnwrap(coordinator.requestToShow(in: "window-1"), "the first window still asks")
         coordinator.respond(to: waiting, approved: false)
-        let firstAnswer = await first.value
+        let firstAnswer = try await first.value()
         XCTAssertFalse(firstAnswer)
     }
 
@@ -71,33 +77,40 @@ final class HostVerificationPresentationTests: XCTestCase {
         coordinator.registerScene("window-1")
         coordinator.registerScene("window-2")
         for approved in [true, false] {
-            let first = Task { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
-            await waitForRequests(1)
-            let second = Task { await coordinator.requestDecision(for: self.request("A.Example.com"), sceneID: "window-2") }
-            await waitForRequests(2)
+            let first = PromptCaller { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
+            defer { first.cancel() }
+            try await coordinator.waitForCallers(1)
+            XCTAssertEqual(coordinator.requests.count, 1)
+            let second = PromptCaller { await coordinator.requestDecision(for: self.request("A.Example.com"), sceneID: "window-2") }
+            defer { second.cancel() }
+            try await coordinator.waitForCallers(2)
+            XCTAssertEqual(coordinator.requests.count, 2)
 
             coordinator.respond(to: try XCTUnwrap(coordinator.requestToShow(in: "window-1")), approved: approved)
-            let firstAnswer = await first.value
+            let firstAnswer = try await first.value()
             XCTAssertEqual(firstAnswer, approved)
             XCTAssertEqual(coordinator.requests.count, approved ? 0 : 1)
             if let other = coordinator.requestToShow(in: "window-2") {
                 coordinator.respond(to: other, approved: true)
             }
-            let secondAnswer = await second.value
+            let secondAnswer = try await second.value()
             XCTAssertTrue(secondAnswer)
         }
     }
 
     func testTwoSpellingsOfAHostShareOnePrompt() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
-        let first = Task { await coordinator.requestDecision(for: self.request("Example.com"), sceneID: "window-1") }
-        await waitForRequests(1)
-        let second = Task { await coordinator.requestDecision(for: self.request("example.com"), sceneID: "window-1") }
-        for _ in 0..<20 { await Task.yield() }
+        let first = PromptCaller { await coordinator.requestDecision(for: self.request("Example.com"), sceneID: "window-1") }
+        defer { first.cancel() }
+        try await coordinator.waitForCallers(1)
+        XCTAssertEqual(coordinator.requests.count, 1)
+        let second = PromptCaller { await coordinator.requestDecision(for: self.request("example.com"), sceneID: "window-1") }
+        defer { second.cancel() }
+        try await coordinator.waitForCallers(2)
 
         XCTAssertEqual(coordinator.requests.count, 1)
         coordinator.respond(to: try XCTUnwrap(coordinator.pendingRequest), approved: true)
-        let answers = await [first.value, second.value]
+        let answers = [try await first.value(), try await second.value()]
         XCTAssertEqual(answers, [true, true])
     }
 
@@ -114,13 +127,6 @@ final class HostVerificationPresentationTests: XCTestCase {
 
     private func request(_ hostname: String) -> KnownHostTrustRequest {
         KnownHostTrustRequest(hostname: hostname, port: 22, fingerprint: "SHA256:x", keyType: "ssh-ed25519")
-    }
-
-    private func waitForRequests(_ count: Int) async {
-        for _ in 0..<500 where KnownHostsPromptCoordinator.shared.requests.count < count {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertEqual(KnownHostsPromptCoordinator.shared.requests.count, count)
     }
 
     func testPassphraseStatusIsSpelledOutAndNeverGuessed() {

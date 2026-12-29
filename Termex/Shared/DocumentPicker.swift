@@ -24,6 +24,7 @@ struct DocumentPicker: UIViewControllerRepresentable {
     class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPick: (URL) -> Void
         let onCancel: () -> Void
+        private var isFinished = false
 
         init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
             self.onPick = onPick
@@ -32,20 +33,24 @@ struct DocumentPicker: UIViewControllerRepresentable {
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             Log.picker.debug(" didPickDocumentsAt \(urls)")
-            if let url = urls.first {
-                onPick(url)
-            }
+            finish(with: urls.first)
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             Log.picker.debug(" cancelled")
-            onCancel()
+            finish(with: nil)
+        }
+
+        /// Each picker ends once. Without a file it ends like a cancelled one, or the sheet would stay open.
+        private func finish(with url: URL?) {
+            guard !isFinished else { return }
+            isFinished = true
+            if let url { onPick(url) } else { onCancel() }
         }
     }
 }
 
 struct DocumentImportSheet: View {
-    let title: String
     let contentTypes: [UTType]
     let onPick: @MainActor (URL) -> Void
 

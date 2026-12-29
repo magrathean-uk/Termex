@@ -326,30 +326,41 @@ struct PendingLine: Equatable {
     }
 
     /// Deletes the last character, typed or pasted, as the user sees it: a flag, or a letter with its
-    /// accents, goes as a whole, because the terminal sends one Backspace for it. The ESC of an Alt key goes
-    /// with its character (only Alt keys put an ESC in the line; pasted runs carry none). Bytes that are not
-    /// valid UTF-8 lose their last UTF-8 sequence instead. A run left empty goes too, so it sends no empty
-    /// bracket.
+    /// accents, goes as a whole, because the terminal sends one Backspace for it, also when one part was
+    /// typed and the other pasted. The ESC of an Alt key goes with its character (only Alt keys put an ESC
+    /// in the line; pasted runs carry none). Every other byte stays in its own run, and a run left empty
+    /// goes too, so it sends no empty bracket.
     mutating func deleteLast() {
-        guard let last = runs.indices.last else { return }
-        if let character = String(validating: runs[last].bytes, as: UTF8.self)?.last {
-            runs[last].bytes.removeLast(character.utf8.count)
-        } else {
-            var continuations = 0
-            while continuations < 3, let byte = runs[last].bytes.last, byte & 0xC0 == 0x80 {
-                runs[last].bytes.removeLast()
-                continuations += 1
-            }
-            if let byte = runs[last].bytes.last, continuations == 0 || byte >= 0xC0 {
+        var remaining = lastCharacterLength
+        while remaining > 0, let last = runs.indices.last {
+            let count = min(remaining, runs[last].bytes.count)
+            runs[last].bytes.removeLast(count)
+            remaining -= count
+            // Alt+Esc before the character is a pair, ESC ESC, and stays. An odd ESC is the character's own.
+            if remaining == 0, runs[last].bytes.reversed().prefix(while: { $0 == 0x1B }).count % 2 == 1 {
                 runs[last].bytes.removeLast()
             }
+            if runs[last].bytes.isEmpty {
+                runs.removeLast()
+            }
         }
-        if runs[last].bytes.last == 0x1B {
-            runs[last].bytes.removeLast()
+    }
+
+    /// The number of bytes in the last visible character, which can start in an earlier run than it ends.
+    /// Runs that are not valid UTF-8, and everything before them, are left out of the search. When the last
+    /// run itself is not valid, its last UTF-8 sequence counts instead.
+    private var lastCharacterLength: Int {
+        let invalid = runs.lastIndex { String(validating: $0.bytes, as: UTF8.self) == nil }
+        let text = runs[(invalid.map { $0 + 1 } ?? 0)...].flatMap(\.bytes)
+        if let character = String(decoding: text, as: UTF8.self).last {
+            return character.utf8.count
         }
-        if runs[last].bytes.isEmpty {
-            runs.removeLast()
+        guard let bytes = runs.last?.bytes else { return 0 }
+        let continuations = bytes.suffix(3).reversed().prefix { $0 & 0xC0 == 0x80 }.count
+        guard let lead = bytes.dropLast(continuations).last, continuations == 0 || lead >= 0xC0 else {
+            return continuations
         }
+        return continuations + 1
     }
 
     mutating func clear() {
@@ -676,11 +687,17 @@ enum TerminalInputRouter {
         canSubmit: Bool = true,
         bracketedPaste: Bool = false
     ) -> ArraySlice<UInt8> {
-        var bytes = Array(input)
+        let slice: ArraySlice<UInt8>
         if settings.deleteSendsBackspace {
-            bytes = bytes.map { $0 == 0x7F ? 0x08 : $0 }
+            var bytes = Array(input)
+            for index in bytes.indices where bytes[index] == 0x7F {
+                bytes[index] = 0x08
+            }
+            slice = bytes[...]
+        } else {
+            // Keep the zero-based result even when the caller supplied a subrange.
+            slice = input.startIndex == 0 ? input : Array(input)[...]
         }
-        let slice = bytes[bytes.startIndex...]
         let transformed = TerminalInputTransformer.transform(slice, state: &state)
         guard settings.forceLineMode else { return transformed }
         // Ctrl or Alt turns F3 into CSI 1;m R, which the line rules take for a cursor report (decision

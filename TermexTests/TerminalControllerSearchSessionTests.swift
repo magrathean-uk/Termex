@@ -150,6 +150,37 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
 
         let transcript = controller.exportTranscript()
         XCTAssertLessThanOrEqual(transcript.count, 2 * 1024 * 1024)
-        XCTAssertTrue(String(decoding: transcript.suffix(32), as: UTF8.self).allSatisfy { $0 == "b" })
+        XCTAssertGreaterThanOrEqual(transcript.count, secondChunk.utf8.count)
+        XCTAssertTrue(transcript.suffix(secondChunk.utf8.count).allSatisfy { $0 == UInt8(ascii: "b") })
+    }
+
+    /// The transcript holds 2 MiB and goes down to 256 KiB less than that when it is full.
+    func testOneLargeOutputEventKeepsItsNewestPart() {
+        let limit = 2 * 1024 * 1024
+        for (sizes, expected) in [
+            ([limit - 1], limit - 1), ([limit], limit), ([limit + 1], limit - 256 * 1024),
+            ([256 * 1024, 1900 * 1024], limit - 256 * 1024), ([limit - 10, 22], limit - 256 * 1024)
+        ] {
+            let controller = TerminalController()
+            for size in sizes { controller.feed(Data(repeating: UInt8(ascii: "a"), count: size - 3) + Data("end".utf8)) }
+            let transcript = controller.exportTranscript()
+            XCTAssertEqual(transcript.count, expected, "\(sizes)")
+            XCTAssertEqual(String(decoding: transcript.suffix(4), as: UTF8.self), "aend", "\(sizes)")
+        }
+    }
+
+    func testSearchFollowsTheLinesOfACutChunk() async {
+        let controller = TerminalController()
+        let lines = (0..<200_000).map { String(format: "%06d é filler\n", $0) }.joined()
+        controller.feed(Data("start\n".utf8))
+        controller.search(for: "199999", debounce: 0)
+        await waitUntil("no match yet") { controller.searchState == .noMatches }
+        controller.feed(Data(lines.utf8))
+        await waitUntil("results") { controller.searchState == .results }
+
+        XCTAssertEqual(controller.currentSearchResults.map(\.preview), ["199999 é filler"])
+        XCTAssertEqual(controller.currentSearchResults.first?.offset, 6 + 199_999 * 17)
+        // The first line that is left is whole.
+        XCTAssertEqual(String(decoding: controller.exportTranscript(), as: UTF8.self).prefix(17).last, "\n")
     }
 }

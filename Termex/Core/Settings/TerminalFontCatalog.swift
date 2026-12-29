@@ -49,16 +49,23 @@ enum TerminalFontCatalog {
         return .custom(fontName, size: resolvedSize)
     }
 
-    static func detectedMonospacedFonts() -> [String] {
+    /// Asks for the installed fonts once and then answers from memory. Tests pass their own `discover`.
+    static func detectedMonospacedFonts(
+        discover: @MainActor () -> [String] = installedMonospacedFonts
+    ) -> [String] {
         if let cachedDetectedMonospacedFonts {
             return cachedDetectedMonospacedFonts
         }
 
-        let detected = UIFont.familyNames
-            .flatMap(UIFont.fontNames(forFamilyName:))
-            .filter(isMonospacedFont(named:))
+        let detected = discover()
         cachedDetectedMonospacedFonts = detected
         return detected
+    }
+
+    private static func installedMonospacedFonts() -> [String] {
+        UIFont.familyNames
+            .flatMap(UIFont.fontNames(forFamilyName:))
+            .filter(isMonospacedFont(named:))
     }
 
     static func resetDetectedMonospacedFontsCacheForTesting() {

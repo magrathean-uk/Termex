@@ -72,6 +72,11 @@ enum ExtraKeyLayout {
         return ids.compactMap { ExtraKey(rawValue: $0) }.filter { seen.insert($0).inserted }
     }
 
+    /// The Settings row counts the keys that the tray shows, not the saved ids.
+    static func enabledSummary(ids: [String]) -> String {
+        "\(resolve(ids: ids).count) enabled"
+    }
+
     static func isArrow(_ key: ExtraKey) -> Bool {
         [.up, .down, .left, .right].contains(key)
     }
@@ -135,6 +140,27 @@ struct ModifierTapTracker {
     }
 }
 
+/// A held button can send its action on release, even after the repeat task has stopped.
+struct RepeatingKeyPress {
+    private var key: ExtraKey?
+    private var repeatedAt: TimeInterval?
+
+    mutating func begin(_ key: ExtraKey) {
+        self.key = key
+        repeatedAt = nil
+    }
+
+    mutating func didRepeat(at time: TimeInterval) {
+        repeatedAt = time
+    }
+
+    mutating func consumesRelease(for key: ExtraKey, at time: TimeInterval) -> Bool {
+        guard key == self.key, let repeatedAt else { return false }
+        self.repeatedAt = nil
+        return time - repeatedAt < 0.25
+    }
+}
+
 /// Reports when a key goes down and up again, without changing how it looks.
 private struct RepeatingKeyStyle: ButtonStyle {
     let onPress: (Bool) -> Void
@@ -158,8 +184,7 @@ struct ExtraKeysView: View {
     @ScaledMetric(relativeTo: .body) private var extraKeyHeight: CGFloat = ExtraKeyLayout.nominalKeyHeight
     @State private var hasMoreToTheRight = false
     @State private var repeatTask: Task<Void, Never>?
-    /// The latest repeated key and its system uptime, until the button action that ends the hold.
-    @State private var lastRepeat: (key: ExtraKey, time: TimeInterval)?
+    @State private var repeatingPress = RepeatingKeyPress()
     @State private var modifierTaps = ModifierTapTracker()
     @State private var showsHeldText = false
     @Environment(\.scenePhase) private var scenePhase
@@ -203,9 +228,9 @@ struct ExtraKeysView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Extra terminal keys")
         .accessibilityIdentifier("terminal.extraKeys")
-        .onDisappear { stopRepeat() }
+        .onDisappear { cancelRepeat() }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { stopRepeat() }
+            if phase != .active { cancelRepeat() }
         }
     }
 
@@ -338,19 +363,17 @@ struct ExtraKeysView: View {
     /// so that action sends nothing, whether it runs before or after the press state changes. A tap on
     /// another key just after a repeat is a key of its own and is sent.
     private func tapRepeatingKey(_ key: ExtraKey) {
-        if let last = lastRepeat, last.key == key {
-            lastRepeat = nil
-            if ProcessInfo.processInfo.systemUptime - last.time < 0.25 { return }
-        }
+        guard !repeatingPress.consumesRelease(for: key, at: ProcessInfo.processInfo.systemUptime) else { return }
         send(key, lock: false)
     }
 
     private func startRepeat(_ key: ExtraKey) {
         stopRepeat()
+        repeatingPress.begin(key)
         repeatTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
             while !Task.isCancelled {
-                lastRepeat = (key: key, time: ProcessInfo.processInfo.systemUptime)
+                repeatingPress.didRepeat(at: ProcessInfo.processInfo.systemUptime)
                 send(key, lock: false)
                 try? await Task.sleep(for: .milliseconds(80))
             }
@@ -360,6 +383,11 @@ struct ExtraKeysView: View {
     private func stopRepeat() {
         repeatTask?.cancel()
         repeatTask = nil
+    }
+
+    private func cancelRepeat() {
+        stopRepeat()
+        repeatingPress = RepeatingKeyPress()
     }
 
     @ViewBuilder

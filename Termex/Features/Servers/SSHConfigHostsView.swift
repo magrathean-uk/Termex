@@ -22,6 +22,7 @@ final class SSHConfigHostsViewModel {
     private var generation = 0
     /// The import that the rows come from. Another screen can import a config too.
     private var loadedImportDate: Date?
+    @ObservationIgnored private let importJob = SSHConfigImportJob()
 
     /// Coming back from a host must not reload the list, or it loses its place.
     func refreshIfNeeded() {
@@ -73,17 +74,35 @@ final class SSHConfigHostsViewModel {
     }
 
     func importConfig(from url: URL, in context: ModelContext) {
-        do {
-            changeMessage = try ConfigStore.importConfig(from: url, in: context)
-            refresh()
-        } catch {
-            errorMessage = UserFacingMessage.config(error)
+        importJob.start(from: url, in: context) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let imported):
+                generation += 1
+                hosts = imported.overview.hosts
+                notices = imported.overview.notices
+                locationDescription = imported.location
+                loadedImportDate = imported.importDate
+                changeMessage = imported.message
+                errorMessage = nil
+                loadFailure = nil
+                hasConfig = true
+                isLoading = false
+                hasLoaded = true
+            case .failure(let error):
+                errorMessage = UserFacingMessage.config(error)
+            }
         }
     }
 
-    func clear(in context: ModelContext) {
+    func cancelImport() {
+        importJob.cancel()
+    }
+
+    func clear(in context: ModelContext, storage: ConfigStorage = .standard) {
+        cancelImport()
         do {
-            changeMessage = try ConfigStore.clearConfig(in: context)
+            changeMessage = try ConfigStore.clearConfig(in: context, storage: storage)
         } catch {
             errorMessage = UserFacingMessage.config(error)
             return
@@ -135,6 +154,7 @@ struct SSHConfigHostsView: View {
                 }
 
                 Button("Import Config") {
+                    viewModel.cancelImport()
                     showingImporter = true
                 }
 
@@ -173,7 +193,9 @@ struct SSHConfigHostsView: View {
                 } else {
                     ImportListStatusRow(state: viewModel.listState, loadingTitle: "Reading ssh_config") { recovery in
                         switch recovery {
-                        case .chooseFile: showingImporter = true
+                        case .chooseFile:
+                            viewModel.cancelImport()
+                            showingImporter = true
                         default: viewModel.refresh()
                         }
                     }
@@ -183,6 +205,9 @@ struct SSHConfigHostsView: View {
         .navigationTitle("SSH Config")
         .onAppear {
             viewModel.refreshIfNeeded()
+        }
+        .onDisappear {
+            viewModel.cancelImport()
         }
         .refreshable {
             viewModel.refresh()
@@ -258,10 +283,12 @@ struct SSHConfigHostsView: View {
         do {
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("TermexExports", isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let url = directory.appendingPathComponent("ssh_config")
-            try SSHConfigImportSupport.exportConfig(servers: servers).write(to: url, atomically: true, encoding: .utf8)
-            exportURL = url
+            let text = SSHConfigImportSupport.exportConfig(servers: servers)
+            exportURL = try ExportFolder.write(in: directory) { folder in
+                let url = folder.appendingPathComponent("ssh_config")
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                return url
+            }
         } catch {
             viewModel.errorMessage = error.localizedDescription
         }
@@ -269,7 +296,7 @@ struct SSHConfigHostsView: View {
 
     private func cleanupExportURL() {
         if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
+            ExportFolder.remove(exportURL)
         }
         exportURL = nil
     }

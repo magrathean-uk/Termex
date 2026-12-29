@@ -69,6 +69,7 @@ public final class TerminalSurfaceLifecycle {
         case .disposed:
             counters.finalizeCalls += 1
             newLoop.finalizeRendering()
+            loop = nil
         }
     }
 
@@ -87,10 +88,16 @@ public final class TerminalSurfaceLifecycle {
     public func dispose() -> Bool {
         guard state != .disposed else { return false }
         state = .disposed
-        counters.finalizeCalls += 1
-        loop?.finalizeRendering()
-        loop = nil
+        detach()
         return true
+    }
+
+    /// Releases the attached renderer while leaving the surface state intact.
+    func detach() {
+        guard let attached = loop else { return }
+        loop = nil
+        counters.finalizeCalls += 1
+        attached.finalizeRendering()
     }
 
     private func recompute() {

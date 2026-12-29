@@ -34,7 +34,7 @@ struct AppDataWipeResult: Equatable {
             message += " Some saved passwords or keys could not be removed from this device. Termex tries again when you next open it. Wipe again if you want to be sure."
         }
         if !removedAllFiles {
-            message += " Some temporary files could not be removed. Restart Termex, then wipe again to remove them."
+            message += " Some files, such as temporary files or the imported SSH config, could not be removed. Restart Termex, then wipe again to remove them."
         }
         return message
     }
@@ -129,7 +129,8 @@ struct AppDataWipePolicy {
     }
 
     /// Removes what Termex keeps on disk outside its stores. Finished downloads
-    /// are the user's own files and stay.
+    /// are the user's own files and stay. `downloads` starts with the present
+    /// folder, as in `TransferEngine.defaultDownloadRoots`.
     static func removeLocalFiles(
         applicationSupport: URL = .applicationSupportDirectory,
         caches: URL = .cachesDirectory,
@@ -143,14 +144,18 @@ struct AppDataWipePolicy {
             applicationSupport.appendingPathComponent(RemoteEditorDraftStore.folderName),
             applicationSupport.appendingPathComponent("TermexServerArchives"),
             applicationSupport.appendingPathComponent("TermexDemoServer"),
+            // Gone already, unless the config could not be removed.
+            applicationSupport.appendingPathComponent(ConfigStore.importedDirectoryName),
             caches.appendingPathComponent("RemoteFileCache"),
             caches.appendingPathComponent("TermexServerArchives"),
             caches.appendingPathComponent("TermexExports"),
             temporary.appendingPathComponent("TermexExports"),
         ] + EarlierStoreTakeover.leftovers(in: applicationSupport)
-        for folder in downloads {
+        // Nothing is staged in the present downloads folder, so all of it is the user's.
+        // Earlier versions kept partial files, named with an identifier, in the others.
+        for folder in downloads.dropFirst() {
             let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
-            items += names.filter { $0.hasPrefix(".termex-tmp-") }.map { folder.appendingPathComponent($0) }
+            items += names.filter { TransferEngine.temporaryID(in: $0) != nil }.map { folder.appendingPathComponent($0) }
         }
         var removedAll = true
         for item in items where fileManager.fileExists(atPath: item.path) {

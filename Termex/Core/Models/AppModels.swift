@@ -310,17 +310,6 @@ final class ServerProfile {
     }
 
     @discardableResult
-    func retainOnlyPreferredKeyIDs(_ validIDs: Set<String>) -> Int {
-        let existing = preferredKeyIDs
-        let filtered = existing.filter { validIDs.contains($0) }
-        let removed = existing.count - filtered.count
-        if removed > 0 {
-            preferredKeyIDs = filtered
-        }
-        return removed
-    }
-
-    @discardableResult
     func removePreferredCertificateID(_ certificateID: UUID) -> Bool {
         let existing = preferredCertificateIDs
         let filtered = existing.filter { $0 != certificateID }
@@ -329,16 +318,6 @@ final class ServerProfile {
         return true
     }
 
-    @discardableResult
-    func retainOnlyPreferredCertificateIDs(_ validIDs: Set<UUID>) -> Int {
-        let existing = preferredCertificateIDs
-        let filtered = existing.filter { validIDs.contains($0) }
-        let removed = existing.count - filtered.count
-        if removed > 0 {
-            preferredCertificateIDs = filtered
-        }
-        return removed
-    }
 }
 
 enum AuthMode: String, CaseIterable, Identifiable {

@@ -77,10 +77,11 @@ enum StartupCommandPlan {
     private static func environmentLines(_ text: String) -> [EnvironmentLine] {
         text
             .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .map { environmentLine($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            // Allow indentation before a name or comment, and keep every byte after "=".
+            .map { environmentLine($0.drop(while: \.isWhitespace)) }
     }
 
-    private static func environmentLine(_ line: String) -> EnvironmentLine {
+    private static func environmentLine(_ line: Substring) -> EnvironmentLine {
         guard !line.isEmpty else { return .ignored }
         let isComment = line.hasPrefix("#")
         let content = isComment ? line.dropFirst() : line[...]
@@ -128,16 +129,18 @@ struct CommandPaletteItem: Identifiable, Equatable, Sendable {
 
 enum CommandPaletteRanker {
     static func rankedItems(query: String, items: [CommandPaletteItem], now: Date = Date()) -> [CommandPaletteItem] {
+        // Two synced records can share an identifier. The first one counts, as it does when a row is
+        // chosen, so the others go before anything is sorted.
+        var seen = Set<String>()
+        let uniqueItems = items.filter { seen.insert($0.id).inserted }
         let normalizedQuery = query.normalizedPaletteToken
         guard !normalizedQuery.isEmpty else {
-            return items.sorted { itemSortKey($0, now: now) > itemSortKey($1, now: now) }
+            return uniqueItems.sorted { itemSortKey($0, now: now) > itemSortKey($1, now: now) }
         }
-        var seen = Set<String>()
-        return items
-            .filter { seen.insert($0.id).inserted }
+        return uniqueItems
             .compactMap { item -> (CommandPaletteItem, Double)? in
-                guard matches(item: item, query: normalizedQuery) else { return nil }
-                return (item, score(item: item, query: normalizedQuery, now: now))
+                guard let score = score(item: item, query: normalizedQuery, now: now) else { return nil }
+                return (item, score)
             }
             .sorted {
                 if $0.1 != $1.1 { return $0.1 > $1.1 }
@@ -148,17 +151,12 @@ enum CommandPaletteRanker {
 
     /// A non-empty query must appear in the title, subtitle or a keyword
     /// before category and recency weights are allowed to rank the item.
-    static func matches(item: CommandPaletteItem, query: String) -> Bool {
-        ([item.title, item.subtitle] + item.keywords)
-            .contains { $0.normalizedPaletteToken.contains(query) }
-    }
-
-    private static func score(item: CommandPaletteItem, query: String, now: Date) -> Double {
+    private static func score(item: CommandPaletteItem, query: String, now: Date) -> Double? {
         let haystack = ([item.title, item.subtitle] + item.keywords).map(\.normalizedPaletteToken)
-        var score = 0.0
+        guard haystack.contains(where: { $0.contains(query) }) else { return nil }
+        var score = 25.0
         if haystack.contains(query) { score += 100 }
         if haystack.contains(where: { $0.hasPrefix(query) }) { score += 60 }
-        if haystack.contains(where: { $0.contains(query) }) { score += 25 }
         score += itemSortKey(item, now: now) / 100
         return score
     }
@@ -627,7 +625,7 @@ struct NativeCoreAvailability: Equatable, Sendable {
 }
 
 extension ConnectionTransport {
-    func unavailableReason(in availability: NativeCoreAvailability = .current) -> String? {
+    func unavailableReason() -> String? {
         switch self {
         case .ssh, .local:
             return nil
@@ -637,17 +635,14 @@ extension ConnectionTransport {
         }
     }
 
-    func isSelectable(in availability: NativeCoreAvailability = .current) -> Bool {
-        unavailableReason(in: availability) == nil
+    func isSelectable() -> Bool {
+        unavailableReason() == nil
     }
 
     /// The transports to offer for a server. One that cannot work is listed only when the server
     /// is already saved with it, so that its form shows what is set.
-    static func offered(
-        savedTransport: ConnectionTransport?,
-        in availability: NativeCoreAvailability = .current
-    ) -> [ConnectionTransport] {
-        allCases.filter { $0 == savedTransport || $0.isSelectable(in: availability) }
+    static func offered(savedTransport: ConnectionTransport?) -> [ConnectionTransport] {
+        allCases.filter { $0 == savedTransport || $0.isSelectable() }
     }
 }
 
@@ -854,10 +849,14 @@ final class RemoteFileEditorViewModel: Identifiable {
     var errorMessage: String?
     /// Set after Keep a Copy succeeds.
     private(set) var copyNotice: String?
-    var text: String = ""
+    var text: String = "" {
+        didSet { textEditedAt = Date() }
+    }
+    /// Shows which of two editors of the same file has the newer text.
+    @ObservationIgnored var textEditedAt = Date.distantPast
 
     private var generation = 0
-    private var copiedText: String?
+    private var copiedContents: Data?
 
     init(draft: RemoteEditDraft, backend: any RemoteFileEditorBackend) {
         self.draft = draft
@@ -885,8 +884,12 @@ final class RemoteFileEditorViewModel: Identifiable {
 
     var hasUnsavedChanges: Bool {
         guard isEditable else { return false }
-        if let copiedText, copiedText == text { return false }
-        return Data(text.utf8) != draft.contents
+        let bytes = text.utf8
+        let count = bytes.count
+        if let copiedContents, count == copiedContents.count, bytes.elementsEqual(copiedContents) {
+            return false
+        }
+        return count != draft.contents.count || !bytes.elementsEqual(draft.contents)
     }
 
     /// Invalidates in-flight loads and saves. Call when the sheet goes away.
@@ -914,7 +917,7 @@ final class RemoteFileEditorViewModel: Identifiable {
             draft.contents = loaded.contents
             draft.originalHash = hash
             text = decoded
-            copiedText = nil
+            copiedContents = nil
             state = .loaded
         } catch {
             guard token == generation else { return }
@@ -983,7 +986,7 @@ final class RemoteFileEditorViewModel: Identifiable {
             guard token == generation else { return false }
             draft.contents = contents
             draft.originalHash = hash
-            copiedText = nil
+            copiedContents = nil
             state = .loaded
             return true
         } catch {
@@ -1004,7 +1007,6 @@ final class RemoteFileEditorViewModel: Identifiable {
         state = .saving
         errorMessage = nil
         let contents = Data(text.utf8)
-        let savedText = text
         do {
             var chosen: String?
             for index in 1...100 {
@@ -1020,7 +1022,7 @@ final class RemoteFileEditorViewModel: Identifiable {
             }
             guard let path = chosen else { throw EditorError.noFreeCopyName }
             guard token == generation else { return nil }
-            copiedText = savedText
+            copiedContents = contents
             copyNotice = "Saved a copy as \(path)."
             state = previous
             return path
@@ -1220,14 +1222,14 @@ struct TermexActivitySnapshot: Equatable, Sendable {
         self.transferDirection = transferDirection
     }
 
-    /// `transfers` must be ordered; non-running/retrying entries are ignored.
+    /// The caller supplies running and retrying transfers in display order.
     init(activeSessions: Int, transfers: [TermexActivityTransfer]) {
-        let live = transfers.filter { $0.phase == .running || $0.phase == .retrying }
-        let chosen = live.first { $0.phase == .running } ?? live.first
+        let running = transfers.count(where: { $0.phase == .running })
+        let chosen = transfers.first { $0.phase == .running } ?? transfers.first
         self.init(
             activeSessions: activeSessions,
-            runningTransfers: live.filter { $0.phase == .running }.count,
-            retryingTransfers: live.filter { $0.phase == .retrying }.count,
+            runningTransfers: running,
+            retryingTransfers: transfers.count - running,
             operationID: chosen?.id,
             transferPhase: chosen?.phase.rawValue,
             transferBytesTransferred: chosen?.bytesTransferred,

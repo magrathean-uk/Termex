@@ -12,6 +12,11 @@ struct TailnetImportRequest: Equatable, Sendable {
     var normalizedToken: String {
         apiToken.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// Equal for two requests that ask for the same list.
+    var normalized: Self {
+        Self(tailnet: normalizedTailnet, apiToken: normalizedToken)
+    }
 }
 
 enum TailnetImportError: LocalizedError, Equatable {
@@ -20,6 +25,7 @@ enum TailnetImportError: LocalizedError, Equatable {
     case transport(String)
     case httpStatus(Int, String?)
     case malformedResponse
+    case savedTokenNotDeleted
 
     var errorDescription: String? {
         switch self {
@@ -36,6 +42,8 @@ enum TailnetImportError: LocalizedError, Equatable {
             return "Tailscale API returned HTTP \(status)."
         case .malformedResponse:
             return "Tailscale API response could not be read."
+        case .savedTokenNotDeleted:
+            return "The saved API token could not be deleted. Unlock the device and try again."
         }
     }
 }
@@ -264,13 +272,18 @@ struct TailnetCredentialStore {
         return token
     }
 
+    /// The name follows only when the token has changed, so that a saved token is never shown with the name of
+    /// another tailnet.
     func save(tailnet: String, apiToken: String, rememberToken: Bool) throws {
-        defaults.set(TailnetImportRequest(tailnet: tailnet, apiToken: apiToken).normalizedTailnet, forKey: Self.tailnetDefaultsKey)
         if rememberToken {
             try secureStore.save(Self.tokenKeychainID, Data(apiToken.utf8))
         } else {
             secureStore.delete(Self.tokenKeychainID)
+            guard secureStore.presenceStatus(Self.tokenKeychainID) == .missing else {
+                throw TailnetImportError.savedTokenNotDeleted
+            }
         }
+        defaults.set(TailnetImportRequest(tailnet: tailnet, apiToken: apiToken).normalizedTailnet, forKey: Self.tailnetDefaultsKey)
     }
 
 }

@@ -54,8 +54,11 @@ enum ServerDuplicate {
             sshfpCheckOverride: server.sshfpCheckOverride,
             agentForwardingOverride: server.agentForwardingOverride
         )
+        // The active context may contain unrelated edits that this operation must leave pending.
+        let copyContext = ModelContext(context.container)
+        copyContext.autosaveEnabled = false
         do {
-            try ServerProfileWriter.insertImported([copy], context: context, commit: commit)
+            try ServerProfileWriter.insertImported([copy], context: copyContext, commit: commit)
         } catch {
             if let passwordID { secureStore.delete(passwordID) }
             throw error

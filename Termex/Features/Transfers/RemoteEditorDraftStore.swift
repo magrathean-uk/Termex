@@ -9,6 +9,22 @@ struct RemoteEditorDraft: Codable, Equatable, Sendable {
     var originalContents: Data
     var text: String
     var savedAt: Date
+    /// When the text was last changed. Drafts of older versions do not have it.
+    var editedAt: Date?
+    /// The file that holds this draft, once it is stored. Not written into it.
+    var storedFile: StoredFile?
+
+    var lastEdit: Date { editedAt ?? savedAt }
+
+    /// Tells a file from one that replaced it, and can be read while the device is locked, unlike the contents.
+    struct StoredFile: Equatable, Sendable {
+        var number: Int?
+        var modified: Date?
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case serverID, remotePath, originalHash, originalContents, text, savedAt, editedAt
+    }
 }
 
 /// Keeps drafts in case iOS ends Termex in the background. Remote files often hold secrets, so the drafts can be
@@ -25,7 +41,8 @@ struct RemoteEditorDraftStore: Sendable {
 
     var rootURL: URL
 
-    func save(_ draft: RemoteEditorDraft) throws {
+    /// Returns the draft with the file it is in, which `remove` needs.
+    func save(_ draft: RemoteEditorDraft) throws -> RemoteEditorDraft {
         let url = fileURL(serverID: draft.serverID, remotePath: draft.remotePath)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Before the text is written, so that no backup can contain it.
@@ -34,21 +51,34 @@ struct RemoteEditorDraftStore: Sendable {
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
         try JSONEncoder().encode(draft).write(to: url, options: [.atomic, .completeFileProtection])
+        var stored = draft
+        stored.storedFile = storedFile(at: url)
+        return stored
     }
 
     func load(serverID: UUID, remotePath: String, now: Date = Date()) -> RemoteEditorDraft? {
-        guard let data = try? Data(contentsOf: fileURL(serverID: serverID, remotePath: remotePath)),
-              let draft = try? JSONDecoder().decode(RemoteEditorDraft.self, from: data),
+        let url = fileURL(serverID: serverID, remotePath: remotePath)
+        let file = storedFile(at: url)
+        guard let data = try? Data(contentsOf: url),
+              var draft = try? JSONDecoder().decode(RemoteEditorDraft.self, from: data),
               draft.serverID == serverID, draft.remotePath == remotePath
         else { return nil }
         guard now.timeIntervalSince(draft.savedAt) < Self.maximumAge else {
             remove(serverID: serverID, remotePath: remotePath)
             return nil
         }
+        draft.storedFile = file
         return draft
     }
 
-    func remove(serverID: UUID, remotePath: String) {
+    /// Removes exactly this draft. One that another editor has stored for the same file since then stays.
+    func remove(_ draft: RemoteEditorDraft) {
+        let url = fileURL(serverID: draft.serverID, remotePath: draft.remotePath)
+        guard let file = draft.storedFile, file == storedFile(at: url) else { return }
+        remove(serverID: draft.serverID, remotePath: draft.remotePath)
+    }
+
+    private func remove(serverID: UUID, remotePath: String) {
         try? FileManager.default.removeItem(at: fileURL(serverID: serverID, remotePath: remotePath))
     }
 
@@ -70,6 +100,14 @@ struct RemoteEditorDraftStore: Sendable {
                 }
             }
         }
+    }
+
+    private func storedFile(at url: URL) -> RemoteEditorDraft.StoredFile? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return RemoteEditorDraft.StoredFile(
+            number: attributes[.systemFileNumber] as? Int,
+            modified: attributes[.modificationDate] as? Date
+        )
     }
 
     private func fileURL(serverID: UUID, remotePath: String) -> URL {

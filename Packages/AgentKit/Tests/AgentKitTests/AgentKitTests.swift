@@ -73,24 +73,31 @@ final class AgentKitTests: XCTestCase {
 
     func testRequestsBeyondTheLimitWaitUntilEarlierOnesAreAnswered() async throws {
         let provider = GatedSigningProvider()
+        defer { provider.open() }
         let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
-        let limit = AgentServerHandler.maximumPendingRequests
-        let total = limit * 2 + 1
+        let limit = 8
+        let requests = (0..<17).map { Data([UInt8($0)]) }
 
         var burst = channel.allocator.buffer(capacity: 0)
-        for _ in 0..<total {
-            burst.writeImmutableBuffer(frame(signRequest(), allocator: channel.allocator))
+        for request in requests {
+            burst.writeImmutableBuffer(frame(signRequest(data: request), allocator: channel.allocator))
         }
         try await channel.writeInbound(burst)
-        try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertEqual(provider.startedCount, limit)
 
-        provider.open()
-        for _ in 0..<total {
-            let response = try await outboundPayload(from: channel)
-            XCTAssertEqual(response.first, AgentMessageType.signResponse.rawValue)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        while provider.startedCount < limit, clock.now < deadline {
+            try await clock.sleep(for: .milliseconds(5))
         }
-        XCTAssertEqual(provider.startedCount, total)
+        let startedWhileHeld = provider.open()
+        XCTAssertEqual(startedWhileHeld, limit, "Only the first request window may start before the gate opens")
+
+        for request in requests {
+            var response = AgentWireReader(try await outboundPayload(from: channel))
+            XCTAssertEqual(response.readByte(), AgentMessageType.signResponse.rawValue)
+            XCTAssertEqual(response.readString(), request)
+        }
+        XCTAssertEqual(provider.startedCount, requests.count)
         _ = try await channel.finish()
     }
 
@@ -212,11 +219,11 @@ private final class RecordingAgentProvider: AgentIdentityProvider, @unchecked Se
     }
 }
 
-private func signRequest() -> Data {
+private func signRequest(data: Data = Data("payload".utf8)) -> Data {
     var request = AgentWireWriter()
     request.writeByte(AgentMessageType.signRequest.rawValue)
     request.writeString(Data([4, 5, 6]))
-    request.writeString(Data("payload".utf8))
+    request.writeString(data)
     request.writeUInt32(0)
     return request.data
 }
@@ -231,7 +238,13 @@ private final class GatedSigningProvider: AgentIdentityProvider, @unchecked Send
     var startedCount: Int { lock.withLock { started } }
     var cancelledCount: Int { lock.withLock { cancelled } }
 
-    func open() { lock.withLock { isOpen = true } }
+    @discardableResult
+    func open() -> Int {
+        lock.withLock {
+            isOpen = true
+            return started
+        }
+    }
 
     func listIdentities() async throws -> [AgentIdentity] { [] }
 
@@ -245,7 +258,7 @@ private final class GatedSigningProvider: AgentIdentityProvider, @unchecked Send
                 throw error
             }
         }
-        return Data([1])
+        return data
     }
 }
 

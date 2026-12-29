@@ -262,8 +262,17 @@ public actor SFTPSession {
     }
 
     public func readDirectory(handle: SFTPHandle) async throws -> [SFTPNameItem] {
+        try await readDirectory(handle: handle, onWriteFinished: nil)
+    }
+
+    private func readDirectory(
+        handle: SFTPHandle,
+        onWriteFinished: (@Sendable () -> Void)?
+    ) async throws -> [SFTPNameItem] {
         let id = allocateRequestID()
-        let response = try await request(.readdir(requestID: id, handle: handle.rawValue), id: id, path: nil)
+        let response = try await request(
+            .readdir(requestID: id, handle: handle.rawValue), id: id, path: nil, onWriteFinished: onWriteFinished
+        )
         guard case .name(_, let items) = response else {
             throw SFTPError.unexpectedPacket
         }
@@ -287,26 +296,38 @@ public actor SFTPSession {
     /// per reply, so after the second reply several requests are kept
     /// outstanding. All of them are answered before this returns.
     private func readWholeDirectory(handle: SFTPHandle) async throws -> [SFTPNameItem] {
-        try await withThrowingTaskGroup(of: Result<[SFTPNameItem], SFTPError>.self) { group in
+        typealias Reply = (order: Int, result: Result<[SFTPNameItem], SFTPError>)
+        return try await withThrowingTaskGroup(of: Reply.self) { group in
             var items: [SFTPNameItem] = []
             var replies = 0
             var outstanding = 0
             var window = 1
-            var reachedEnd = false
+            var nextOrder = 0
+            var earliestEOF: Int?
+            var earliestFailure: (order: Int, error: SFTPError)?
             while true {
-                while !reachedEnd, outstanding < window {
+                while earliestEOF == nil, earliestFailure == nil, outstanding < window {
+                    let order = nextOrder
+                    nextOrder += 1
+                    let (writeFinished, finishWrite) = AsyncStream<Void>.makeStream()
                     group.addTask {
+                        defer { finishWrite.finish() }
                         do {
-                            return .success(try await self.readDirectory(handle: handle))
+                            let names = try await self.readDirectory(handle: handle) { finishWrite.finish() }
+                            return (order, .success(names))
                         } catch let error as SFTPError where error.isServerReply {
-                            return .failure(error)
+                            return (order, .failure(error))
                         }
                     }
                     outstanding += 1
+                    // Sequence writes to the same handle without waiting for replies.
+                    var write = writeFinished.makeAsyncIterator()
+                    _ = await write.next()
+                    try Task.checkCancellation()
                 }
                 guard outstanding > 0, let reply = try await group.next() else { break }
                 outstanding -= 1
-                switch reply {
+                switch reply.result {
                 case .success(let names):
                     items.append(contentsOf: names)
                     replies += 1
@@ -314,10 +335,18 @@ public actor SFTPSession {
                         window = min(window * 2, Self.maximumReadDirectoryRequests)
                     }
                 case .failure(let error):
-                    // Past the end, a server may refuse the other requests in its own way.
-                    guard reachedEnd || error == .endOfFile else { throw error }
-                    reachedEnd = true
+                    if error == .endOfFile {
+                        earliestEOF = min(earliestEOF ?? reply.order, reply.order)
+                    } else if reply.order < (earliestFailure?.order ?? Int.max) {
+                        earliestFailure = (reply.order, error)
+                    }
                 }
+            }
+            try Task.checkCancellation()
+            // Replies may arrive out of order. A refusal only represents a
+            // surplus request if it was sent after one that reached EOF.
+            if let earliestFailure, earliestFailure.order < (earliestEOF ?? Int.max) {
+                throw earliestFailure.error
             }
             return items
         }
@@ -548,7 +577,12 @@ public actor SFTPSession {
         await onClose?()
     }
 
-    private func request(_ packet: SFTPPacket, id: UInt32, path: String?) async throws -> SFTPPacket {
+    private func request(
+        _ packet: SFTPPacket,
+        id: UInt32,
+        path: String?,
+        onWriteFinished: (@Sendable () -> Void)? = nil
+    ) async throws -> SFTPPacket {
         try Task.checkCancellation()
         let writer = self.writer
         let opensHandle = switch packet {
@@ -559,6 +593,7 @@ public actor SFTPSession {
             try await withCheckedThrowingContinuation { continuation in
                 pending[id] = Pending(path: path, opensHandle: opensHandle, continuation: continuation)
                 let writeTask = Task {
+                    defer { onWriteFinished?() }
                     do {
                         try await writer.write(packet)
                     } catch {

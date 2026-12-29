@@ -10,7 +10,11 @@ public struct ResolvedHostConfig: Identifiable, Codable, Equatable, Sendable {
     public var isExplicitHostAlias: Bool?
     public var user: String?
     public var port: Int?
-    public var identityFiles: [String]
+    public var identityFiles: [String] {
+        didSet { pendingIdentityFileTemplates = nil }
+    }
+    /// Original paths for deferred expansion when the server supplies a missing login value.
+    fileprivate var pendingIdentityFileTemplates: [String]?
     public var identitiesOnly: Bool?
     public var forwardAgent: Bool?
     public var proxyJump: [String]
@@ -172,7 +176,7 @@ public enum SSHConfigError: Error, LocalizedError {
     }
 }
 
-public struct SSHConfigResolver {
+public struct SSHConfigResolver: Sendable {
     private let blocks: [ConfigBlock]
     /// The text has a Match block. Only `Match all` is evaluated, so the settings of any other are
     /// left out, and ForwardAgent resolves to no for every host (#33).
@@ -388,11 +392,10 @@ private let commandLineKeywords: Set<String> = [
     "updatehostkeys", "batchmode"
 ]
 
-private struct ConfigDirective {
+private struct ConfigDirective: Sendable {
     var name: String
     /// Everything after the keyword and an optional `=`. Empty when only a comment follows.
     var value: String
-    var line: String
 
     /// Nil for an empty line or a comment.
     init?(_ line: String) {
@@ -410,7 +413,6 @@ private struct ConfigDirective {
         }
         self.name = String(name)
         self.value = rest.hasPrefix("#") ? "" : String(rest)
-        self.line = line
     }
 
     var keyword: String { name.lowercased() }
@@ -462,7 +464,7 @@ private func configLines(_ contents: String) -> [Substring] {
 }
 
 /// The lines under one Host or Match line, or those before the first.
-private struct ConfigBlock {
+private struct ConfigBlock: Sendable {
     /// Pattern lists that must all match: its own first, then those of the blocks that include it.
     var patterns: [[String]]
     /// The conditions of its own Match line and of those that include it. They cannot be checked
@@ -572,7 +574,7 @@ private func parsedConfig(
 }
 
 /// What one block sets for the settings whose values are read here.
-private struct HostValues {
+private struct HostValues: Sendable {
     var hostName: String?
     var user: String?
     var port: Int?
@@ -623,12 +625,14 @@ private func hostValues(in directives: [ConfigDirective]) throws -> HostValues {
             // OpenSSH also takes the path of one agent socket on that computer. Termex cannot use that agent
             // and must not offer its own keys instead, so only yes turns forwarding on.
             values.forwardAgent = directive.word.flatMap(yesOrNo) ?? false
-        case "proxyjump" where seen.insert("proxy").inserted:
+        case "proxyjump" where !seen.contains("proxy"):
             guard openSSHWords(in: directive.value).isClosed else {
                 throw refusal("A quotation mark has no end in", directive)
             }
             let jumps = proxyJumps(in: directive.value)
-            values.proxyJump = jumps.isEmpty ? nil : jumps
+            guard !jumps.isEmpty else { continue }
+            values.proxyJump = jumps
+            seen.insert("proxy")
         case "proxycommand" where seen.insert("proxy").inserted:
             // As in OpenSSH the command is the whole rest of the line.
             values.proxyCommand = directive.value
@@ -723,23 +727,15 @@ private func resolvedHostConfig(
     let user = blocks.compactMap { $0.values.user }.first
     let port = configuredPort(in: blocks)
     let hostName = resolvedHostName(for: host, in: blocks)
-    // %r and %p stay when the config sets no User or Port; the saved server may. An escaped percent
-    // sign stays escaped until then, see `expandLoginTokens`.
-    let isComplete = user != nil && port != nil
-    var identityFileTokens: [Character: String] = [
-        "%": isComplete ? "%" : "%%", "d": expandTilde("~"), "h": hostName, "n": host
-    ]
-    identityFileTokens["r"] = user
-    identityFileTokens["p"] = port.map { String($0) }
     let proxy = proxyRoute(explicit)
 
-    return ResolvedHostConfig(
+    var resolved = ResolvedHostConfig(
         hostAlias: host,
         hostName: hostName,
         isExplicitHostAlias: isExplicitHostAlias,
         user: user,
         port: port,
-        identityFiles: explicit.identityFiles.map { expandTilde(expandTokens(in: $0, identityFileTokens)) },
+        identityFiles: expandedIdentityFiles(explicit.identityFiles, alias: host, hostName: hostName, user: user, port: port),
         identitiesOnly: explicit.identitiesOnly,
         forwardAgent: explicit.forwardAgent,
         proxyJump: proxy.jump,
@@ -753,6 +749,10 @@ private func resolvedHostConfig(
         allowsKeys: settings.allowsKeys,
         ignoredDirectives: settings.ignored
     )
+    if (user == nil || port == nil), !explicit.identityFiles.isEmpty {
+        resolved.pendingIdentityFileTemplates = explicit.identityFiles
+    }
+    return resolved
 }
 
 private struct DirectiveSettings {
@@ -826,9 +826,27 @@ extension ResolvedHostConfig {
     /// sets no User or Port. Call it once.
     public mutating func expandLoginTokens(user savedUser: String, port savedPort: Int) {
         guard user == nil || port == nil else { return }
-        let tokens: [Character: String] = ["%": "%", "r": savedUser, "p": String(savedPort)]
-        identityFiles = identityFiles.map { expandTokens(in: $0, tokens) }
+        if let templates = pendingIdentityFileTemplates {
+            identityFiles = expandedIdentityFiles(
+                templates, alias: hostAlias, hostName: hostName, user: user ?? savedUser, port: port ?? savedPort
+            )
+        } else {
+            let tokens: [Character: String] = ["%": "%", "r": user ?? savedUser, "p": String(port ?? savedPort)]
+            identityFiles = identityFiles.map { expandTokens(in: $0, tokens) }
+        }
     }
+}
+
+private func expandedIdentityFiles(
+    _ templates: [String], alias: String, hostName: String, user: String?, port: Int?
+) -> [String] {
+    // Keep unresolved login tokens and escaped percents in the preview until the complete login is known.
+    var tokens: [Character: String] = [
+        "%": user != nil && port != nil ? "%" : "%%", "d": expandTilde("~"), "h": hostName, "n": alias
+    ]
+    tokens["r"] = user
+    tokens["p"] = port.map(String.init)
+    return templates.map { expandTilde(expandTokens(in: $0, tokens)) }
 }
 
 /// Expands the given `%` tokens. Any other stays as written, so that the error shows it.
@@ -1133,6 +1151,10 @@ private func resolveInclude(_ pattern: String, sshDirectory: URL) -> [URL] {
 }
 
 private func wildcardMatch(pattern: String, value: String) -> Bool {
+    // Most host patterns are literal aliases. Avoid two Character arrays for each comparison.
+    if !pattern.utf8.contains(0x2A), !pattern.utf8.contains(0x3F) {
+        return pattern == value
+    }
     let patternChars = Array(pattern)
     let valueChars = Array(value)
     var patternIndex = 0

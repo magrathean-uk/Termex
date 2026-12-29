@@ -94,9 +94,20 @@ final class SessionEventStore {
 
     private(set) var events: [DiagnosticsEvent]
     private var pendingPersist: Task<Void, Never>?
+    @ObservationIgnored private let defaults: DefaultsAdapter
+    @ObservationIgnored private let persistDelay: Duration
+    @ObservationIgnored private let persistenceQueue: DispatchQueue
 
-    private init() {
-        events = Self.loadEvents()
+    /// Tests pass their own values.
+    init(
+        defaults: DefaultsAdapter = .live,
+        persistDelay: Duration = .seconds(1),
+        persistenceQueue: DispatchQueue = SessionEventStore.persistenceQueue
+    ) {
+        self.defaults = defaults
+        self.persistDelay = persistDelay
+        self.persistenceQueue = persistenceQueue
+        events = Self.loadEvents(from: defaults)
     }
 
     func record(serverID: UUID, kind: String, message: String, date: Date = Date()) {
@@ -129,35 +140,41 @@ final class SessionEventStore {
     }
 
     func recentEvents(for serverID: UUID, limit: Int = 20) -> [DiagnosticsEvent] {
-        Array(events.filter { $0.serverID == serverID }.suffix(limit).reversed())
+        Array(events.reversed().lazy.filter { $0.serverID == serverID }.prefix(limit))
     }
 
+    /// The events are gone from the store when this returns, so that they cannot come back after the app has ended.
     func clearAll() {
+        pendingPersist?.cancel()
+        pendingPersist = nil
         events.removeAll()
-        schedulePersist()
+        // Behind every write that waits on the queue already.
+        persistenceQueue.sync {
+            defaults.remove(Self.storageKey)
+        }
     }
 
     /// Session events fire in bursts during connection churn; debouncing
     /// avoids re-encoding the whole event log once per event.
     private func schedulePersist() {
         guard pendingPersist == nil else { return }
-        pendingPersist = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1))
+        pendingPersist = Task { @MainActor [weak self, persistDelay] in
+            try? await Task.sleep(for: persistDelay)
             guard let self, !Task.isCancelled else { return }
             self.pendingPersist = nil
             let snapshot = self.events
-            Self.persistenceQueue.async {
+            self.persistenceQueue.async { [defaults = self.defaults] in
                 let encoder = JSONEncoder()
                 guard let data = try? encoder.encode(snapshot) else { return }
-                UserDefaults.standard.set(data, forKey: Self.storageKey)
+                defaults.setData(data, Self.storageKey)
             }
         }
     }
 
-    private static func loadEvents() -> [DiagnosticsEvent] {
+    private static func loadEvents(from defaults: DefaultsAdapter) -> [DiagnosticsEvent] {
         let decoder = JSONDecoder()
         guard
-            let data = UserDefaults.standard.data(forKey: storageKey),
+            let data = defaults.data(storageKey),
             let events = try? decoder.decode([DiagnosticsEvent].self, from: data)
         else {
             return []

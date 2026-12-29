@@ -54,7 +54,7 @@ public actor SSHClient {
     private var holders: [UUID: (key: ConnectionKey, connectionID: UUID)] = [:]
     private var forwardLeases = ForwardLeaseRegistry<ConnectionKey>()
     private var networkConnectionsAllowed = true
-    private var isShutdown = false
+    private(set) var isShutdown = false
     private let reconnectBackoff: ExponentialBackoff
     private let reconnectSleep: @Sendable (TimeInterval) async throws -> Void
     private let reconnectRandomFraction: @Sendable () -> Double
@@ -213,7 +213,7 @@ public actor SSHClient {
             let holder = beginHolder(on: connection, key: key)
             do {
                 progress?(.openingShell)
-                return try await openSFTPSession(on: connection, key: key, holder: holder, timeout: timeouts.shellChannelOpen)
+                return try await openSFTPSession(on: connection, holder: holder, timeout: timeouts.shellChannelOpen)
             } catch {
                 await releaseHolder(holder)
                 throw error
@@ -340,7 +340,7 @@ public actor SSHClient {
                 case .dynamic:
                     handle = try await manager.startDynamicForward(forward)
                 case .remote:
-                    handle = try await manager.startRemoteForward(forward)
+                    handle = try await manager.startRemoteForward(forward, answerWithin: timeouts.shellChannelOpen)
                 }
                 forwardLeases.bind(handle, owner: key, connectionID: connection.connectionID)
                 return handle
@@ -938,7 +938,7 @@ public actor SSHClient {
             }
     }
 
-    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
+    private func openSFTPSession(on connection: SSHConnection, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
         }
@@ -1252,6 +1252,10 @@ public actor SSHClient {
         connectionLeases[connection.connectionID]?.count ?? 0
     }
 
+    func connectWaiterCount(for key: ConnectionKey) -> Int {
+        connectFlights[key]?.waiters.count ?? 0
+    }
+
     private func reusableConnection(
         for key: ConnectionKey,
         keepAliveInterval: TimeInterval?
@@ -1550,6 +1554,28 @@ private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
         timeoutTask?.cancel()
         continuation?.resume(with: result)
         return true
+    }
+}
+
+/// The wait for the answer to a forwarding request. Answer, time limit and cancellation can all end it; the
+/// first one counts.
+private final class ForwardAnswerWait: @unchecked Sendable {
+    let promise: EventLoopPromise<Int?>
+    private let lock = NSLock()
+    private var isOver = false
+
+    init(_ promise: EventLoopPromise<Int?>) {
+        self.promise = promise
+    }
+
+    /// False when the wait was over already.
+    func finish(_ result: Result<Int?, Error>) -> Bool {
+        let isFirst = lock.withLock {
+            defer { isOver = true }
+            return !isOver
+        }
+        if isFirst { promise.completeWith(result) }
+        return isFirst
     }
 }
 
@@ -2073,43 +2099,54 @@ final class SSHConnection: @unchecked Sendable {
         }
     }
 
-    func sendTCPForwardRequest(host: String, port: Int) async throws -> Int? {
+    /// Asks the server to listen, and returns the port that it chose itself. When the wait ends without an
+    /// answer, a listener that the server still opens later belongs to nobody, so it is cancelled then.
+    func sendTCPForwardRequest(host: String, port: Int, answerWithin seconds: TimeInterval) async throws -> Int? {
         guard let channel else { throw SSHCoreError.connectionLost }
-        let response = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int?, Error>) in
-            channel.pipeline.handler(type: NIOSSHHandler.self).whenComplete { result in
-                switch result {
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                case .success(let handler):
-                    let promise = channel.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
-                    handler.sendTCPForwardingRequest(.listen(host: host, port: port), promise: promise)
-                    promise.futureResult.whenComplete { result in
-                        continuation.resume(with: result.map { response in
-                            response?.boundPort
-                        })
-                    }
-                }
-            }
+        return try await answer(to: .listen(host: host, port: port), on: channel, within: seconds) { late in
+            guard case .success(let boundPort) = late else { return }
+            _ = Self.send(.cancel(host: host, port: boundPort ?? port), on: channel)
         }
-
-        return response
     }
 
-    func cancelTCPForwardRequest(host: String, port: Int) async throws {
+    func cancelTCPForwardRequest(host: String, port: Int, answerWithin seconds: TimeInterval) async throws {
         guard let channel else { throw SSHCoreError.connectionLost }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            channel.pipeline.handler(type: NIOSSHHandler.self).whenComplete { result in
-                switch result {
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                case .success(let handler):
-                    let promise = channel.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
-                    handler.sendTCPForwardingRequest(.cancel(host: host, port: port), promise: promise)
-                    promise.futureResult.whenComplete { result in
-                        continuation.resume(with: result.map { _ in () })
-                    }
-                }
-            }
+        _ = try await answer(to: .cancel(host: host, port: port), on: channel, within: seconds)
+    }
+
+    /// The answer holds the port that the server chose, if it had to choose one.
+    private static func send(
+        _ request: GlobalRequest.TCPForwardingRequest,
+        on channel: Channel
+    ) -> EventLoopFuture<Int?> {
+        channel.pipeline.handler(type: NIOSSHHandler.self).flatMap { handler in
+            let promise = channel.eventLoop.makePromise(of: GlobalRequest.TCPForwardingResponse?.self)
+            handler.sendTCPForwardingRequest(request, promise: promise)
+            return promise.futureResult.map { $0?.boundPort }
+        }
+    }
+
+    /// Waits for the answer of the server, at most `seconds` or until the task is cancelled. Answers carry no
+    /// name and only their order tells them apart, so a request that was given up stays in the queue of the
+    /// connection, and other requests still get their own answers. `late` gets what comes after the wait.
+    private func answer(
+        to request: GlobalRequest.TCPForwardingRequest,
+        on channel: Channel,
+        within seconds: TimeInterval,
+        late: @escaping @Sendable (Result<Int?, Error>) -> Void = { _ in }
+    ) async throws -> Int? {
+        let wait = ForwardAnswerWait(channel.eventLoop.makePromise())
+        let timer = channel.eventLoop.scheduleTask(in: .milliseconds(Int64(max(seconds, 0) * 1_000))) {
+            _ = wait.finish(.failure(SSHForwardError.noAnswer))
+        }
+        Self.send(request, on: channel).whenComplete { result in
+            timer.cancel()
+            if !wait.finish(result) { late(result) }
+        }
+        return try await withTaskCancellationHandler {
+            try await wait.promise.futureResult.get()
+        } onCancel: {
+            _ = wait.finish(.failure(CancellationError()))
         }
     }
 
@@ -3099,7 +3136,7 @@ final class CommandAttempt: @unchecked Sendable {
     }
 }
 
-private final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
+final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
     private let channel: Channel
 
     init(channel: Channel) {
@@ -3110,6 +3147,7 @@ private final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
         var buffer = channel.allocator.buffer(capacity: 0)
         packet.encode(into: &buffer)
         let data = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
+        try Task.checkCancellation()
         try await channel.writeAndFlush(data).get()
     }
 }
@@ -3198,12 +3236,14 @@ final class ExecCollectingHandler: ChannelInboundHandler, @unchecked Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let result = SSHExecResult(
-            stdout: Data(stdout.readableBytesView),
-            stderr: Data(stderr.readableBytesView),
-            exitStatus: exitStatus ?? -1
-        )
-        complete(.success(result))
+        // After a failure nobody reads the output, and copying it can take 8 MiB.
+        if !completed {
+            complete(.success(SSHExecResult(
+                stdout: Data(stdout.readableBytesView),
+                stderr: Data(stderr.readableBytesView),
+                exitStatus: exitStatus ?? -1
+            )))
+        }
         context.fireChannelInactive()
     }
 
