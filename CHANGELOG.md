@@ -163,6 +163,7 @@ release metadata, not here.
 ### Terminal
 
 - A paste whose line breaks would run commands at once shows a preview and asks first.
+- An extra-key tap works immediately after scrolling cancels a held key.
 - When a server copies text to the clipboard, Termex shows what was copied and lets you clear it.
 - Force Line Mode: Tab no longer clears the line, Backspace removes a whole emoji or accented letter, also when one part
   was typed and the other pasted, and the key tray shows the held lines.

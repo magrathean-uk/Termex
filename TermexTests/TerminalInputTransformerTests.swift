@@ -1182,6 +1182,24 @@ final class ExtraKeyLayoutTests: XCTestCase {
         }
     }
 
+    func testArrowTapAfterScrollCancelsARepeatingHold() {
+        var press = RepeatingKeyPress()
+        press.begin(.up)
+        press.didRepeat(at: 10)
+        // Scrolling cancelled the hold without a button action. The next tap is a different press.
+        press.begin(.up)
+        XCTAssertFalse(press.consumesRelease(for: .up, at: 10.15))
+    }
+
+    func testRepeatingHoldConsumesOnlyItsOwnReleaseAction() {
+        var press = RepeatingKeyPress()
+        press.begin(.up)
+        press.didRepeat(at: 10)
+        XCTAssertFalse(press.consumesRelease(for: .down, at: 10.1))
+        XCTAssertTrue(press.consumesRelease(for: .up, at: 10.1))
+        XCTAssertFalse(press.consumesRelease(for: .up, at: 10.1))
+    }
+
     func testLineModeStatusAndHeldLine() {
         var state = TerminalInputModifierState()
         XCTAssertFalse(state.isHoldingLine)
