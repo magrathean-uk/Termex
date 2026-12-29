@@ -14,9 +14,34 @@ enum TransferUITestFixtures {
     }
 
     @MainActor
-    static var active: [TransferRecord] {
+    static var active: [TransferRecord] { active(isEnabled: isEnabled) }
+
+    @MainActor
+    static var recent: [TransferRecord] { recent(isEnabled: isEnabled) }
+
+    @MainActor
+    static func active(isEnabled: Bool) -> [TransferRecord] {
         #if DEBUG
-        guard isEnabled else { return [] }
+        isEnabled ? seededActive : []
+        #else
+        []
+        #endif
+    }
+
+    @MainActor
+    static func recent(isEnabled: Bool) -> [TransferRecord] {
+        #if DEBUG
+        isEnabled ? seededRecent : []
+        #else
+        []
+        #endif
+    }
+
+    #if DEBUG
+    // Made once: a view reads these on every update, and a record with a new
+    // identifier would count as another transfer.
+    @MainActor
+    private static let seededActive: [TransferRecord] = {
         let record = TransferRecord(
             serverID: demoServerID,
             kind: .upload,
@@ -28,24 +53,10 @@ enum TransferUITestFixtures {
         record.state = .running
         record.bytesTransferred = 37
         return [record]
-        #else
-        return []
-        #endif
-    }
-
-    #if DEBUG
-    /// A real file, so that the row of the finished download offers what a real one does.
-    private static let finishedDownload: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("verified.log")
-        try? Data(repeating: UInt8(ascii: "."), count: 4096).write(to: url)
-        return url
     }()
-    #endif
 
     @MainActor
-    static var recent: [TransferRecord] {
-        #if DEBUG
-        guard isEnabled else { return [] }
+    private static let seededRecent: [TransferRecord] = {
         let verified = TransferRecord(
             serverID: demoServerID,
             kind: .download,
@@ -71,8 +82,13 @@ enum TransferUITestFixtures {
         failed.failureReason = "network lost"
         failed.finishedAt = Date().addingTimeInterval(-110)
         return [verified, failed]
-        #else
-        return []
-        #endif
-    }
+    }()
+
+    /// A real file, so that the row of the finished download offers what a real one does.
+    private static let finishedDownload: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("verified.log")
+        try? Data(repeating: UInt8(ascii: "."), count: 4096).write(to: url)
+        return url
+    }()
+    #endif
 }
