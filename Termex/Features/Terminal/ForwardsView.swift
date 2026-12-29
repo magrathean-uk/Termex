@@ -16,8 +16,7 @@ struct ForwardsView: View {
     @State private var isStarting = false
     /// Rows whose Retry or Stop is under way.
     @State private var busyForwardIDs: Set<UUID> = []
-    /// Waits for a start or a retry in order to open its preview; the start itself goes on without this sheet.
-    @State private var previewTask: Task<Void, Never>?
+    @State private var previewWaits = ForwardPreviewWaits()
     /// A start that would let other devices in and waits for the user's consent.
     @State private var pendingStart: ForwardStart?
     @FocusState private var focusedField: ForwardField?
@@ -136,7 +135,7 @@ struct ForwardsView: View {
                 }
             }
             .onDisappear {
-                previewTask?.cancel()
+                previewWaits.cancelAll()
             }
             .alert(
                 "Let Other Devices Use This Forward?",
@@ -315,21 +314,12 @@ struct ForwardsView: View {
         }
     }
 
-    /// Waits apart from the start: closing the sheet must not cancel the start, and a start that ends
-    /// after that must not open a preview.
     private func openPreview(
         when start: Task<ForwardSession?, Never>,
         wanted: Bool,
         onEnd: @escaping @MainActor () -> Void
     ) {
-        let waiting = Task {
-            let session = await start.value
-            onEnd()
-            guard wanted, !Task.isCancelled, let session,
-                  let url = ForwardWebPreviewPlanner.previewURL(for: session) else { return }
-            onPreview?(url)
-        }
-        if wanted { previewTask = waiting }
+        previewWaits.add(start, wanted: wanted, onEnd: onEnd) { onPreview?($0) }
     }
 
     private func stop(_ session: ForwardSession) {
@@ -347,6 +337,61 @@ struct ForwardsView: View {
         case .inactive: return .gray
         case .error: return .red
         }
+    }
+}
+
+/// Whether the Forwards sheet is shown, and the preview to open once it has gone.
+struct ForwardsSheetState {
+    var isPresented = false
+    private var previewURL: URL?
+
+    /// Closes the sheet for this preview. A start can still end while the sheet slides away, and its preview
+    /// must not open then or replace the chosen one.
+    mutating func choosePreview(_ url: URL) {
+        guard isPresented else { return }
+        previewURL = url
+        isPresented = false
+    }
+
+    mutating func takePreview() -> URL? {
+        defer { previewURL = nil }
+        return previewURL
+    }
+}
+
+/// Waits for starts and retries in order to open their previews. Several can be under way at once, and each
+/// goes on without the sheet: closing it must not cancel a start, and a start that ends after that must not
+/// open a preview.
+@MainActor
+final class ForwardPreviewWaits {
+    private var waits: [UUID: Task<Void, Never>] = [:]
+
+    /// `onEnd` runs when the start has ended, even after `cancelAll()`.
+    @discardableResult
+    func add(
+        _ start: Task<ForwardSession?, Never>,
+        wanted: Bool,
+        onEnd: @escaping @MainActor () -> Void,
+        open: @escaping @MainActor (URL) -> Void
+    ) -> Task<Void, Never> {
+        let id = UUID()
+        let wait = Task {
+            let session = await start.value
+            onEnd()
+            waits[id] = nil
+            guard wanted, !Task.isCancelled, let session,
+                  let url = ForwardWebPreviewPlanner.previewURL(for: session) else { return }
+            // Opening a preview closes the sheet, so the other waits end here too.
+            cancelAll()
+            open(url)
+        }
+        if wanted { waits[id] = wait }
+        return wait
+    }
+
+    func cancelAll() {
+        waits.values.forEach { $0.cancel() }
+        waits.removeAll()
     }
 }
 

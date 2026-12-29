@@ -72,7 +72,7 @@ struct TerminalSessionScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.termexSceneID) private var sceneID
     private var viewModel: TerminalSessionViewModel
-    @State private var showingForwards = false
+    @State private var forwardsSheet = ForwardsSheetState()
     @State private var showingSnippets = false
     @State private var snippetToFill: Snippet?
     @State private var pendingSnippet: Snippet?
@@ -92,7 +92,6 @@ struct TerminalSessionScreen: View {
     @State private var exportURL: URL?
     @State private var isPreparingDiagnostics = false
     @State private var webPreviewRequest: WebPreviewRequest?
-    @State private var pendingWebPreviewURL: URL?
     @State private var isClosing = false
     @State private var uploadSelection = TerminalUploadSelection()
     private let closeNavigation: (() -> Void)?
@@ -198,7 +197,7 @@ struct TerminalSessionScreen: View {
         switch route {
         case .palette: showingPalette = true
         case .connectionReport: showingConnectionReport = true
-        case .forwards: showingForwards = true
+        case .forwards: forwardsSheet.isPresented = true
         case .files: showingRemoteFiles = true
         case .snippets: showingSnippets = true
         case .installKey: showingKeyDeployment = true
@@ -289,7 +288,7 @@ struct TerminalSessionScreen: View {
                 onClose: { disconnectAndClose() },
                 onBackToLibrary: { backToLibrary() },
                 // The screen's Forwards sheet can open the web preview.
-                onForwards: { showingForwards = true },
+                onForwards: { forwardsSheet.isPresented = true },
                 onSearch: { showingSearch = true },
                 onActions: { showingActions = true }
             )
@@ -307,17 +306,15 @@ struct TerminalSessionScreen: View {
             ).deliver()
         }
         .terminalAlerts(viewModel)
-        .sheet(isPresented: $showingForwards, onDismiss: {
+        .sheet(isPresented: $forwardsSheet.isPresented, onDismiss: {
             // A sheet cannot present over another one, so the preview opens
             // once the Forwards sheet has gone.
-            if let url = pendingWebPreviewURL {
-                pendingWebPreviewURL = nil
+            if let url = forwardsSheet.takePreview() {
                 webPreviewRequest = WebPreviewRequest(url: url)
             }
         }) {
             ForwardsView(viewModel: viewModel) { url in
-                pendingWebPreviewURL = url
-                showingForwards = false
+                forwardsSheet.choosePreview(url)
             }
         }
         .sheet(isPresented: $showingSnippets, onDismiss: runPendingSnippet) {
@@ -522,7 +519,7 @@ struct TerminalSessionScreen: View {
 
     /// Any sheet, cover, importer or prompt this screen has up.
     private var modalActive: Bool {
-        viewModel.hasOpenPrompt || showingForwards || showingSnippets || snippetToFill != nil || showingConnectionReport
+        viewModel.hasOpenPrompt || forwardsSheet.isPresented || showingSnippets || snippetToFill != nil || showingConnectionReport
             || showingSearch || showingActions || showingPalette || paletteDestination != nil
             || showingTransfersSheet || showingUploadImporter || showingRemoteFiles
             || showingKeyDeployment || showingShellIntegrationOffer || exportURL != nil
@@ -541,7 +538,7 @@ struct TerminalSessionScreen: View {
         else if showingRemoteFiles { showingRemoteFiles = false }
         else if showingTransfersSheet { showingTransfersSheet = false }
         else if showingSearch { showingSearch = false }
-        else if showingForwards { showingForwards = false }
+        else if forwardsSheet.isPresented { forwardsSheet.isPresented = false }
         else if showingSnippets { showingSnippets = false }
         else if showingConnectionReport { showingConnectionReport = false }
         else if showingPalette { showingPalette = false }
@@ -569,7 +566,7 @@ struct TerminalSessionScreen: View {
         var handlers: [TerminalCommand: () -> Void] = [
             .closeTerminal: { backToLibrary() },
             .search: { showingSearch = true },
-            .forwards: { showingForwards = true },
+            .forwards: { forwardsSheet.isPresented = true },
             .exportDiagnostics: { prepareDiagnosticsExport() },
             .clearScreen: { controller.clearScreen() },
             .clearScrollback: { controller.clearScrollback() },
