@@ -1,5 +1,4 @@
 import ConfigKit
-import os
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
@@ -31,15 +30,12 @@ struct ServerDraftSeed: Identifiable, Hashable {
 }
 
 private enum EditServerDocumentImportRequest: Identifiable {
-    case key
-    case certificate
+    case key(id: UUID)
+    case certificate(id: UUID)
 
-    var id: String {
+    var id: UUID {
         switch self {
-        case .key:
-            return "key"
-        case .certificate:
-            return "certificate"
+        case let .key(id), let .certificate(id): id
         }
     }
 }
@@ -106,6 +102,7 @@ struct EditServerView: View {
     @State private var configImport = SSHConfigFormImport()
     @State private var isStoredPasswordMissing = false
     @State private var activeDocumentImport: EditServerDocumentImportRequest?
+    @State private var identityFileImport = ServerFormFileImport()
     @State private var showingConfigImport = false
     @State private var showAdvancedTerminal = false
     /// Names the environment line that kept the form from being saved.
@@ -406,7 +403,7 @@ struct EditServerView: View {
                         if hasUnsavedChanges {
                             isConfirmingDiscard = true
                         } else {
-                            dismiss()
+                            closeForm()
                         }
                     }
                     .confirmationDialog(
@@ -414,7 +411,7 @@ struct EditServerView: View {
                         isPresented: $isConfirmingDiscard,
                         titleVisibility: .visible
                     ) {
-                        Button("Discard Changes", role: .destructive) { dismiss() }
+                        Button("Discard Changes", role: .destructive) { closeForm() }
                         Button("Keep Editing", role: .cancel) {}
                     }
                 }
@@ -447,21 +444,9 @@ struct EditServerView: View {
                 }
             }
             .sheet(item: $activeDocumentImport) { request in
-                switch request {
-                case .key:
-                    DocumentImportSheet(
-                        contentTypes: [.data, .plainText],
-                        onPick: { url in
-                            importKeyFile(url)
-                        }
-                    )
-                case .certificate:
-                    DocumentImportSheet(
-                        contentTypes: [.data, .plainText],
-                        onPick: { url in
-                            importCertificateFile(url)
-                        }
-                    )
+                DocumentImportSheet(contentTypes: [.data, .plainText]) { url in
+                    guard activeDocumentImport?.id == request.id else { return }
+                    importIdentityFile(url, request: request)
                 }
             }
             .fileImporter(
@@ -487,7 +472,12 @@ struct EditServerView: View {
             }
         }
         .interactiveDismissDisabled(hasUnsavedChanges)
-        .onDisappear { connectionTest.cancel() }
+        .onChange(of: connectionTransport) { identityFileImport.cancel() }
+        .onChange(of: authMode) { identityFileImport.cancel() }
+        .onDisappear {
+            connectionTest.cancel()
+            identityFileImport.cancel()
+        }
     }
 
     private var serverSection: some View {
@@ -565,6 +555,7 @@ struct EditServerView: View {
                 .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
             Button("Import SSH Config") {
+                identityFileImport.cancel()
                 showingConfigImport = true
             }
         }
@@ -842,6 +833,11 @@ struct EditServerView: View {
             }
             return
         }
+        closeForm()
+    }
+
+    private func closeForm() {
+        identityFileImport.cancel()
         dismiss()
     }
 
@@ -910,6 +906,7 @@ struct EditServerView: View {
     }
 
     private func applyConfigHost(_ host: ResolvedHostConfig) {
+        identityFileImport.cancel()
         let result = configImport.apply(
             host,
             to: SSHConfigFormFields(
@@ -990,47 +987,43 @@ struct EditServerView: View {
         errorMessage = nil
 
         if let fixture = UITestBootstrap.keyFixture {
+            identityFileImport.cancel()
             importKey(name: fixture.name, text: fixture.text)
             return
         }
 
-        activeDocumentImport = .key
+        activeDocumentImport = .key(id: identityFileImport.begin())
     }
 
     private func beginCertificateImport() {
         errorMessage = nil
 
         if let fixture = UITestBootstrap.certificateFixture {
+            identityFileImport.cancel()
             importCertificate(name: fixture.name, text: fixture.text)
             return
         }
 
-        activeDocumentImport = .certificate
+        activeDocumentImport = .certificate(id: identityFileImport.begin())
     }
 
     private func deletePortForward(at offsets: IndexSet) {
         portForwards.remove(atOffsets: offsets)
     }
 
-    private func importKeyFile(_ url: URL) {
-        do {
-            importKey(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: try readUTF8TextFile(from: url, logger: Log.keyImport)
-            )
-        } catch {
-            errorMessage = UserFacingMessage.keyImport(error)
-        }
-    }
-
-    private func importCertificateFile(_ url: URL) {
-        do {
-            importCertificate(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: try readUTF8TextFile(from: url, logger: Log.certImport)
-            )
-        } catch {
-            errorMessage = UserFacingMessage.certificateImport(error)
+    private func importIdentityFile(_ url: URL, request: EditServerDocumentImportRequest) {
+        let name = url.deletingPathExtension().lastPathComponent
+        identityFileImport.load(url, for: request.id) { result in
+            switch (request, result) {
+            case let (.key, .success(text)):
+                importKey(name: name, text: text)
+            case let (.certificate, .success(text)):
+                importCertificate(name: name, text: text)
+            case let (.key, .failure(error)):
+                errorMessage = UserFacingMessage.keyImport(error)
+            case let (.certificate, .failure(error)):
+                errorMessage = UserFacingMessage.certificateImport(error)
+            }
         }
     }
 
@@ -1060,11 +1053,6 @@ struct EditServerView: View {
         } catch {
             errorMessage = UserFacingMessage.certificateImport(error)
         }
-    }
-
-    private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
-        logger.debug(" inline import file selected: \(url.lastPathComponent, privacy: .public)")
-        return try ServerFormFile.readUTF8Text(from: url)
     }
 
     /// Servers available as jump hosts (excludes self to prevent circular reference)

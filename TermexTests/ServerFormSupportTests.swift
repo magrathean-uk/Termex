@@ -117,18 +117,86 @@ final class ServerFormSupportTests: XCTestCase {
 
     // MARK: File import
 
-    func testServerFormFileRequiresUTF8AndPreservesWhitespace() throws {
+    @MainActor
+    func testServerFormFileRequiresUTF8AndPreservesWhitespace() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         let text = " café \r\n"
         try Data(text.utf8).write(to: url)
         XCTAssertEqual(try ServerFormFile.readUTF8Text(from: url), text)
+        let providerText = try await ServerFormFile.readUTF8TextOffMain(from: url)
+        XCTAssertEqual(providerText, text)
 
         try Data([0xff]).write(to: url)
         XCTAssertThrowsError(try ServerFormFile.readUTF8Text(from: url)) { error in
             XCTAssertEqual((error as NSError).domain, "Termex.FileImport")
             XCTAssertEqual((error as NSError).code, 1)
         }
+    }
+
+    private struct PendingIdentityRead: Sendable {
+        let url: URL
+        let result: CheckedContinuation<String, any Error>
+    }
+
+    @MainActor
+    func testNewIdentitySelectionWinsWhileEarlierProviderIsStillReading() async throws {
+        let (reads, started) = AsyncStream<PendingIdentityRead>.makeStream()
+        let importer = ServerFormFileImport { url in
+            try await withCheckedThrowingContinuation { result in
+                started.yield(PendingIdentityRead(url: url, result: result))
+            }
+        }
+        var next = reads.makeAsyncIterator()
+        var imported: [String] = []
+        let first = URL(fileURLWithPath: "/first")
+        let second = URL(fileURLWithPath: "/second")
+
+        let oldTask = try XCTUnwrap(importer.load(first, for: importer.begin()) { _ in
+            XCTFail("The earlier read must not update the form")
+        })
+        let pendingFirst = await next.next()
+        let firstRead = try XCTUnwrap(pendingFirst)
+        XCTAssertEqual(firstRead.url, first)
+
+        // The second request starts and can finish without the first read returning.
+        let newTask = try XCTUnwrap(importer.load(second, for: importer.begin()) { result in
+            switch result {
+            case .success(let text): imported.append(text)
+            case .failure(let error): XCTFail("Unexpected read failure: \(error)")
+            }
+        })
+        let pendingSecond = await next.next()
+        let secondRead = try XCTUnwrap(pendingSecond)
+        XCTAssertEqual(secondRead.url, second)
+        secondRead.result.resume(returning: "new key\n")
+        await newTask.value
+        firstRead.result.resume(returning: "old key\n")
+        await oldTask.value
+        XCTAssertEqual(imported, ["new key\n"])
+    }
+
+    @MainActor
+    func testCancelledIdentityPickerCannotReportAFailureOrStartAnotherRead() async throws {
+        let (reads, started) = AsyncStream<PendingIdentityRead>.makeStream()
+        let importer = ServerFormFileImport { url in
+            try await withCheckedThrowingContinuation { result in
+                started.yield(PendingIdentityRead(url: url, result: result))
+            }
+        }
+        var next = reads.makeAsyncIterator()
+        let url = URL(fileURLWithPath: "/certificate")
+        let request = importer.begin()
+        let task = try XCTUnwrap(importer.load(url, for: request) { _ in
+            XCTFail("A cancelled picker must not show an error")
+        })
+        let pending = await next.next()
+        let read = try XCTUnwrap(pending)
+        importer.cancel()
+        read.result.resume(throwing: CocoaError(.fileReadNoPermission))
+        await task.value
+
+        XCTAssertNil(importer.load(url, for: request) { _ in XCTFail("A stale picker must not start another read") })
     }
 
     // MARK: Ports

@@ -56,15 +56,12 @@ private enum IdentityImportTarget {
 }
 
 private enum OnboardingDocumentImportRequest: Identifiable, Equatable {
-    case key(IdentityImportTarget)
-    case certificate(IdentityImportTarget)
+    case key(IdentityImportTarget, id: UUID)
+    case certificate(IdentityImportTarget, id: UUID)
 
-    var id: String {
+    var id: UUID {
         switch self {
-        case let .key(target):
-            return "key-\(target.debugName)"
-        case let .certificate(target):
-            return "certificate-\(target.debugName)"
+        case let .key(_, id), let .certificate(_, id): id
         }
     }
 }
@@ -129,6 +126,7 @@ struct OnboardingView: View {
     @State private var didLoadConfigHosts = false
 
     @State private var activeDocumentImport: OnboardingDocumentImportRequest?
+    @State private var identityFileImport = ServerFormFileImport()
     @State private var showingConfigImport = false
     @State private var errorMessage: String?
     @State private var showSSHConfig = false
@@ -170,6 +168,7 @@ struct OnboardingView: View {
                 // A test must not go on, or wait for a passphrase, behind the next screen.
                 connectionTest.cancel()
                 focusRequest.cancel()
+                identityFileImport.cancel()
             }
     }
 
@@ -214,21 +213,9 @@ struct OnboardingView: View {
                 }
         }
         .sheet(item: $activeDocumentImport) { request in
-            switch request {
-            case let .key(target):
-                DocumentImportSheet(
-                    contentTypes: [.data, .plainText],
-                    onPick: { url in
-                        importKeyFile(url, target: target)
-                    }
-                )
-            case let .certificate(target):
-                DocumentImportSheet(
-                    contentTypes: [.data, .plainText],
-                    onPick: { url in
-                        importCertificateFile(url, target: target)
-                    }
-                )
+            DocumentImportSheet(contentTypes: [.data, .plainText]) { url in
+                guard activeDocumentImport?.id == request.id else { return }
+                importIdentityFile(url, request: request)
             }
         }
         .fileImporter(
@@ -256,7 +243,11 @@ struct OnboardingView: View {
             // Any edit to the tested details drops the shown result and orphans a run in flight.
             connectionTest.draftChanged(to: fingerprint)
         }
+        .onChange(of: authMode) { identityFileImport.cancel() }
+        .onChange(of: jumpAuthMode) { identityFileImport.cancel() }
+        .onChange(of: jumpReuseMainAuthentication) { identityFileImport.cancel() }
         .onChange(of: jumpHostMode) { _, newValue in
+            identityFileImport.cancel()
             if newValue != .existing {
                 selectedJumpHostID = nil
             } else if selectedJumpHostID == nil {
@@ -265,9 +256,9 @@ struct OnboardingView: View {
         }
         .onChange(of: activeDocumentImport) { _, request in
             switch request {
-            case let .key(target):
+            case let .key(target, _):
                 Log.keyImport.debug("onboarding activeDocumentImport=key target=\(target.debugName, privacy: .public)")
-            case let .certificate(target):
+            case let .certificate(target, _):
                 Log.certImport.debug("onboarding activeDocumentImport=certificate target=\(target.debugName, privacy: .public)")
             case nil:
                 Log.general.debug("onboarding activeDocumentImport cleared")
@@ -285,6 +276,7 @@ struct OnboardingView: View {
     }
 
     private func leave(_ exit: OnboardingExit) {
+        identityFileImport.cancel()
         switch exit {
         case .withoutServer:
             onComplete(nil)
@@ -757,6 +749,7 @@ struct OnboardingView: View {
         }
 
         Button {
+            identityFileImport.cancel()
             showingConfigImport = true
         } label: {
             Label("Import", systemImage: "square.and.arrow.down")
@@ -1136,6 +1129,7 @@ struct OnboardingView: View {
     }
 
     private func setStep(_ newStep: OnboardingStep, forward: Bool, focus: Field? = nil) {
+        identityFileImport.cancel()
         isAdvancing = forward
         focusRequest.cancel()
         if focus == nil {
@@ -1389,6 +1383,7 @@ struct OnboardingView: View {
     }
 
     private func applyConfigHost(_ host: ResolvedHostConfig) {
+        identityFileImport.cancel()
         let result = configImport.apply(
             host,
             to: SSHConfigFormFields(
@@ -1431,6 +1426,7 @@ struct OnboardingView: View {
         Log.keyImport.debug("onboarding beginKeyImport target=\(target.debugName, privacy: .public)")
 
         if let fixture = UITestBootstrap.keyFixture {
+            identityFileImport.cancel()
             importKey(
                 name: fixture.name,
                 text: fixture.text,
@@ -1439,7 +1435,7 @@ struct OnboardingView: View {
             return
         }
 
-        activeDocumentImport = .key(target)
+        activeDocumentImport = .key(target, id: identityFileImport.begin())
     }
 
     private func beginCertificateImport(for target: IdentityImportTarget) {
@@ -1447,6 +1443,7 @@ struct OnboardingView: View {
         Log.certImport.debug("onboarding beginCertificateImport target=\(target.debugName, privacy: .public)")
 
         if let fixture = UITestBootstrap.certificateFixture {
+            identityFileImport.cancel()
             importCertificate(
                 name: fixture.name,
                 text: fixture.text,
@@ -1455,32 +1452,22 @@ struct OnboardingView: View {
             return
         }
 
-        activeDocumentImport = .certificate(target)
+        activeDocumentImport = .certificate(target, id: identityFileImport.begin())
     }
 
-    private func importKeyFile(_ url: URL, target: IdentityImportTarget) {
-        Log.keyImport.debug("onboarding importKeyFile target=\(target.debugName, privacy: .public)")
-        do {
-            try importKey(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: readUTF8TextFile(from: url, logger: Log.keyImport),
-                target: target
-            )
-        } catch {
-            errorMessage = UserFacingMessage.keyImport(error)
-        }
-    }
-
-    private func importCertificateFile(_ url: URL, target: IdentityImportTarget) {
-        Log.certImport.debug("onboarding importCertificateFile target=\(target.debugName, privacy: .public)")
-        do {
-            try importCertificate(
-                name: url.deletingPathExtension().lastPathComponent,
-                text: readUTF8TextFile(from: url, logger: Log.certImport),
-                target: target
-            )
-        } catch {
-            errorMessage = UserFacingMessage.certificateImport(error)
+    private func importIdentityFile(_ url: URL, request: OnboardingDocumentImportRequest) {
+        let name = url.deletingPathExtension().lastPathComponent
+        identityFileImport.load(url, for: request.id) { result in
+            switch (request, result) {
+            case let (.key(target, _), .success(text)):
+                importKey(name: name, text: text, target: target)
+            case let (.certificate(target, _), .success(text)):
+                importCertificate(name: name, text: text, target: target)
+            case let (.key, .failure(error)):
+                errorMessage = UserFacingMessage.keyImport(error)
+            case let (.certificate, .failure(error)):
+                errorMessage = UserFacingMessage.certificateImport(error)
+            }
         }
     }
 
@@ -1520,11 +1507,6 @@ struct OnboardingView: View {
         } catch {
             errorMessage = UserFacingMessage.certificateImport(error)
         }
-    }
-
-    private func readUTF8TextFile(from url: URL, logger: Logger) throws -> String {
-        logger.debug(" inline onboarding import file selected: \(url.lastPathComponent, privacy: .public)")
-        return try ServerFormFile.readUTF8Text(from: url)
     }
 
     private var selectedKeys: [KeyRecord] {

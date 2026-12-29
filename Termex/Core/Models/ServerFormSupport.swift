@@ -381,6 +381,16 @@ struct OnboardingProbeTracker: Equatable {
 
 /// The inline file pickers on both server forms require UTF-8 text.
 enum ServerFormFile {
+    static func readUTF8TextOffMain(from url: URL) async throws -> String {
+        try Task.checkCancellation()
+        // A file provider can block while it fetches the file.
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try readUTF8Text(from: url) })
+            }
+        }
+    }
+
     static func readUTF8Text(from url: URL) throws -> String {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -396,5 +406,55 @@ enum ServerFormFile {
             ])
         }
         return text
+    }
+}
+
+/// Owns one picker request and its file read for a server form.
+@MainActor
+final class ServerFormFileImport {
+    private let read: @Sendable (URL) async throws -> String
+    private var requestID: UUID?
+    private var task: Task<Void, Never>?
+
+    init(read: @escaping @Sendable (URL) async throws -> String = ServerFormFile.readUTF8TextOffMain) {
+        self.read = read
+    }
+
+    func begin() -> UUID {
+        cancel()
+        let id = UUID()
+        requestID = id
+        return id
+    }
+
+    /// Returns immediately so the picker can dismiss while the provider supplies the file.
+    @discardableResult
+    func load(
+        _ url: URL,
+        for id: UUID,
+        completion: @escaping @MainActor (Result<String, any Error>) -> Void
+    ) -> Task<Void, Never>? {
+        guard requestID == id, task == nil else { return nil }
+        let task = Task { [weak self, read] in
+            let result: Result<String, any Error>
+            do {
+                result = .success(try await read(url))
+            } catch {
+                result = .failure(error)
+            }
+            // A file provider can finish a read even after cancellation.
+            guard let self, !Task.isCancelled, self.requestID == id else { return }
+            self.task = nil
+            self.requestID = nil
+            completion(result)
+        }
+        self.task = task
+        return task
+    }
+
+    func cancel() {
+        requestID = nil
+        task?.cancel()
+        task = nil
     }
 }
