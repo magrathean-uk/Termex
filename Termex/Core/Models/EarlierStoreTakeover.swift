@@ -60,6 +60,8 @@ struct EarlierStoreTakeover {
     let directory: URL
     /// A new build may read what this one cannot, so it gets its own tries.
     var build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    /// Removes the copy that was set aside. Tests make it fail.
+    var removeSetAside: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
 
     private var defaultStore: URL { directory.appendingPathComponent("default.store") }
     private var syncedStore: URL { directory.appendingPathComponent("SyncedData.store") }
@@ -69,6 +71,8 @@ struct EarlierStoreTakeover {
     private var doneMarker: URL { workFolder.appendingPathComponent("default.done") }
     private var setAsideFolder: URL { workFolder.appendingPathComponent("SyncedData", isDirectory: true) }
     private var setAsideStore: URL { setAsideFolder.appendingPathComponent("SyncedData.store") }
+    /// Written when the trusted hosts of the set-aside copy are saved. It lasts as long as that copy.
+    private var setAsideDoneMarker: URL { workFolder.appendingPathComponent("SyncedData.done") }
 
     /// Whether the main file of an earlier version is still there and the user has neither got its
     /// records back nor said that they are not wanted. Its secrets then have no record here.
@@ -100,6 +104,10 @@ struct EarlierStoreTakeover {
             do {
                 let incoming = workFolder.appendingPathComponent("incoming", isDirectory: true)
                 _ = try copyStore(syncedStore, to: incoming)
+                if exists(setAsideDoneMarker) {
+                    // It belonged to a copy that is gone.
+                    try FileManager.default.removeItem(at: setAsideDoneMarker)
+                }
                 try FileManager.default.moveItem(at: incoming, to: setAsideFolder)
             } catch {
                 logFailure("set the trusted hosts of an earlier version aside", error)
@@ -111,7 +119,10 @@ struct EarlierStoreTakeover {
     /// Call after the present stores are opened. A failure is logged and leaves them as
     /// they are; it never stops the launch.
     func takeOverAtLaunch(into container: ModelContainer, isFirstOpen: Bool, syncMode: SyncMode) {
-        if exists(setAsideStore) {
+        if exists(setAsideDoneMarker) {
+            // The hosts were saved at an earlier launch. One that is missing now was deleted on purpose.
+            removeSetAsideCopy()
+        } else if exists(setAsideStore) {
             do {
                 try attempt(.trustedHosts) {
                     var records = Records()
@@ -119,7 +130,13 @@ struct EarlierStoreTakeover {
                     let context = ModelContext(container)
                     try insert(missing(from: records, in: context), into: context)
                 }
-                try FileManager.default.removeItem(at: setAsideFolder)
+                do {
+                    // Before the copy is removed, which can fail or be cut short.
+                    try Data().write(to: setAsideDoneMarker)
+                } catch {
+                    logFailure("note that the trusted hosts of an earlier version are saved", error)
+                }
+                removeSetAsideCopy()
             } catch {
                 logFailure("take over the trusted hosts of an earlier version", error)
             }
@@ -146,6 +163,20 @@ struct EarlierStoreTakeover {
             }
         } catch {
             logFailure("take over the data of an earlier version", error)
+        }
+    }
+
+    /// Only cleans up. The note goes last, so that a copy that stays is not read again.
+    private func removeSetAsideCopy() {
+        do {
+            if exists(setAsideFolder) {
+                try removeSetAside(setAsideFolder)
+            }
+            if exists(setAsideDoneMarker) {
+                try FileManager.default.removeItem(at: setAsideDoneMarker)
+            }
+        } catch {
+            logFailure("remove the copy of an earlier version's trusted hosts", error)
         }
     }
 

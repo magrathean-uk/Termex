@@ -165,6 +165,8 @@ release metadata, not here.
 - With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
+- A trusted host key of an earlier version that you delete no longer comes back when Termex could not remove its old
+  copy of the data.
 
 ## 2027.1.1 (build 34), in App Review
 

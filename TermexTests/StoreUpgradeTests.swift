@@ -355,6 +355,60 @@ final class StoreUpgradeTests: XCTestCase {
         XCTAssertEqual(try only(KnownHostRecord.self, in: context).keyFingerprint, "SHA256:host")
     }
 
+    /// The copy of the old store can outlive its import. It must not bring back what the user deletes later.
+    func testDeletedTrustedHostStaysDeletedWhenTheOldCopyCannotBeRemoved() throws {
+        struct RemovalFailure: Error {}
+        let directory = try makeDirectory()
+        try writeEarlierStore(named: "SyncedData.store", in: directory, serverID: UUID())
+        let copy = directory.appendingPathComponent("TermexEarlierStore/SyncedData/SyncedData.store")
+        var earlier = EarlierStoreTakeover(directory: directory)
+        earlier.removeSetAside = { _ in throw RemovalFailure() }
+
+        for launch in 1...3 {
+            let isFirstOpen = earlier.prepareToOpen()
+            let container = try TermexModelContainerFactory.makeContainer(syncMode: .localOnly, directory: directory)
+            earlier.takeOverAtLaunch(into: container, isFirstOpen: isFirstOpen, syncMode: .localOnly)
+
+            let context = ModelContext(container)
+            let hosts = try context.fetch(FetchDescriptor<KnownHostRecord>())
+            XCTAssertEqual(hosts.map(\.keyFingerprint), launch == 1 ? ["SHA256:host"] : [], "launch \(launch)")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+            for host in hosts { context.delete(host) }
+            try context.save()
+        }
+
+        // The cleanup is tried again at every launch, and only the cleanup.
+        let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<KnownHostRecord>()), 0)
+        let left = try FileManager.default.contentsOfDirectory(atPath: directory.appendingPathComponent("TermexEarlierStore").path)
+        XCTAssertEqual(left, [])
+    }
+
+    func testTrustedHostsAreTriedAgainWhenTheyWereNotSaved() throws {
+        let directory = try makeDirectory()
+        try writeEarlierStore(named: "SyncedData.store", in: directory, serverID: UUID())
+        let earlier = EarlierStoreTakeover(directory: directory)
+        let isFirstOpen = earlier.prepareToOpen()
+        let container = try TermexModelContainerFactory.makeContainer(syncMode: .localOnly, directory: directory)
+        // The copy cannot be read at the first try.
+        let copy = directory.appendingPathComponent("TermexEarlierStore/SyncedData/SyncedData.store")
+        let readable = try Data(contentsOf: copy)
+        let log = URL(fileURLWithPath: copy.path + "-wal")
+        let readableLog = try? Data(contentsOf: log)
+        try Data(repeating: 0x5A, count: 8192).write(to: copy)
+        try? FileManager.default.removeItem(at: log)
+        earlier.takeOverAtLaunch(into: container, isFirstOpen: isFirstOpen, syncMode: .localOnly)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<KnownHostRecord>()), 0)
+
+        try readable.write(to: copy)
+        try readableLog?.write(to: log)
+        earlier.takeOverAtLaunch(into: container, isFirstOpen: false, syncMode: .localOnly)
+
+        XCTAssertEqual(try only(KnownHostRecord.self, in: ModelContext(container)).keyFingerprint, "SHA256:host")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
+
     func testDamagedEarlierStoreLeavesTheAppUsableAndIsNotTriedForEver() throws {
         let directory = try makeDirectory()
         let store = directory.appendingPathComponent("default.store")
