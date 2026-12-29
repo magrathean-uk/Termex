@@ -890,6 +890,72 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
+    func testHeldTerminalTextStaysPrivateUntilRevealed() throws {
+        let app = configuredApp(directImport: false)
+        app.launchArguments += ["-TERMEX_UI_TEST_DEMO_ROOT"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
+
+        let edit = app.buttons["root.server.Demo Server.edit"].firstMatch
+        guard scrollToElement(edit, in: app) else { return XCTFail("Could not edit the demo server") }
+        edit.tap()
+        let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
+        XCTAssertTrue(form.waitForExistence(timeout: 5))
+        let advanced = app.buttons["Advanced terminal options"].firstMatch
+        for _ in 0..<12 where !advanced.isHittable { form.swipeUp() }
+        guard advanced.isHittable else { return XCTFail("Could not open the advanced terminal options") }
+        advanced.tap()
+        let lineMode = app.switches["Force Line Mode"].firstMatch
+        for _ in 0..<8 where !lineMode.isHittable { form.swipeUp() }
+        guard lineMode.isHittable else { return XCTFail("Could not enable Force Line Mode") }
+        if lineMode.value as? String != "1" { lineMode.tap() }
+        app.buttons["editServer.save"].tap()
+        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
+        XCTAssertTrue(waitForTerminalReady(named: "Demo Server", in: app, timeout: 15))
+
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch
+        terminal.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+        let message = "echo fixture-probe"
+        app.typeText(message)
+
+        // Holding input shows the generic status. Cancelling the reveal gesture leaves the text private.
+        let status = app.staticTexts["terminal.extraKeys.lineMode"].firstMatch
+        let reveal = app.buttons["terminal.extraKeys.heldTextToggle"].firstMatch
+        let preview = app.staticTexts["terminal.extraKeys.heldText"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertEqual(status.label, "Line mode: holding input, sent on Return")
+        guard reveal.waitForExistence(timeout: 5) else { return XCTFail("Missing held text toggle") }
+        XCTAssertFalse(preview.exists)
+        reveal.press(forDuration: 0.3, thenDragTo: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        XCTAssertFalse(preview.exists)
+
+        // Revealing is deliberate. Closing the preview keeps the held line across keyboard focus changes.
+        reveal.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, message)
+        reveal.tap()
+        XCTAssertFalse(preview.exists)
+        let hideKeyboard = app.buttons["terminal.extraKey.hideKeyboard"].firstMatch
+        XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 5))
+        hideKeyboard.tap()
+        XCTAssertTrue(waitForKeyboard(false, in: app))
+        terminal.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(status.label, "Line mode: holding input, sent on Return")
+
+        // Return releases the line and removes both its preview and its reveal control.
+        reveal.tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, message)
+        app.typeText("\n")
+        XCTAssertTrue(reveal.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(status.label, "Line mode: input sent on Return")
+    }
+
+    @MainActor
     func testTransferBadgeOpensTransfersSheetWhenSeeded() throws {
         let app = configuredApp(directImport: false)
         enableSeededTransfers(in: app)
