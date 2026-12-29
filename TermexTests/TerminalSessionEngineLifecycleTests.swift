@@ -1851,6 +1851,8 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             onResize: { _, _ in }
         )
         let coordinator = emulator.makeCoordinator()
+        // A display link keeps the view alive until then.
+        defer { engine.terminalController.dispose() }
         let view = engine.terminalController.makeOrReuseView(
             delegate: coordinator,
             fontName: "Menlo",

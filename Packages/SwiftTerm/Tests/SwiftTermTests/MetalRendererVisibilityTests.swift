@@ -10,6 +10,8 @@ import UIKit
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 640, height: 480))
         let parent = UIView(frame: window.bounds)
         let terminalView = TerminalView(frame: parent.bounds)
+        // Termex: a display link keeps the view alive until it is closed.
+        defer { terminalView.updateUiClosed() }
         window.addSubview(parent)
         parent.addSubview(terminalView)
         window.isHidden = false
