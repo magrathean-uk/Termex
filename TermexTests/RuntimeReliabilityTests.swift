@@ -75,7 +75,11 @@ final class RuntimeReliabilityTests: XCTestCase {
         let engine = TerminalSessionEngine(
             server: ServerProfile(name: "Demo", hostname: "demo.termex.app", username: "demo"),
             isDemoModeEnabled: { true },
-            transport: transport.adapter
+            transport: transport.adapter,
+            makeDemoForwardListener: { _, onEvent in
+                Task { @MainActor in onEvent(.ready) }
+                return IdleDemoListener()
+            }
         )
 
         engine.start(using: context)
@@ -1664,6 +1668,11 @@ private final class FailingSecureStore: @unchecked Sendable {
             delete: { [self] id in lock.withLock { _ = backingStorage.removeValue(forKey: id) } }
         )
     }
+}
+
+private struct IdleDemoListener: DemoForwardListener {
+    func stop() {}
+    func waitUntilClosed() async {}
 }
 
 private actor RecordingSSHTransport {

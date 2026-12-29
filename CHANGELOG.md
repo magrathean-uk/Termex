@@ -16,6 +16,8 @@ release metadata, not here.
   `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
 - Import Tailnet drops its devices when the tailnet or the token is edited, and a late answer to an older request is
   ignored, so only devices of the tailnet on screen can be imported. Closing the form ends a running request.
+- In Demo Mode, a local forward is shown as active, counted and offered for preview only once its preview can be opened.
+  One that cannot start, or that stops later, says so and can be retried.
 - Termex no longer freezes in rare cases while it stores whether usage counts may be sent.
 - SSH connections survive a key change that the server asks for, a refused command, a slow upload and a half-closed
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that

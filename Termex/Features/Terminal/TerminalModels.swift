@@ -132,6 +132,8 @@ struct ConnectionReport: Codable, Hashable {
 
 struct ForwardSession: Identifiable {
     enum Status: String {
+        /// Demo Mode only: the listener for the web preview is not ready yet.
+        case starting
         case active
         case inactive
         case error
@@ -149,7 +151,15 @@ struct ForwardSession: Identifiable {
     var isStoppedByUser = false
 
     var requiresRemoteStop: Bool {
-        status == .active
+        status == .active || status == .starting
+    }
+
+    /// Stopped or failed without the user asking for it.
+    var hasIssue: Bool {
+        switch status {
+        case .starting, .active: false
+        case .inactive, .error: !isStoppedByUser
+        }
     }
 
     /// True only while the listener is confirmed; stopped and failed entries stay listed but do not count.
