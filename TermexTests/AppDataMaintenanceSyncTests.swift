@@ -675,13 +675,25 @@ final class ServerDeletionTests: XCTestCase {
     }
 
     func testDuplicateIDKeepsSharedRelationshipsTransfersAndPassword() throws {
-        let (context, server, store, defaults, suite) = try makeFixture()
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let copy = ServerProfile(id: server.id, name: "Copy", hostname: "copy.test", username: "user", passwordKeychainID: "server-secret")
-        context.insert(copy)
-        try context.save()
-        XCTAssertFalse(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
-        try assertPersistedFixture(context.container, serverID: server.id, store: store)
+        for deletesTheCopy in [false, true] {
+            let (context, server, store, defaults, suite) = try makeFixture()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let serverID = server.id
+            let copy = ServerProfile(id: serverID, name: "Copy", hostname: "copy.test", username: "user", passwordKeychainID: "server-secret")
+            context.insert(copy)
+            try context.save()
+            let doomed = (deletesTheCopy ? copy : server).persistentModelID
+            let kept = (deletesTheCopy ? server : copy).persistentModelID
+            XCTAssertNotEqual(doomed, kept)
+
+            XCTAssertFalse(try AppDataMaintenance.deleteServer(doomed, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+
+            try assertPersistedFixture(context.container, serverID: serverID, store: store)
+            // Both have the same identifier, so only the record itself tells which one is left.
+            let left = try ModelContext(context.container).fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
+            XCTAssertEqual(left.map(\.persistentModelID), [kept])
+            XCTAssertEqual(left.map(\.name), [deletesTheCopy ? "Server" : "Copy"])
+        }
     }
 
     func testKeyOrPassphraseReferenceKeepsPasswordItem() throws {
