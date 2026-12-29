@@ -524,6 +524,37 @@ enum SettingsEffectNotes {
     }
 }
 
+/// Shows and changes the shared value itself, because another window can save its zoom as the default
+/// while this one is open.
+struct TerminalFontSizeControl: View {
+    @Bindable private var settings = AppSettings.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Font Size")
+                Spacer()
+                Text("\(Int(settings.terminalFontSize)) pt")
+                    .foregroundStyle(.secondary)
+            }
+
+            Slider(
+                value: $settings.terminalFontSize,
+                in: AppSettings.minFontSize...AppSettings.maxFontSize,
+                step: 1
+            ) {
+                Text("Font Size")
+            } minimumValueLabel: {
+                Text("\(Int(AppSettings.minFontSize))")
+                    .font(TermexDesign.Typography.metadata)
+            } maximumValueLabel: {
+                Text("\(Int(AppSettings.maxFontSize))")
+                    .font(TermexDesign.Typography.metadata)
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @Bindable private var settings = AppSettings.shared
     @Environment(\.modelContext) private var modelContext
@@ -532,7 +563,6 @@ struct SettingsView: View {
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage(TerminalInputSession.asksBeforePasteDefaultsKey) private var asksBeforeMultiLinePaste = true
-    @State private var fontSize: Double
     @State private var showingWipeConfirmation = false
     @State private var showingResetConfirmation = false
     @State private var wipeErrorMessage: String?
@@ -540,10 +570,6 @@ struct SettingsView: View {
     private let launchSyncMode = TermexModelContainerFactory.launchSyncMode
     private let syncStatus = CloudKitSyncStatus.shared
     private let unlockCache = KeyUnlockCache.shared
-
-    init() {
-        _fontSize = State(initialValue: AppSettings.shared.terminalFontSize)
-    }
 
     private var syncToICloudBinding: Binding<Bool> {
         Binding(
@@ -557,31 +583,7 @@ struct SettingsView: View {
         Section {
             terminalPreviewCard
 
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Font Size")
-                    Spacer()
-                    Text("\(Int(fontSize)) pt")
-                        .foregroundStyle(.secondary)
-                }
-
-                Slider(
-                    value: $fontSize,
-                    in: AppSettings.minFontSize...AppSettings.maxFontSize,
-                    step: 1
-                ) {
-                    Text("Font Size")
-                } minimumValueLabel: {
-                    Text("\(Int(AppSettings.minFontSize))")
-                        .font(TermexDesign.Typography.metadata)
-                } maximumValueLabel: {
-                    Text("\(Int(AppSettings.maxFontSize))")
-                        .font(TermexDesign.Typography.metadata)
-                }
-                .onChange(of: fontSize) { _, newValue in
-                    settings.terminalFontSize = newValue
-                }
-            }
+            TerminalFontSizeControl()
 
             Picker("Font", selection: $settings.terminalFontName) {
                 ForEach(AppSettings.availableFonts, id: \.self) { font in
@@ -818,7 +820,6 @@ struct SettingsView: View {
             Button("Reset Settings", role: .destructive) {
                 settings.resetToDefaults()
                 asksBeforeMultiLinePaste = true
-                fontSize = settings.terminalFontSize
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -930,7 +931,7 @@ struct SettingsView: View {
             TerminalPreviewSampleView(
                 scheme: settings.terminalColorScheme,
                 fontName: settings.terminalFontName,
-                fontSize: fontSize
+                fontSize: settings.terminalFontSize
             )
         }
         .padding(.vertical, 4)
@@ -946,7 +947,6 @@ struct SettingsView: View {
                 let result = try await AppDataWipePolicy
                     .live(appModeManager: appModeManager)
                     .wipeAllAppData(in: modelContext)
-                fontSize = settings.terminalFontSize
                 AppDataWipeNotice.shared.message = result.message
             } catch {
                 wipeErrorMessage = "Unable to wipe app data: \(error.localizedDescription)"

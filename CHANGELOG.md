@@ -137,6 +137,7 @@ release metadata, not here.
 - Add Server and Edit Server have Test Connection and Generate Key, start with the name and address, name an invalid
   environment line, and ask before they discard changes.
 - Changing a snippet also changes what your servers run at startup.
+- An open Settings screen follows a font size that you save as the default in another window.
 - Port forwards that other devices on your network could use show a warning and ask once before they start. A running
   forward can be saved to its server, and Dynamic says that it means SOCKS5.
 - The web preview says which address was blocked when a site leads outside the tunnel, instead of loading for ever.
