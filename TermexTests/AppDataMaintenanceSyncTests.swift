@@ -112,7 +112,8 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         let result = try repair()
         XCTAssertEqual(result.removedKeyReferences, 1)
         XCTAssertEqual(result.removedCertificateReferences, 1)
-        let refreshed = try XCTUnwrap(ModelContext(context.container).fetch(FetchDescriptor<ServerProfile>()).first)
+        let readContext = ModelContext(context.container)
+        let refreshed = try XCTUnwrap(readContext.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(refreshed.preferredKeyIDs, keys)
         XCTAssertEqual(refreshed.preferredCertificateIDs, retainedCertificates)
 
