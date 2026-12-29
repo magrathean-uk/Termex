@@ -392,7 +392,6 @@ private struct ConfigDirective {
     var name: String
     /// Everything after the keyword and an optional `=`. Empty when only a comment follows.
     var value: String
-    var line: String
 
     /// Nil for an empty line or a comment.
     init?(_ line: String) {
@@ -410,7 +409,6 @@ private struct ConfigDirective {
         }
         self.name = String(name)
         self.value = rest.hasPrefix("#") ? "" : String(rest)
-        self.line = line
     }
 
     var keyword: String { name.lowercased() }
