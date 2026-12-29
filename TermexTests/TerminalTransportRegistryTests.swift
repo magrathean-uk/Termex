@@ -99,7 +99,8 @@ final class TerminalTransportRegistryTests: XCTestCase {
     }
 
     func testInputAfterExitIsNotHandled() async throws {
-        let root = try makeRoot()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         var commands: [String] = []
         let session = LocalTerminalTransportSession(

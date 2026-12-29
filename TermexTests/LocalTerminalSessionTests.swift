@@ -33,7 +33,9 @@ final class LocalTerminalSessionTests: XCTestCase {
     }
 
     func testCatReportsAFailedFileInItsPlaceAndReadsTheOthers() throws {
-        let root = try makeRoot()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
         let shell = LocalTerminalSession(rootURL: root, username: "tester")
         try Data("one\n".utf8).write(to: root.appendingPathComponent("a.txt"))
         try Data("three\n".utf8).write(to: root.appendingPathComponent("c.txt"))
