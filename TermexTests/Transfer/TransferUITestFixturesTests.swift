@@ -3,6 +3,7 @@ import XCTest
 
 @MainActor
 final class TransferUITestFixturesTests: XCTestCase {
+    #if DEBUG
     func testConsecutiveReadsGiveTheSameTransfers() {
         let first = rows()
         let second = rows()
@@ -21,6 +22,11 @@ final class TransferUITestFixturesTests: XCTestCase {
         XCTAssertEqual(activityUpdateKey(), first)
         XCTAssertNotEqual(first, TermexActivitySnapshot(activeSessions: 1, transfers: []).updateKey)
     }
+    #else
+    func testReleaseBuildSeedsNothing() {
+        XCTAssertTrue(rows().isEmpty)
+    }
+    #endif
 
     func testNothingIsSeededWhenDisabled() {
         XCTAssertTrue(TransferUITestFixtures.active(isEnabled: false).isEmpty)
@@ -31,6 +37,7 @@ final class TransferUITestFixturesTests: XCTestCase {
         TransferUITestFixtures.active(isEnabled: true) + TransferUITestFixtures.recent(isEnabled: true)
     }
 
+    #if DEBUG
     private func activityUpdateKey() -> [String] {
         let transfers = TransferUITestFixtures.active(isEnabled: true).map {
             TermexActivityTransfer(
@@ -43,4 +50,5 @@ final class TransferUITestFixturesTests: XCTestCase {
         }
         return TermexActivitySnapshot(activeSessions: 1, transfers: transfers).updateKey
     }
+    #endif
 }
