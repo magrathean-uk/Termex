@@ -152,7 +152,7 @@ enum DiagnosticsArchiveBuilder {
     /// A deletion waits for a write that has begun, and removes its files. One that came first stops the write, so
     /// deleted diagnostics never reach the disk again, also when the app ends right after.
     private static func write(_ archive: PreparedDiagnosticsArchive, in base: URL) throws -> URL {
-        func writeBundle() throws -> URL {
+        @Sendable func writeBundle() throws -> URL {
             try removeOldArchives(in: base)
             return try ExportFolder.write(in: base) { folder in
                 let bundle = folder.appendingPathComponent(archive.name, isDirectory: true)
