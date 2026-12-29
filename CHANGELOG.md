@@ -259,6 +259,8 @@ release metadata, not here.
   a saved token cannot be deleted.
 - A trusted host key of an earlier version that you delete no longer comes back when Termex could not remove its old
   copy of the data.
+- In the demo shell, `head` and `tail` answer a line count that they cannot use with an error. Before, a negative count
+  closed the app.
 
 ## 2027.1.1 (build 34), in App Review
 
