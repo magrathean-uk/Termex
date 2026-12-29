@@ -129,6 +129,7 @@ enum TermexArchiveTransferError: LocalizedError {
     case futureArchiveVersion(Int)
     case inaccessibleSecret(String)
     case archiveTooLarge
+    case exportTooLarge(maximumBytes: Int)
     case unsupportedSecurityParameters
 
     var errorDescription: String? {
@@ -149,6 +150,9 @@ enum TermexArchiveTransferError: LocalizedError {
             return "Couldn't read \(label) from secure storage. Unlock the device and try again."
         case .archiveTooLarge:
             return "This archive is too large to import on-device."
+        case .exportTooLarge(let maximumBytes):
+            let limit = Int64(maximumBytes).formatted(.byteCount(style: .memory))
+            return "Nothing was exported. The archive would be larger than \(limit), and Termex could not import it again. Shorten or delete very long snippets, startup commands or environment variables, then export again."
         case .unsupportedSecurityParameters:
             return "This archive uses unsupported security parameters."
         }
@@ -1025,7 +1029,8 @@ enum TermexArchiveTransfer {
     private nonisolated static let minimumPBKDF2Iterations = 50_000
     /// Bounds the work a hostile file can ask for, with room for a higher export cost later.
     private nonisolated static let maximumPBKDF2Iterations = 2_000_000
-    private nonisolated static let maximumArchiveBytes = 8 * 1024 * 1024
+    /// Import refuses a larger file, so export must not hand one out.
+    nonisolated static let maximumArchiveBytes = 8 * 1024 * 1024
     private static let validPorts = 1...65_535
 
     /// Names the secrets that an archive exported now could not restore, or nil when there are none:
@@ -1119,6 +1124,11 @@ enum TermexArchiveTransfer {
             plaintext: plaintext
         )
         let document = TermexArchiveDocumentV2(manifest: manifest, envelope: envelope)
+        // Only the final bytes tell the size: Base64 and escaped slashes add about a third to the payload.
+        let archiveData = try encoder.encode(document)
+        guard isWithinSizeLimit(archiveData.count) else {
+            throw TermexArchiveTransferError.exportTooLarge(maximumBytes: maximumArchiveBytes)
+        }
 
         var folder = archiveBaseURL()
         let archiveURL = folder.appendingPathComponent(archiveName(), isDirectory: false)
@@ -1127,7 +1137,6 @@ enum TermexArchiveTransfer {
         var folderValues = URLResourceValues()
         folderValues.isExcludedFromBackup = true
         try? folder.setResourceValues(folderValues)
-        let archiveData = try encoder.encode(document)
         try archiveData.write(to: archiveURL, options: [.atomic, .completeFileProtection])
         return archiveURL
     }
@@ -1757,6 +1766,11 @@ enum TermexArchiveTransfer {
         Data((0..<count).map { _ in UInt8.random(in: 0...UInt8.max) })
     }
 
+    /// The one size rule for export and import.
+    nonisolated static func isWithinSizeLimit(_ byteCount: Int) -> Bool {
+        byteCount <= maximumArchiveBytes
+    }
+
     private nonisolated static func readArchiveData(from url: URL) throws -> Data {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -1766,7 +1780,7 @@ enum TermexArchiveTransfer {
         }
         if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
            let fileSize = values.fileSize,
-           fileSize > maximumArchiveBytes {
+           !isWithinSizeLimit(fileSize) {
             throw TermexArchiveTransferError.archiveTooLarge
         }
         return try Data(contentsOf: url)
