@@ -38,7 +38,7 @@ elif [[ " $* " == *' -exportArchive '* ]]; then
   if [[ "${TEST_FAIL_EXPORT_COPY:-0}" == 1 ]]; then
     # The fallback looks for a directory created after the export marker.
     sleep 1
-    pipeline_root="$TMPDIR/XcodeDistPipeline.test/Root"
+    pipeline_root="$(mktemp -d "$TMPDIR/XcodeDistPipeline.XXXXXX")/Root"
     mkdir -p "$pipeline_root"
     /usr/bin/unzip -qq "$TEST_ROOT/fixture.ipa" -d "$pipeline_root"
     echo "error: exportArchive Copy failed" >&2
