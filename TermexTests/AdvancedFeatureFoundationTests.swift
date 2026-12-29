@@ -350,7 +350,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     }
 
     func testCommandPaletteRanksExactServerBeforeSettings() {
-        let server = ServerProfile(name: "Prod", hostname: "prod.example.com", username: "deploy")
+        let server = ServerProfile(name: "Keys", hostname: "prod.example.com", username: "deploy")
         let items = CommandPaletteIndex.build(
             servers: [server],
             snippets: [Snippet(name: "Deploy", command: "make deploy")],
@@ -359,10 +359,10 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             forwards: []
         )
 
-        let ranked = CommandPaletteRanker.rankedItems(query: "prod", items: items)
-
-        XCTAssertEqual(ranked.first?.category, .server)
-        XCTAssertEqual(ranked.first?.title, "Prod")
+        // The Keys setting matches exactly as well, so the server must win whatever the input order.
+        let expected = ["server:\(server.id.uuidString)", "setting:keys"]
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "keys", items: items).map(\.id), expected)
+        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "keys", items: items.reversed()).map(\.id), expected)
     }
 
     func testCommandPaletteExcludesItemsThatDoNotMatchQuery() {
@@ -1051,7 +1051,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     @MainActor
     func testRemoteBrowserBatchChmodUpdatesFilesAndFolders() async throws {
         let backend = RecordingRemoteFileBrowserBackend(entries: [
-            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+            .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040700), kind: .directory),
             .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128, permissions: 0o100644), kind: .file),
         ])
         let viewModel = RemoteFileBrowserViewModel(
@@ -1065,13 +1065,18 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             matching: ["/srv/app/logs", "/srv/app/app.log"],
             permissionsText: "755"
         )
-        let chmodPaths = await backend.chmodPathsSnapshot()
+        let chmodRequests = await backend.chmodRequestsSnapshot()
+        let modes = Dictionary(uniqueKeysWithValues: viewModel.entries.map { ($0.path, $0.attrs.permissions) })
 
         XCTAssertEqual(result.updatedPaths, ["/srv/app/logs", "/srv/app/app.log"])
         XCTAssertTrue(result.failedPaths.isEmpty)
         XCTAssertEqual(result.updatedCount, 2)
         XCTAssertEqual(result.failedCount, 0)
-        XCTAssertEqual(chmodPaths, ["/srv/app/logs", "/srv/app/app.log"])
+        XCTAssertEqual(chmodRequests, [
+            .init(path: "/srv/app/logs", permissions: 0o755),
+            .init(path: "/srv/app/app.log", permissions: 0o755),
+        ])
+        XCTAssertEqual(modes, ["/srv/app/logs": 0o040755, "/srv/app/app.log": 0o100755])
         XCTAssertNil(viewModel.errorMessage)
     }
 
@@ -1079,7 +1084,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     func testRemoteBrowserBatchChmodReportsPartialFailure() async throws {
         let backend = RecordingRemoteFileBrowserBackend(
             entries: [
-                .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040755), kind: .directory),
+                .init(filename: "logs", path: "/srv/app/logs", longname: "logs", attrs: .init(permissions: 0o040700), kind: .directory),
                 .init(filename: "app.log", path: "/srv/app/app.log", longname: "app.log", attrs: .init(size: 128, permissions: 0o100644), kind: .file),
             ],
             failingPaths: ["/srv/app/logs"]
@@ -1095,13 +1100,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             matching: ["/srv/app/logs", "/srv/app/app.log"],
             permissionsText: "755"
         )
-        let chmodPaths = await backend.chmodPathsSnapshot()
+        let chmodRequests = await backend.chmodRequestsSnapshot()
+        let modes = Dictionary(uniqueKeysWithValues: viewModel.entries.map { ($0.path, $0.attrs.permissions) })
 
         XCTAssertEqual(result.updatedPaths, ["/srv/app/app.log"])
         XCTAssertEqual(result.failedPaths, ["/srv/app/logs"])
         XCTAssertEqual(result.updatedCount, 1)
         XCTAssertEqual(result.failedCount, 1)
-        XCTAssertEqual(chmodPaths, ["/srv/app/app.log"])
+        XCTAssertEqual(chmodRequests, [.init(path: "/srv/app/app.log", permissions: 0o755)])
+        XCTAssertEqual(modes, ["/srv/app/logs": 0o040700, "/srv/app/app.log": 0o100755])
         XCTAssertEqual(
             viewModel.errorMessage,
             "Updated mode for 1 item. Failed for 1 item. First failure: logs: boom"
@@ -1520,19 +1527,33 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     @MainActor
     func testRemoteFileEditorStaleLoadCompletionIsIgnored() async {
         let backend = RecordingRemoteEditorBackend(contents: Data("first".utf8))
+        backend.loadHash = "first-hash"
         backend.gateNextLoad = true
         let viewModel = makeEditor(backend)
 
         let stale = Task { await viewModel.load() }
         while !backend.firstLoadStarted { await Task.yield() }
         backend.contents = Data("second".utf8)
+        backend.loadHash = "second-hash"
         await viewModel.load()
         XCTAssertEqual(viewModel.text, "second")
+        let baseline = viewModel.draft
+        XCTAssertEqual(baseline.contents, Data("second".utf8))
+        XCTAssertEqual(baseline.originalHash, "second-hash")
 
         backend.releaseGate()
         await stale.value
         XCTAssertEqual(viewModel.text, "second")
+        XCTAssertEqual(viewModel.draft, baseline)
         XCTAssertEqual(viewModel.state, .loaded)
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
+
+        // The kept baseline still matches the server, so a normal save finds no conflict.
+        viewModel.text = "third"
+        let saved = await viewModel.save()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(viewModel.state, .loaded)
+        XCTAssertEqual(backend.savedContents, Data("third".utf8))
     }
 
     @MainActor
@@ -1581,12 +1602,13 @@ private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend, @unch
     func loadFile(path: String) async throws -> RemoteEditDraft.LoadedFile {
         if gateNextLoad {
             gateNextLoad = false
-            let snapshot = contents
+            // Taken before the wait, as a slow server answer would be.
+            let snapshot = RemoteEditDraft.LoadedFile(contents: contents, hash: loadHashOptional)
             firstLoadStarted = true
             if !released {
                 await withCheckedContinuation { gate = $0 }
             }
-            return RemoteEditDraft.LoadedFile(contents: snapshot, hash: loadHashOptional)
+            return snapshot
         }
         if let loadError { throw loadError }
         return RemoteEditDraft.LoadedFile(contents: contents, hash: loadHashOptional)
@@ -1874,6 +1896,11 @@ private final class StaticRemoteFileBrowserBackend: RemoteFileBrowserBackend, @u
 }
 
 private actor RecordingRemoteFileBrowserBackend: RemoteFileBrowserBackend {
+    struct ChmodRequest: Equatable, Sendable {
+        let path: String
+        let permissions: UInt32
+    }
+
     private enum Error: LocalizedError {
         case boom
 
@@ -1884,7 +1911,7 @@ private actor RecordingRemoteFileBrowserBackend: RemoteFileBrowserBackend {
     private let failingPaths: Set<String>
     private(set) var removedFilePaths: [String] = []
     private(set) var removedDirectoryPaths: [String] = []
-    private(set) var chmodPaths: [String] = []
+    private(set) var chmodRequests: [ChmodRequest] = []
 
     init(entries: [SFTPClient.DirectoryEntry], failingPaths: Set<String> = []) {
         self.entries = entries
@@ -1912,7 +1939,7 @@ private actor RecordingRemoteFileBrowserBackend: RemoteFileBrowserBackend {
         if failingPaths.contains(path) {
             throw Error.boom
         }
-        chmodPaths.append(path)
+        chmodRequests.append(.init(path: path, permissions: permissions))
         entries = entries.map { entry in
             guard entry.path == path else { return entry }
             let mode = entry.isDirectory ? (0o040000 | permissions) : (0o100000 | permissions)
@@ -1938,8 +1965,8 @@ private actor RecordingRemoteFileBrowserBackend: RemoteFileBrowserBackend {
         removedDirectoryPaths
     }
 
-    func chmodPathsSnapshot() -> [String] {
-        chmodPaths
+    func chmodRequestsSnapshot() -> [ChmodRequest] {
+        chmodRequests
     }
 
     private func remove(path: String, isDirectory: Bool) throws {
