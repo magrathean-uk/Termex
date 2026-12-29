@@ -255,7 +255,15 @@ export_options_path="$(mktemp -t termex-release-export-options)"
 export_log="$(mktemp -t termex-release-export-log)"
 export_marker="$(mktemp -t termex-release-export-marker)"
 
+# Everything that the checks unpack goes in here, so that one cleanup removes it
+# however a check ends. If that fails, the key and the build are still handled.
+validation_root=""
+cleanup_validation() {
+  [[ -z "$validation_root" ]] || rm -rf "$validation_root" || true
+}
+
 cleanup_temp_artifacts() {
+  cleanup_validation
   cleanup_release
   rm -f "$export_options_path" "$export_log" "$export_marker"
 }
@@ -363,19 +371,18 @@ validate_ipa_metadata() {
   local expected_bundle_id="$2"
   local expected_version="$3"
   local expected_build="$4"
-  local unpacked=""
+  local unpacked="$validation_root/metadata"
   local app_plist=""
   local info_plist=""
   local bundle=""
   local actual=""
   local failed=0
 
-  unpacked="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-info.XXXXXX")"
+  mkdir "$unpacked"
   /usr/bin/unzip -qq "$ipa_file" 'Payload/*/Info.plist' -d "$unpacked" 2>/dev/null || true
   app_plist="$(find "$unpacked/Payload" -mindepth 2 -maxdepth 2 -path '*.app/Info.plist' -print -quit 2>/dev/null || true)"
   [[ -n "$app_plist" ]] || {
     echo "ipa has no app Info.plist: $ipa_file" >&2
-    rm -rf "$unpacked"
     return 1
   }
 
@@ -402,15 +409,13 @@ validate_ipa_metadata() {
       failed=1
     }
   done
-  rm -rf "$unpacked"
   return $failed
 }
 
 validate_ipa_app_review_hardware_metadata() {
   local ipa_file="$1"
   local payload_member=""
-  local tmpdir=""
-  local info_plist=""
+  local info_plist="$validation_root/Info.plist"
   local required_capability_count=""
   local required_capability=""
 
@@ -420,8 +425,6 @@ validate_ipa_app_review_hardware_metadata() {
     return 1
   }
 
-  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-plist.XXXXXX")"
-  info_plist="$tmpdir/Info.plist"
   /usr/bin/unzip -p "$ipa_file" "$payload_member" > "$info_plist"
 
   required_capability_count="$(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$info_plist" 2>/dev/null | "$rg_bin" -c '^[[:space:]]+[^[:space:]]+$' || true)"
@@ -447,7 +450,7 @@ validate_app_signing() {
   local expected_team_id="$2"
   local expected_bundle_id="$3"
   local sign_output=""
-  local entitlements_file=""
+  local entitlements_file="$validation_root/entitlements.plist"
 
   sign_output="$(codesign -dvv "$app_path" 2>&1)"
   printf '%s\n' "$sign_output" | "$rg_bin" -q "Authority=Apple Distribution" || {
@@ -461,46 +464,39 @@ validate_app_signing() {
     return 1
   }
 
-  entitlements_file="$(mktemp -t termex-ipa-entitlements)"
   codesign -d --entitlements :- "$app_path" >"$entitlements_file" 2>/dev/null
   /usr/libexec/PlistBuddy -c "Print :application-identifier" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "${expected_team_id}\\.${expected_bundle_id}" || {
     echo "signed app has wrong application-identifier entitlement: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
   /usr/libexec/PlistBuddy -c "Print :com.apple.developer.team-identifier" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "$expected_team_id" || {
     echo "signed app has wrong team entitlement: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
   /usr/libexec/PlistBuddy -c "Print :get-task-allow" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "false" || {
     echo "signed app still has get-task-allow enabled: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
   # iCloud sync learns of changes on other devices through push. The source says
   # development; the export for the App Store must have replaced it.
   /usr/libexec/PlistBuddy -c "Print :aps-environment" "$entitlements_file" 2>/dev/null | "$rg_bin" -x "production" || {
     echo "signed app does not have aps-environment = production: $app_path" >&2
-    rm -f "$entitlements_file"
     return 1
   }
-  rm -f "$entitlements_file"
 }
 
 validate_ipa_signing() {
   local ipa_file="$1"
   local expected_team_id="$2"
   local expected_bundle_id="$3"
-  local unzip_root=""
+  local unzip_root="$validation_root/app"
   local app_path=""
 
-  unzip_root="$(mktemp -d -t termex-ipa-validate)"
+  mkdir "$unzip_root"
   /usr/bin/unzip -qq "$ipa_file" -d "$unzip_root"
   app_path="$(find "$unzip_root/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
   [[ -n "$app_path" ]] || {
     echo "ipa has no .app payload: $ipa_file" >&2
-    rm -rf "$unzip_root"
     return 1
   }
 
@@ -514,7 +510,6 @@ validate_ipa_signing() {
   done
 
   validate_app_signing "$app_path" "$expected_team_id" "$expected_bundle_id"
-  rm -rf "$unzip_root"
 }
 
 if [[ -z "$upload_ipa" ]]; then
@@ -572,13 +567,16 @@ if [[ -z "$upload_ipa" ]]; then
   fi
 fi
 
+validation_root="$(mktemp -d "${TMPDIR:-/tmp}/termex-ipa-validation.XXXXXX")"
 # In subshells: zsh skips the EXIT trap when a command fails inside a function,
 # and the key and the unchecked build would stay on disk.
 (validate_ipa_metadata "$ipa_path" "$bundle_identifier" "$marketing_version" "$build_number")
 (validate_ipa_app_review_hardware_metadata "$ipa_path")
 (validate_ipa_signing "$ipa_path" "$team_identifier" "$bundle_identifier")
-
 outputs_validated=1
+
+# The upload can take long and does not need the unpacked app.
+cleanup_validation
 
 if [[ -z "$upload_ipa" ]]; then
   # The folder may have changed while the archive was built.
