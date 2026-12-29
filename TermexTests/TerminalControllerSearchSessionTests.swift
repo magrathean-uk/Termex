@@ -150,6 +150,7 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
 
         let transcript = controller.exportTranscript()
         XCTAssertLessThanOrEqual(transcript.count, 2 * 1024 * 1024)
+        XCTAssertTrue(transcript.suffix(secondChunk.utf8.count).elementsEqual(secondChunk.utf8))
         XCTAssertTrue(String(decoding: transcript.suffix(32), as: UTF8.self).allSatisfy { $0 == "b" })
     }
 }
