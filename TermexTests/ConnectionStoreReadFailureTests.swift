@@ -162,6 +162,32 @@ final class ConnectionStoreReadFailureTests: XCTestCase {
         XCTAssertTrue(plan.report.authSummary.contains("Termex could not read its saved keys."), plan.report.authSummary)
     }
 
+    func testAutoStillOffersAKeyFileOfTheConfigWhenStoredKeysCannotBeRead() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            ConfigStore.clearBookmark()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let keyURL = folder.appendingPathComponent("deploy_key")
+        try KeyGenerator.generateEd25519(name: "deploy").privateKey.write(to: keyURL)
+        let configURL = folder.appendingPathComponent("config")
+        try "Host keys.example\n  IdentityFile \(keyURL.path)\n".write(to: configURL, atomically: true, encoding: .utf8)
+        try ConfigStore.saveBookmark(for: configURL)
+        let context = try makeContext()
+        let server = keyServer(.auto)
+        server.passwordKeychainID = "password"
+        store.secrets["password"] = Data("example".utf8)
+
+        let plan = try await resolve(server, from: FailingSource(context: context, failing: [.keys]))
+
+        guard case .keysThenPassword(let keys, "example") = plan.auth else {
+            return XCTFail("Expected the key file and then the password.")
+        }
+        XCTAssertEqual(keys.count, 1)
+        XCTAssertNotNil(keys.first?.privateKey)
+    }
+
     func testFailedJumpHostReadIsNotReportedAsADeletedJumpHost() async throws {
         let context = try makeContext()
         let server = keyServer(.password)

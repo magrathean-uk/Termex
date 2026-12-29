@@ -777,12 +777,19 @@ func resolveAuthentication(
     do {
         (records, certificateLookup) = try context.savedCredentials()
     } catch let error as ConnectionStoreReadError {
-        // As with a saved password that cannot be read, Auto goes on with the login method that is left.
+        // As with a saved password that cannot be read, Auto goes on with what is left: the password
+        // and the key files of the SSH config that can be opened.
         guard server.authMode == .auto, let password else { throw error }
+        let files = await keyResolver.loadFilesystemKeyMaterials(
+            from: unmatchedIdentityFilePaths(config: config, records: [])
+        )
+        try Task.checkCancellation()
         return AuthResolutionOutcome(
-            auth: .password(password),
-            unlockFailures: [],
-            notes: ["\(error.localizedDescription) Only the password was offered."]
+            auth: files.materials.isEmpty
+                ? .password(password)
+                : .keysThenPassword(keys: files.materials, password: password),
+            unlockFailures: files.unlockFailures,
+            notes: ["\(error.localizedDescription) None of them was offered."]
         )
     }
     // Without a saved password, only a stored key that the SSH config names for this server can stand in.

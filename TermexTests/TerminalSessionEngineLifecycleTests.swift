@@ -1426,6 +1426,27 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// The store can be unreadable only because the device is locked, so the return tries again.
+    func testReturnReconnectsAfterRecordsCouldNotBeReadInTheBackground() async throws {
+        let openGate = Gate()
+        let (engine, _, driver, context) = try makeSSHEngine()
+        driver.holdOpen(attempt: 0, until: openGate)
+        driver.failOpen(attempt: 0, with: ConnectionStoreReadError(records: .keys, underlying: CocoaError(.fileReadNoPermission)))
+        engine.start(using: context)
+        let opening = await eventually { driver.openCount() == 1 }
+        XCTAssertTrue(opening)
+
+        engine.applicationDidEnterBackground()
+        await openGate.open()
+        let failed = await eventually { engine.connectionReport.lastError != nil }
+        XCTAssertTrue(failed)
+        engine.applicationDidBecomeActive(using: context)
+
+        let reconnected = await eventually(timeout: 5) { driver.openCount() == 2 && engine.isConnected }
+        XCTAssertTrue(reconnected)
+        engine.disconnect()
+    }
+
     func testReconnectPressedWhileConnectingLeavesLaterRecoveryWorking() async throws {
         let openGate = Gate()
         let (engine, _, driver, context) = try makeSSHEngine()
