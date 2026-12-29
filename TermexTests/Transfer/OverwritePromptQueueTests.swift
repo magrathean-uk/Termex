@@ -125,15 +125,25 @@ final class OverwritePromptQueueTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "keep")
     }
 
-    func testRemovingTheEngineOfADeletedServerLeavesTheOthersAlone() throws {
+    func testRemovingTheEngineOfADeletedServerLeavesTheOthersAlone() async throws {
+        let previous = UserDefaults.standard.object(forKey: AppModeManager.demoModeDefaultsKey)
+        UserDefaults.standard.set(true, forKey: AppModeManager.demoModeDefaultsKey)
+        defer { UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
         let container = try ModelContainer(
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
-        let directory = FileManager.default.temporaryDirectory
+        let directory = try makeOwnedFolder()
+        let sandbox = DemoSandbox(rootURL: directory.appendingPathComponent("Demo", isDirectory: true))
         let context = container.mainContext
         let registry = TransferEngineRegistry()
         registry.downloadRoots = [directory]
+        registry.downloadStagingRoot = directory.appendingPathComponent("Staging")
+        registry.demoBackend = { _ in DemoTransferBackend(sandbox: sandbox) }
+        addTeardownBlock {
+            await registry.stopAndRemoveAllEngines()
+            withExtendedLifetime(container) {}
+        }
         var engines: [TransferEngine] = []
         for serverID in ["deleted", "kept"] {
             let record = TransferRecord(
@@ -162,13 +172,48 @@ final class OverwritePromptQueueTests: XCTestCase {
         if case .none = engines[0].auth {} else { XCTFail("The engine still holds its login") }
         XCTAssertEqual(engines[1].recent.count, 1)
         if case .password = engines[1].auth {} else { XCTFail("The other engine lost its login") }
-        // Background expiry must still reach the engines that are left.
-        engines[1].enqueueDownload(
-            remotePath: "/home/demo/notes/todo.md", to: directory.appendingPathComponent("\(UUID().uuidString).md")
-        )
-        XCTAssertEqual(engines[1].active.count, 1)
-        registry.livenessGuard.cancelAllActive()
-        XCTAssertTrue(engines[1].active.isEmpty)
+        // A real overwrite wait holds the first download in flight with a second one queued.
+        let kept = engines[1]
+        let existing = directory.appendingPathComponent("keep.md")
+        try Data("keep".utf8).write(to: existing)
+        kept.enqueueDownloads([
+            ("/home/demo/notes/todo.md", existing),
+            ("/home/demo/notes/todo.md", directory.appendingPathComponent("next.md")),
+        ])
+        try await waitUntil { registry.overwritePrompt?.path == existing.path }
+        let records = kept.active
+        XCTAssertEqual(records.map(\.state), [.running, .queued])
+        XCTAssertTrue(kept.isWorkerRunning)
+
+        registry.livenessGuard.expireBackgroundTask()
+
+        try await waitUntil { registry.overwritePrompt == nil }
+        XCTAssertFalse(kept.isWorkerRunning)
+        XCTAssertEqual(kept.active.map(\.id), records.map(\.id))
+        XCTAssertEqual(records.map(\.state), [.queued, .queued])
+        XCTAssertEqual(records.map(\.failureReason), ["backgroundExpired", nil])
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "keep")
+
+        // Both records are still present when the queue is resumed.
+        kept.startQueuedTransfers()
+        try await waitUntil { registry.overwritePrompt?.path == existing.path }
+        XCTAssertEqual(kept.active.map(\.id), records.map(\.id))
+    }
+
+    func testCancellingAllStillReachesTheQueueAfterAnotherEngineIsRemoved() async throws {
+        let fixture = try makeTwoServers()
+        fixture.registry.removeStoppedEngine(fixture.first)
+        try fixture.downloadOntoExisting(["running.md", "queued.md"], existing: ["running.md"], with: fixture.second)
+        try await waitUntil { fixture.registry.overwritePrompt?.path == fixture.path("running.md") }
+        let records = fixture.second.active
+        XCTAssertEqual(records.map(\.state), [.running, .queued])
+
+        fixture.registry.livenessGuard.cancelAllActive()
+
+        try await waitUntil { fixture.registry.overwritePrompt == nil }
+        XCTAssertFalse(fixture.second.isWorkerRunning)
+        XCTAssertTrue(fixture.second.active.isEmpty)
+        XCTAssertEqual(records.map(\.state), [.cancelled, .cancelled])
     }
 
     // MARK: - Cancelling one row
@@ -305,6 +350,7 @@ final class OverwritePromptQueueTests: XCTestCase {
     private struct TwoServers {
         let registry: TransferEngineRegistry
         let directory: URL
+        let remote: URL
         let container: ModelContainer
         let first: TransferEngine
         let second: TransferEngine
@@ -318,10 +364,10 @@ final class OverwritePromptQueueTests: XCTestCase {
                 try Data("keep".utf8).write(to: directory.appendingPathComponent(name))
             }
             for name in names {
-                try Data("new".utf8).write(to: DemoServer.homeURL.appendingPathComponent("prompts-\(directory.lastPathComponent)/\(name)"))
+                try Data("new".utf8).write(to: remote.appendingPathComponent(name))
             }
             engine.enqueueDownloads(names.map {
-                (remotePath: "\(DemoServer.remoteHome)/prompts-\(directory.lastPathComponent)/\($0)",
+                (remotePath: "\(DemoServer.remoteHome)/prompts/\($0)",
                  localFinal: directory.appendingPathComponent($0))
             })
         }
@@ -334,13 +380,15 @@ final class OverwritePromptQueueTests: XCTestCase {
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        DemoServer.prepareSandbox()
-        let remote = DemoServer.homeURL.appendingPathComponent("prompts-\(directory.lastPathComponent)", isDirectory: true)
+        let directory = try makeOwnedFolder()
+        let sandbox = DemoSandbox(rootURL: directory.appendingPathComponent("Demo", isDirectory: true))
+        try sandbox.prepare()
+        let remote = sandbox.homeURL.appendingPathComponent("prompts", isDirectory: true)
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
         let registry = TransferEngineRegistry()
         registry.downloadRoots = [directory]
+        registry.downloadStagingRoot = directory.appendingPathComponent("Staging")
+        registry.demoBackend = { _ in DemoTransferBackend(sandbox: sandbox) }
         let engines = ["first", "second"].map { name in
             registry.engine(
                 forServerID: "\(name)-\(directory.lastPathComponent)",
@@ -350,15 +398,11 @@ final class OverwritePromptQueueTests: XCTestCase {
             )
         }
         addTeardownBlock {
-            MainActor.assumeIsolated {
-                engines.forEach { $0.testTearDown() }
-                UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey)
-                try? FileManager.default.removeItem(at: directory)
-                try? FileManager.default.removeItem(at: remote)
-            }
+            await registry.stopAndRemoveAllEngines()
+            await MainActor.run { UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
         }
         return TwoServers(
-            registry: registry, directory: directory, container: container, first: engines[0], second: engines[1]
+            registry: registry, directory: directory, remote: remote, container: container, first: engines[0], second: engines[1]
         )
     }
 

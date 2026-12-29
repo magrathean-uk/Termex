@@ -105,7 +105,7 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertTrue(model.hasConfirmedMetadata)
     }
 
-    private func makeEngine() throws -> (TransferEngine, ModelContainer) {
+    private func makeEngine(in folder: URL) throws -> (TransferEngine, ModelContainer) {
         let container = try ModelContainer(
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
@@ -117,7 +117,10 @@ final class RemoteFileBrowserListingTests: XCTestCase {
             modelContext: container.mainContext,
             backendFactory: { _ in DemoTransferBackend() },
             livenessGuard: LivenessGuard(),
-            autoStart: false
+            autoStart: false,
+            downloadRoots: [folder],
+            downloadStagingRoot: folder.appendingPathComponent("DownloadStaging"),
+            uploadStagingRoot: folder.appendingPathComponent("UploadStaging")
         )
         return (engine, container)
     }
@@ -130,7 +133,7 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         let link = entry("l", in: "/srv", kind: .symlink)
         let odd = entry("o", in: "/srv", kind: .unknown)
         let backend = GatedListingBackend(listings: ["/srv": [folder, file, link, odd]])
-        let (engine, container) = try makeEngine()
+        let (engine, container) = try makeEngine(in: root)
         defer { engine.testTearDown(); _ = container }
         let model = RemoteFileBrowserViewModel(
             serverID: serverID, initialPath: "/srv", backend: backend,
@@ -148,13 +151,20 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertFalse(model.enqueueDownload(link))
         XCTAssertNotNil(model.errorMessage)
         XCTAssertEqual(engine.active.map(\.remotePath), ["/srv/d"])
+        let single = try XCTUnwrap(engine.active.first)
 
         // Batch path agrees: folder and file queued, link and unknown refused with reasons.
         let result = model.downloadSelection(matching: ["/srv/d", "/srv/f", "/srv/l", "/srv/o"])
         XCTAssertEqual(result.queuedPaths, ["/srv/d", "/srv/f"])
         XCTAssertEqual(result.failedPaths, ["/srv/l", "/srv/o"])
         XCTAssertNotNil(result.failureReasons["/srv/l"])
-        XCTAssertEqual(Set(engine.active.map(\.remotePath)), ["/srv/d", "/srv/f"])
+        let batch = engine.active.filter { $0.id != single.id }
+        XCTAssertEqual(engine.active.count, 3)
+        XCTAssertEqual(batch.map(\.remotePath), ["/srv/d", "/srv/f"])
+        XCTAssertEqual(batch.map(\.batchSize), [2, 2])
+        let batchID = try XCTUnwrap(batch.first?.batchID)
+        XCTAssertEqual(batch.map(\.batchID), [batchID, batchID])
+        XCTAssertNotEqual(batchID, single.batchID)
     }
 
     func testRenameDeleteAndCreateFolderOnCachedListingRefreshOrRefuse() async throws {
@@ -946,7 +956,7 @@ final class RemoteFileBrowserListingTests: XCTestCase {
             listings: ["/srv": [entry("a.zip", in: "/srv"), entry("link", in: "/srv", kind: .symlink)]],
             linkTargets: ["/srv/link": false]
         )
-        let (engine, container) = try makeEngine()
+        let (engine, container) = try makeEngine(in: root)
         defer { engine.testTearDown(); _ = container }
         let model = RemoteFileBrowserViewModel(
             serverID: serverID, initialPath: "/srv", backend: backend,

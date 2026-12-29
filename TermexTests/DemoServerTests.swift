@@ -365,6 +365,7 @@ final class DemoServerTests: XCTestCase {
 
         let record = try XCTUnwrap(engine.recent.first)
         XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
+        XCTAssertEqual(record.localPath, destination.path)
         XCTAssertEqual(try DemoServer.attributes(for: destination).size, 2 * 1024 * 1024)
     }
 
@@ -417,7 +418,7 @@ final class DemoServerTests: XCTestCase {
         let record = try XCTUnwrap(engine.recent.first, "active: \(engine.active.map { "\($0.state)" })")
         XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
         XCTAssertEqual(record.localPath, destination.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: record.localPath))
+        XCTAssertEqual(try Data(contentsOf: destination), try Data(contentsOf: sandbox.homeURL.appendingPathComponent("notes/todo.md")))
         XCTAssertEqual(try String(contentsOf: unrelated, encoding: .utf8), "keep")
         XCTAssertEqual(fileState(realFile), realFileBefore)
     }

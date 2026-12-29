@@ -5,18 +5,19 @@ import XCTest
 final class OverwritePolicyTests: XCTestCase {
     func testOverwriteWithoutApplyToAllReprompts() async {
         let policy = OverwritePolicy()
-        var calls = 0
-        policy.uiPresenter = { _, _, _ in
-            calls += 1
-            return .overwrite(applyToAll: false)
+        let batchID = UUID()
+        var asked: [String] = []
+        policy.uiPresenter = { path, _, _ in
+            asked.append(path)
+            return path == "/a" ? .overwrite(applyToAll: false) : .cancel
         }
 
-        let first = await policy.resolve(path: "/a", batchID: UUID(), batchSize: 3)
-        let second = await policy.resolve(path: "/b", batchID: UUID(), batchSize: 3)
+        let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
+        let second = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
 
         XCTAssertEqual(first, .overwrite)
-        XCTAssertEqual(second, .overwrite)
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(second, .cancel)
+        XCTAssertEqual(asked, ["/a", "/b"])
     }
 
     func testApplyToAllPersistsForBatchOnly() async {
