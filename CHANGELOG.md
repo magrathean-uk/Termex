@@ -163,6 +163,7 @@ release metadata, not here.
 - Port forwards added by hand survive a second drop, a stopped one stays in the list, and one that you changed or removed
   in the server settings is no longer replaced by the one from the SSH config.
 - Duplicate Server copies a server with its settings and password. Quick Connect accepts user names with an @ sign.
+- Going back while a server opens stops the search for it at once, so opening it again no longer shows an old result.
 - While App Lock is on, Siri and Shortcuts show only names. Turning App Lock off needs Face ID, Touch ID or your
   passcode, and VoiceOver can no longer read a sheet behind the lock.
 - A window that closed or went to the background while the device was locked no longer brings its sessions back when

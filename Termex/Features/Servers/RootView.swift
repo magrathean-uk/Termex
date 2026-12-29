@@ -1255,6 +1255,8 @@ struct RootView: View {
 
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
+            // The lookup that replaced this one owns the task and the request now.
+            guard !Task.isCancelled else { return }
 
             Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
             pendingAutoOpenTask = nil
@@ -1463,18 +1465,16 @@ private struct ServerRouteView: View {
             predicate: #Predicate { $0.id == serverID }
         )
 
-        for attempt in 0 ..< 20 {
-            if let resolved = try? modelContext.fetch(descriptor).first {
-                Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt)")
-                server = resolved
-                didExhaustLookup = false
-                return
-            }
-
-            try? await Task.sleep(nanoseconds: 100_000_000)
+        switch await ServerRouteLookup.run(fetch: { try? modelContext.fetch(descriptor).first }) {
+        case let .found(resolved, attempt):
+            Log.sessionDebug("server route resolved from fetch id=\(serverID.uuidString) attempt=\(attempt)")
+            server = resolved
+            didExhaustLookup = false
+        case .notFound:
+            Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
+            didExhaustLookup = true
+        case .cancelled:
+            Log.sessionDebug("server route lookup cancelled id=\(serverID.uuidString)")
         }
-
-        Log.sessionDebug("server route exhausted lookup id=\(serverID.uuidString)")
-        didExhaustLookup = true
     }
 }
