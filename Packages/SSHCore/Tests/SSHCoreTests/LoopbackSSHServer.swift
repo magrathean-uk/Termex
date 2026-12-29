@@ -52,6 +52,15 @@ final class LoopbackSSHServer: @unchecked Sendable {
     /// From now on the server receives nothing, like the far end of a dead path.
     func goSilent() { activity.goSilent() }
 
+    /// The ports that the server listens on for its clients.
+    var forwardedPorts: Set<Int> { activity.forwardedPorts }
+
+    /// From now on the server does what a client asks for its remote ports, but keeps the answers back.
+    func holdForwardAnswers() { activity.holdForwardAnswers() }
+
+    /// Sends the answers that were kept back, in the order of the requests.
+    func releaseForwardAnswers() { activity.releaseForwardAnswers() }
+
     private init(hostKey: NIOSSHPublicKey, group: MultiThreadedEventLoopGroup, listener: Channel, activity: LoopbackActivity) {
         self.hostKey = hostKey
         self.group = group
@@ -76,7 +85,7 @@ final class LoopbackSSHServer: @unchecked Sendable {
                     var configuration = SSHServerConfiguration(
                         hostKeys: [hostKey] + otherHostKeys,
                         userAuthDelegate: OnePassword(activity: activity),
-                        globalRequestDelegate: LoopbackListeners(),
+                        globalRequestDelegate: LoopbackListeners(activity: activity),
                         banner: banner.map { SSHServerConfiguration.UserAuthBanner(message: $0, languageTag: "") }
                     )
                     configuration.sendsBannerWithFirstAnswer = true
@@ -161,6 +170,9 @@ private final class LoopbackActivity: @unchecked Sendable {
     private var loginCount = 0
     private var startedCommands: [String] = []
     private var silent = false
+    private var openPorts: Set<Int> = []
+    /// Nil while answers go out at once.
+    private var heldAnswers: [@Sendable () -> Void]?
 
     var connections: Int { lock.withLock { acceptedConnections.count } }
     var newestConnection: Channel? { lock.withLock { acceptedConnections.last } }
@@ -172,6 +184,27 @@ private final class LoopbackActivity: @unchecked Sendable {
     func noteLogin() { lock.withLock { loginCount += 1 } }
     func noteCommand(_ command: String) { lock.withLock { startedCommands.append(command) } }
     func goSilent() { lock.withLock { silent = true } }
+
+    var forwardedPorts: Set<Int> { lock.withLock { openPorts } }
+    func notePort(_ port: Int, isOpen: Bool) {
+        lock.withLock { _ = isOpen ? openPorts.insert(port).inserted : openPorts.remove(port) != nil }
+    }
+    func holdForwardAnswers() { lock.withLock { heldAnswers = [] } }
+    func releaseForwardAnswers() {
+        let answers = lock.withLock {
+            defer { heldAnswers = nil }
+            return heldAnswers ?? []
+        }
+        answers.forEach { $0() }
+    }
+    /// Sends an answer now, or keeps it for `releaseForwardAnswers`.
+    func answer(_ send: @escaping @Sendable () -> Void) {
+        let isHeld = lock.withLock {
+            heldAnswers?.append(send)
+            return heldAnswers != nil
+        }
+        if !isHeld { send() }
+    }
 }
 
 private final class SilenceHandler: ChannelInboundHandler, @unchecked Sendable {
@@ -209,6 +242,9 @@ private final class OnePassword: NIOSSHServerUserAuthenticationDelegate, @unchec
 /// Listens for the client and forwards what connects to it. Event loop only.
 private final class LoopbackListeners: GlobalRequestDelegate, @unchecked Sendable {
     private var listeners: [Int: Channel] = [:]
+    private let activity: LoopbackActivity
+
+    init(activity: LoopbackActivity) { self.activity = activity }
 
     func tcpForwardingRequest(
         _ request: GlobalRequest.TCPForwardingRequest,
@@ -241,12 +277,17 @@ private final class LoopbackListeners: GlobalRequestDelegate, @unchecked Sendabl
                 .map { listener in
                     let bound = listener.localAddress?.port ?? port
                     self.listeners[bound] = listener
+                    self.activity.notePort(bound, isOpen: true)
                     return GlobalRequest.TCPForwardingResponse(boundPort: port == 0 ? bound : nil)
                 }
-                .cascade(to: promise)
+                .whenComplete { [activity] result in
+                    nonisolated(unsafe) let result = result
+                    activity.answer { promise.completeWith(result) }
+                }
         case .cancel(_, let port):
             listeners.removeValue(forKey: port)?.close(promise: nil)
-            promise.succeed(GlobalRequest.TCPForwardingResponse(boundPort: nil))
+            activity.notePort(port, isOpen: false)
+            activity.answer { promise.succeed(GlobalRequest.TCPForwardingResponse(boundPort: nil)) }
         }
     }
 }

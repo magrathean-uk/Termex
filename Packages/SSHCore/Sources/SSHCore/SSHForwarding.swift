@@ -71,6 +71,7 @@ actor SSHForwardManager {
     private var localServers: [UUID: PortForwardingServer] = [:]
     private var dynamicServers: [UUID: PortForwardingServer] = [:]
     private var remoteForwards: [UUID: RemoteForwardKey] = [:]
+    private static let stopAnswerTimeout: TimeInterval = 5
 
     init(connection: SSHConnection) {
         self.connection = connection
@@ -132,7 +133,7 @@ actor SSHForwardManager {
         return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: boundPort)
     }
 
-    func startRemoteForward(_ forward: SSHForward) async throws -> SSHForwardHandle {
+    func startRemoteForward(_ forward: SSHForward, answerWithin seconds: TimeInterval) async throws -> SSHForwardHandle {
         guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
             throw SSHForwardError.invalidTarget
         }
@@ -140,7 +141,8 @@ actor SSHForwardManager {
 
         let boundPort = try await connection.sendTCPForwardRequest(
             host: forward.bindAddress,
-            port: forward.bindPort
+            port: forward.bindPort,
+            answerWithin: seconds
         )
         let actualPort = boundPort ?? forward.bindPort
         let key = try await connection.registerRemoteForward(
@@ -154,6 +156,8 @@ actor SSHForwardManager {
         return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: actualPort)
     }
 
+    /// Nothing reaches the target of a remote forward from here on. The server is asked to close its listener
+    /// too, but a server that does not answer must not hold up the caller and the lease of the connection.
     func stopForward(_ handle: SSHForwardHandle) async {
         if let server = localServers.removeValue(forKey: handle.id) {
             await server.close()
@@ -165,7 +169,9 @@ actor SSHForwardManager {
         }
         if let key = remoteForwards.removeValue(forKey: handle.id) {
             await connection?.removeRemoteForward(key)
-            _ = try? await connection?.cancelTCPForwardRequest(host: key.host, port: key.port)
+            try? await connection?.cancelTCPForwardRequest(
+                host: key.host, port: key.port, answerWithin: Self.stopAnswerTimeout
+            )
         }
     }
 
@@ -216,6 +222,8 @@ actor SSHForwardManager {
 enum SSHForwardError: LocalizedError {
     case invalidTarget
     case socksInvalidRequest
+    /// Not `SSHCoreError.timeout`, which would send the request a second time. The connection may be fine.
+    case noAnswer
 
     var errorDescription: String? {
         switch self {
@@ -223,6 +231,8 @@ enum SSHForwardError: LocalizedError {
             return "Forward target host/port is required."
         case .socksInvalidRequest:
             return "Invalid SOCKS5 request."
+        case .noAnswer:
+            return "The server did not answer the request for a remote port."
         }
     }
 }

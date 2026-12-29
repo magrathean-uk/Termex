@@ -182,6 +182,8 @@ release metadata, not here.
 - The file picker for a key or certificate in a server form closes also when the file provider returns no file.
 - Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
 - Installing the shell integration again replaces an older version in place.
+- Starting or stopping a remote forward no longer waits for ever for a server that does not answer. A port that the server
+  opens after that is closed again.
 - Port forwards added by hand survive a second drop, a stopped one stays in the list, and one that you changed or removed
   in the server settings is no longer replaced by the one from the SSH config.
 - Refreshing Shared Servers no longer lets a late answer of the earlier search replace the new list or show its error.
