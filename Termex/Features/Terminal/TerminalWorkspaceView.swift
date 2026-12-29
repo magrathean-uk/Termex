@@ -113,8 +113,7 @@ struct TerminalWorkspaceView: View {
     /// The saved record behind a named workplace.
     private var savedWorkplace: Workplace? {
         guard isWorkplaceBacked, let workplaceID else { return nil }
-        let descriptor = FetchDescriptor<Workplace>(predicate: #Predicate { $0.id == workplaceID })
-        return try? modelContext.fetch(descriptor).first
+        return try? MissingMemberRemoval.savedWorkplace(workplaceID, in: modelContext)
     }
 
     /// The workplace name, or a plain title for the ad hoc workspace. Hosts are named in each pane header.
@@ -545,18 +544,18 @@ struct TerminalWorkspaceView: View {
 
     /// Removes an unavailable member from the layout and from the saved workplace.
     private func removeMissing(_ id: UUID) {
-        if let workplace = savedWorkplace {
-            workplace.serverIDs = WorkplaceMembers.removing(id, from: workplace.serverIDs)
-            do {
-                try modelContext.save()
-            } catch {
-                Log.general.error("Failed to update workplace: \(error.localizedDescription, privacy: .private)")
-                selectionError = "The workspace could not be updated. Try again."
-                return
-            }
+        do {
+            try MissingMemberRemoval.remove(
+                id,
+                workplaceID: isWorkplaceBacked ? workplaceID : nil,
+                paneIDs: &paneIDs,
+                temporaryPaneIDs: &temporaryPaneIDs,
+                context: modelContext
+            )
+        } catch {
+            Log.general.error("Failed to update workplace: \(error.localizedDescription, privacy: .private)")
+            selectionError = "The workspace could not be updated. Try again."
         }
-        temporaryPaneIDs.removeAll { $0 == id }
-        paneIDs = WorkplaceMembers.removing(id, from: paneIDs)
     }
 
     /// Re-focuses the saved pane once its terminal exists. Focus is best effort.
