@@ -75,8 +75,7 @@ struct EditServerView: View {
     @State private var username: String
     @State private var password: String
     @State private var errorMessage: String?
-    @State private var configHosts: [ResolvedHostConfig] = []
-    @State private var configError: String?
+    @State private var sshConfig = SSHConfigHostLoader()
     @State private var authMode: AuthMode
     @State private var selectedKeyIDs: Set<String>
     @State private var selectedCertificateIDs: Set<UUID>
@@ -441,7 +440,7 @@ struct EditServerView: View {
             }
             .onAppear {
                 if startingValues == nil { startingValues = formValues }
-                loadConfigHosts()
+                sshConfig.refresh()
                 // Only .missing: a Keychain that cannot answer right now may still hold the password.
                 if let passwordID = server?.passwordKeychainID {
                     isStoredPasswordMissing = SecureStoreAdapter.live.presenceStatus(passwordID) == .missing
@@ -476,7 +475,7 @@ struct EditServerView: View {
                     do {
                         // Names what the config changes for saved servers and what Termex does not use.
                         errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
-                        loadConfigHosts()
+                        sshConfig.refresh()
                     } catch {
                         errorMessage = UserFacingMessage.config(error)
                     }
@@ -551,15 +550,15 @@ struct EditServerView: View {
     /// Hidden while no SSH config is imported. One that cannot be read can be imported again here.
     @ViewBuilder
     private var sshConfigRow: some View {
-        if !configHosts.isEmpty {
+        if !sshConfig.hosts.isEmpty {
             NavigationLink("Fill from SSH Config") {
-                SSHConfigHostPicker(hosts: configHosts, onSelect: applyConfigHost)
+                SSHConfigHostPicker(hosts: sshConfig.hosts, onSelect: applyConfigHost)
             }
             .accessibilityIdentifier("editServer.sshConfig")
             Text("These values win over an imported SSH config. The config is used for the port while it is 22 here, for the address when the host is one of its aliases, and for the jump host when none is chosen.")
                 .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
-        } else if let configError {
+        } else if let configError = sshConfig.errorMessage {
             Text(configError)
                 .font(TermexDesign.Typography.caption)
                 .foregroundStyle(.secondary)
@@ -897,30 +896,6 @@ struct EditServerView: View {
             savedPasswordID: server?.passwordKeychainID,
             container: modelContext.container
         )
-    }
-
-    private func loadConfigHosts() {
-        Task {
-            do {
-                // Ensure IO happens off main thread
-                let hosts = try await Task.detached(priority: .userInitiated) {
-                    try ConfigStore.resolveHosts()
-                }.value
-
-                await MainActor.run {
-                    configHosts = hosts
-                    configError = nil
-                }
-            } catch ConfigStoreError.missingBookmark {
-                configHosts = []
-                configError = nil
-            } catch {
-                await MainActor.run {
-                    configHosts = []
-                    configError = UserFacingMessage.config(error)
-                }
-            }
-        }
     }
 
     private func applyConfigHost(_ host: ResolvedHostConfig) {

@@ -125,8 +125,7 @@ struct OnboardingView: View {
     @State private var jumpSelectedCertificateIDs: Set<UUID> = []
     @State private var jumpIdentitiesOnly = false
 
-    @State private var configHosts: [ResolvedHostConfig] = []
-    @State private var configError: String?
+    @State private var sshConfig = SSHConfigHostLoader()
     @State private var didLoadConfigHosts = false
 
     @State private var activeDocumentImport: OnboardingDocumentImportRequest?
@@ -238,7 +237,7 @@ struct OnboardingView: View {
                 do {
                     // Names what the config changes for saved servers and what Termex does not use.
                     errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
-                    loadConfigHosts()
+                    sshConfig.refresh()
                 } catch {
                     errorMessage = UserFacingMessage.config(error)
                 }
@@ -440,7 +439,7 @@ struct OnboardingView: View {
         .onAppear {
             if !didLoadConfigHosts {
                 didLoadConfigHosts = true
-                loadConfigHosts()
+                sshConfig.refresh()
             }
         }
     }
@@ -705,8 +704,8 @@ struct OnboardingView: View {
 
     @ViewBuilder
     private var sshConfigContent: some View {
-        if !configHosts.isEmpty {
-            ForEach(configHosts) { host in
+        if !sshConfig.hosts.isEmpty {
+            ForEach(sshConfig.hosts) { host in
                 Button {
                     applyConfigHost(host)
                 } label: {
@@ -724,7 +723,7 @@ struct OnboardingView: View {
                     }
                 }
             }
-        } else if let configError {
+        } else if let configError = sshConfig.errorMessage {
             OnboardingInlineNotice(text: configError, kind: .info)
         } else {
             Text("Import or refresh your SSH config to fill this form.")
@@ -733,7 +732,7 @@ struct OnboardingView: View {
         }
 
         Button {
-            loadConfigHosts()
+            sshConfig.refresh()
         } label: {
             Label("Refresh", systemImage: "arrow.clockwise")
         }
@@ -1361,30 +1360,6 @@ struct OnboardingView: View {
         )
     }
 
-    private func loadConfigHosts() {
-        Task {
-            do {
-                let hosts = try await Task.detached(priority: .userInitiated) {
-                    try ConfigStore.resolveHosts()
-                }.value
-
-                await MainActor.run {
-                    configHosts = hosts
-                    configError = nil
-                }
-            } catch ConfigStoreError.missingBookmark {
-                // Nothing is imported yet, which needs no attention.
-                configHosts = []
-                configError = nil
-            } catch {
-                await MainActor.run {
-                    configHosts = []
-                    configError = UserFacingMessage.config(error)
-                }
-            }
-        }
-    }
-
     private func applyConfigHost(_ host: ResolvedHostConfig) {
         let result = configImport.apply(
             host,
@@ -1576,10 +1551,10 @@ struct OnboardingView: View {
     }
 
     private var sshConfigSummary: String {
-        if !configHosts.isEmpty {
-            return "\(TermexDesign.plural(configHosts.count, "host")) found"
+        if !sshConfig.hosts.isEmpty {
+            return "\(TermexDesign.plural(sshConfig.hosts.count, "host")) found"
         }
-        if configError != nil {
+        if sshConfig.errorMessage != nil {
             return "Needs attention"
         }
         return "Optional"
