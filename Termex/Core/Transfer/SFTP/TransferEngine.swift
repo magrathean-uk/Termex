@@ -322,7 +322,8 @@ final class TransferEngine {
     /// only, except for the consent to overwrite, which `memos` keeps as well.
     private struct RunMemory {
         /// The server that the user chose it for; nil for a record from an
-        /// earlier launch, which belongs to the server that the engine has.
+        /// earlier launch that belongs to the server of the engine. `memos`
+        /// keeps it as well while the engine has another server.
         var server: String?
         /// The user chose Overwrite for this record's target.
         var overwriteConsented = false
@@ -341,7 +342,7 @@ final class TransferEngine {
     }
     private var runMemory: [UUID: RunMemory] = [:]
     /// Deleted records whose deletion is not saved yet. After a relaunch they
-    /// can be back, so their demo marks stay until then.
+    /// can be back, so what `memos` says about them stays until then.
     private var unsavedDeletions: Set<UUID> = []
 
     nonisolated static let liveBackend: TransferBackendFactory = { LiveTransferBackend(context: $0) }
@@ -494,7 +495,9 @@ final class TransferEngine {
     /// The user chose this transfer for the newest server, also while a
     /// running transfer still holds the connection to an earlier one.
     private func noteServer(of record: TransferRecord) {
-        runMemory[record.id, default: RunMemory()].server = Self.serverKey(pendingConnection?.host ?? host)
+        let chosen = Self.serverKey(pendingConnection?.host ?? host)
+        runMemory[record.id, default: RunMemory()].server = chosen
+        memos.rememberChosenServer(chosen == Self.serverKey(host) ? nil : chosen, for: record.id)
     }
 
     /// One account on one machine.
@@ -1635,6 +1638,9 @@ final class TransferEngine {
             if memos.hasOverwriteConsent(for: record.id) {
                 runMemory[record.id, default: RunMemory()].overwriteConsented = true
             }
+            if let server = memos.chosenServer(for: record.id) {
+                runMemory[record.id, default: RunMemory()].server = server
+            }
         }
         active = records
             .filter(\.state.isUnfinished)
@@ -1658,6 +1664,8 @@ final class TransferEngine {
         recent = records
             .filter { !$0.state.isUnfinished }
             .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
+        // The app closed before the engine changed to the server that these were chosen for.
+        stopTransfers(notMeantFor: Self.serverKey(host))
         pruneRecent()
         updateLivenessCount()
     }
@@ -1698,12 +1706,11 @@ final class TransferEngine {
         guard let records = try? modelContext.fetch(FetchDescriptor<TransferRecord>()) else { return }
         // Matched by the id in the file name: the path in a record can still
         // name the app container of an earlier installation.
-        let neededIDs = Set(records.filter(Self.mayNeedPartial).map(\.id))
         // From the store as well: a record whose deletion could not be saved is
         // missing in this context only.
-        if let saved = try? ModelContext(modelContext.container).fetch(FetchDescriptor<TransferRecord>()) {
-            memos.keepNotes(of: Set((records + saved).map(\.id)))
-        }
+        guard let saved = try? ModelContext(modelContext.container).fetch(FetchDescriptor<TransferRecord>()) else { return }
+        let neededIDs = Set((records + saved).filter(Self.mayNeedPartial).map(\.id))
+        memos.keepNotes(of: Set((records + saved).map(\.id)))
         var abandoned: [URL] = []
         // Nothing is staged in the present downloads folder, so all of it is the user's.
         for root in downloadRoots.dropFirst() + [downloadStagingRoot] {
@@ -1742,7 +1749,10 @@ final class TransferEngine {
     private func save() -> Bool {
         do {
             try saveContext(modelContext)
-            unsavedDeletions.forEach(memos.forgetDemoTransfer)
+            for id in unsavedDeletions {
+                memos.forgetDemoTransfer(id)
+                memos.rememberChosenServer(nil, for: id)
+            }
             unsavedDeletions = []
             return true
         } catch {

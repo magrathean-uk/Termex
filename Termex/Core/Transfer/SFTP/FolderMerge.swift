@@ -16,14 +16,21 @@ struct FolderRestoreError: Error, CustomStringConvertible {
     let folder: String
     /// Where earlier files are that did not get their old place back.
     let savedElsewhere: [URL]
+    /// Names of earlier files that could be saved nowhere.
+    var unsaved: [String] = []
 
     var description: String {
-        let start = "“\(folder)” was replaced only in part and could not be put back completely."
-        guard !savedElsewhere.isEmpty else { return start }
-        let names = savedElsewhere
-            .map { "“\($0.deletingLastPathComponent().lastPathComponent)/\($0.lastPathComponent)”" }
-            .joined(separator: ", ")
-        return "\(start) Earlier files were kept as \(names)."
+        var sentences = ["“\(folder)” was replaced only in part and could not be put back completely."]
+        if !savedElsewhere.isEmpty {
+            let names = savedElsewhere
+                .map { "“\($0.deletingLastPathComponent().lastPathComponent)/\($0.lastPathComponent)”" }
+                .joined(separator: ", ")
+            sentences.append("Earlier files were kept as \(names).")
+        }
+        if !unsaved.isEmpty {
+            sentences.append("Earlier files that could not be saved: \(unsaved.map { "“\($0)”" }.joined(separator: ", ")).")
+        }
+        return sentences.joined(separator: " ")
     }
 }
 
@@ -91,6 +98,7 @@ enum FolderMerge {
     static func undo(_ moves: [Move], in destination: URL) throws {
         var isComplete = true
         var savedElsewhere: [URL] = []
+        var unsaved: [String] = []
         for move in moves.reversed() {
             guard move.isExchange else {
                 do {
@@ -98,20 +106,31 @@ enum FolderMerge {
                         temporaryLocalURL: move.target, localURL: move.staged, overwrite: false
                     )
                 } catch {
-                    isComplete = false
+                    // Without the new file the folder is as it was here.
+                    let isGone = (try? FileManager.default.attributesOfItem(atPath: move.target.path)) == nil
+                    isComplete = isComplete && isGone
                 }
                 continue
             }
             if (try? exchange(move.staged, move.target)) != nil { continue }
-            let beside = destination.deletingLastPathComponent().appendingPathComponent(move.target.lastPathComponent)
+            let parent = destination.deletingLastPathComponent()
+            // The user can have moved or deleted even that one.
+            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            let beside = parent.appendingPathComponent(move.target.lastPathComponent)
             let saved = (try? TransferEngine.publish(move.staged, to: move.target, overwrite: false))
                 ?? (try? TransferEngine.publish(move.staged, to: beside, overwrite: false))
             if saved == move.target { continue }
             isComplete = false
-            if let saved { savedElsewhere.append(saved) }
+            if let saved {
+                savedElsewhere.append(saved)
+            } else {
+                unsaved.append(move.target.lastPathComponent)
+            }
         }
         guard isComplete else {
-            throw FolderRestoreError(folder: destination.lastPathComponent, savedElsewhere: savedElsewhere)
+            throw FolderRestoreError(
+                folder: destination.lastPathComponent, savedElsewhere: savedElsewhere, unsaved: unsaved
+            )
         }
     }
 

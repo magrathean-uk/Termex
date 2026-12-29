@@ -462,6 +462,31 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: usersOwn.path))
     }
 
+    func testPartialDownloadStaysWhileTheDeletionOfItsRecordIsNotSaved() async throws {
+        let harness = try makeHarness(autoStart: false)
+        let context = harness.container.mainContext
+        context.autosaveEnabled = false
+        let record = TransferRecord(
+            serverID: "elsewhere", kind: .download, localPath: "/a", remotePath: "/a", bytesTotal: 9
+        )
+        record.state = .resumable
+        let id = record.id
+        context.insert(record)
+        try context.save()
+        context.delete(record)
+        try FileManager.default.createDirectory(at: harness.stagingRoot, withIntermediateDirectories: true)
+        let needed = harness.stagingRoot.appendingPathComponent(".termex-tmp-\(id.uuidString)")
+        let abandoned = harness.stagingRoot.appendingPathComponent(".termex-tmp-\(UUID().uuidString)")
+        try Data("abc".utf8).write(to: needed)
+        try Data("abc".utf8).write(to: abandoned)
+
+        harness.engine.removeAbandonedPartialDownloads()
+        try await harness.waitUntil { !FileManager.default.fileExists(atPath: abandoned.path) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: needed.path))
+    }
+
     func testProgressBeyondInt64DoesNotTrap() async throws {
         let harness = try makeHarness()
         harness.backend.reportedUploadSize = UInt64.max
@@ -2448,6 +2473,39 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(Set(harness.backendHosts.names), ["example.com"])
     }
 
+    func testTransferChosenForAnotherServerStopsAfterARelaunch() async throws {
+        let harness = try makeHarness()
+        harness.container.mainContext.autosaveEnabled = false
+        harness.backend.hold("upload:/remote/running.txt")
+        defer { harness.backend.release("upload:/remote/running.txt") }
+        let running = try harness.makeLocalFile(named: "running.txt", contents: "abcdef")
+        harness.engine.enqueueUpload(localFiles: [running], to: "/remote")
+        try await harness.backend.waitUntilReached("upload:/remote/running.txt")
+        harness.updateHost("192.0.2.7")
+        harness.engine.enqueueDownload(
+            remotePath: "/remote/chosen.bin", to: harness.directory.appendingPathComponent("chosen.bin")
+        )
+        harness.updateHost("example.com")
+
+        // The app closes here, and the next launch still finds the first server.
+        for hostname in ["example.com", "192.0.2.7"] {
+            let engine = makeEngine(
+                harness, serverID: "server-1", hostname: hostname, context: ModelContext(harness.container),
+                saveSwitch: failingSaves(), downloadRoots: [harness.directory]
+            )
+            defer { engine.testTearDown() }
+            let chosen = try XCTUnwrap((engine.active + engine.recent).first { $0.remotePath == "/remote/chosen.bin" })
+            XCTAssertEqual(chosen.state, hostname == "example.com" ? .failed : .queued)
+        }
+    }
+
+    /// Lets one store be loaded twice, because nothing is written to it.
+    private func failingSaves() -> SaveSwitch {
+        let saveSwitch = SaveSwitch()
+        saveSwitch.fails = true
+        return saveSwitch
+    }
+
     func testNewLoginForTheSameServerLeavesPausedTransfersAlone() throws {
         let harness = try makeHarness(autoStart: false)
         let local = try harness.makeLocalFile(named: "same-server.txt", contents: "abcdef")
@@ -2674,18 +2732,21 @@ final class TransferEngineTests: XCTestCase {
     private func makeEngine(
         _ harness: EngineHarness,
         serverID: String,
+        hostname: String = "example.com",
         isDemo: Bool = false,
         context: ModelContext? = nil,
-        saveSwitch: SaveSwitch = SaveSwitch()
+        saveSwitch: SaveSwitch = SaveSwitch(),
+        downloadRoots: [URL] = TransferEngine.defaultDownloadRoots
     ) -> TransferEngine {
         let backend = harness.backend
         return TransferEngine(
             serverID: serverID,
-            host: SSHHost(hostname: "example.com", username: "user"),
+            host: SSHHost(hostname: hostname, username: "user"),
             auth: .none,
             modelContext: context ?? harness.container.mainContext,
             backendFactory: { _ in backend },
             livenessGuard: LivenessGuard(),
+            downloadRoots: downloadRoots,
             isDemo: isDemo,
             defaults: harness.defaults,
             saveContext: { context in

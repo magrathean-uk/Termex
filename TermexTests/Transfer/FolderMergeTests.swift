@@ -57,6 +57,26 @@ final class FolderMergeTests: XCTestCase {
         XCTAssertEqual(try read(root.appendingPathComponent("behind")), "elsewhere")
     }
 
+    func testAddedFileThatIsGoneAlreadyNeedsNoUndoing() {
+        let added = FolderMerge.Move(
+            staged: staged.appendingPathComponent("a.txt"), target: folder.appendingPathComponent("a.txt"), isExchange: false
+        )
+        XCTAssertNoThrow(try FolderMerge.undo([added], in: folder))
+    }
+
+    func testOriginalIsSavedWhenTheFolderAroundTheDestinationIsGone() throws {
+        let destination = root.appendingPathComponent("Downloads/folder")
+        let move = FolderMerge.Move(
+            staged: staged.appendingPathComponent("a.txt"), target: destination.appendingPathComponent("a.txt"), isExchange: true
+        )
+        try write("original", to: move.staged)
+        XCTAssertThrowsError(try FolderMerge.undo([move], in: destination)) { error in
+            XCTAssertEqual((error as? FolderRestoreError)?.savedElsewhere.count, 1)
+            XCTAssertEqual((error as? FolderRestoreError)?.unsaved, [])
+        }
+        XCTAssertEqual(try read(root.appendingPathComponent("Downloads/a.txt")), "original")
+    }
+
     /// The user can move or delete things in the Files app during a merge.
     func testOriginalWhosePlaceIsGoneIsNeverLost() throws {
         let inPlace = FolderMerge.Move(
