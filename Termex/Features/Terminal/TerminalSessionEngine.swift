@@ -315,6 +315,8 @@ final class TerminalSessionEngine {
     private let trustProgress: KnownHostsTrustProgressAdapter
     private let hasSavedTmuxSession: (UUID) -> Bool
     private let localSessionFactory: @Sendable (String) -> any TerminalTransportSession
+    /// Builds what tmux starts with from the commands that can run. The last value says whether the terminal is UTF-8.
+    private let makeTmuxSessionConfig: (ServerProfile, [String], Bool) -> TmuxSessionConfig
     /// Passwords typed after a refused login, each for the one server that refused it. They serve
     /// the reconnects of this session too, until the user disconnects or the server refuses them.
     private var typedPasswords = TypedPasswords()
@@ -386,6 +388,9 @@ final class TerminalSessionEngine {
         },
         localSessionFactory: @escaping @Sendable (String) -> any TerminalTransportSession = { username in
             LocalTerminalTransportSession(username: username)
+        },
+        makeTmuxSessionConfig: @escaping (ServerProfile, [String], Bool) -> TmuxSessionConfig = {
+            $0.tmuxSessionConfig(startupCommands: $1, terminalIsUTF8: $2)
         }
     ) {
         self.server = server
@@ -396,6 +401,7 @@ final class TerminalSessionEngine {
         self.trustProgress = trustProgress
         self.hasSavedTmuxSession = hasSavedTmuxSession
         self.localSessionFactory = localSessionFactory
+        self.makeTmuxSessionConfig = makeTmuxSessionConfig
         self.connectionReport = ConnectionReport(serverName: server.displayName)
     }
     
@@ -650,8 +656,6 @@ final class TerminalSessionEngine {
                     )
                 }
 
-                let tmuxConfig = self.startupTmuxConfig(textEncoding: runtimeSettings.textEncoding)
-
                 try Task.checkCancellation()
                 await MainActor.run {
                     self.cachedHost = host
@@ -674,6 +678,11 @@ final class TerminalSessionEngine {
                 )
                 let termSize = await MainActor.run { self.terminalController.terminalSize }
                 let shouldUsePersistentTmux = self.server.usePersistentTmux && !self.bypassPersistentTmuxForNextConnect
+                let tmuxConfig = shouldUsePersistentTmux
+                    ? self.makeTmuxSessionConfig(
+                        self.server, self.runnableStartupCommands, runtimeSettings.textEncoding == .utf8
+                    )
+                    : nil
                 let tmuxLoader = shouldUsePersistentTmux && !self.serverIgnoresTerminalCommand
                     ? TmuxSessionPlan.loaderCommand
                     : nil
@@ -740,7 +749,7 @@ final class TerminalSessionEngine {
                         self.feedTerminal(terminalOutput(forBanner: banner))
                     }
                     self.startStallWatchdog()
-                    if shouldUsePersistentTmux {
+                    if let tmuxConfig {
                         // A session the app already attached to must never be replaced silently,
                         // and one it never attached to cannot have ended. How this connection
                         // was started, by hand or by resume, says nothing about either.
@@ -1242,13 +1251,6 @@ final class TerminalSessionEngine {
         startupInput(environment: server.environmentVariables, commands: runnableStartupCommands)
     }
 
-    private func startupTmuxConfig(textEncoding: TerminalTextEncoding) -> TmuxSessionConfig {
-        var config = server.tmuxSessionConfig
-        config.startupCommand = StartupCommandPlan.joinCommands(runnableStartupCommands)
-        config.terminalIsUTF8 = textEncoding == .utf8
-        return config
-    }
-
     /// Startup runs unattended, so nobody can fill in a snippet's `{{placeholder}}`: such a snippet is
     /// left out rather than sent with its braces. The typed startup command goes out as written.
     private var runnableStartupCommands: [String] {
@@ -1636,7 +1638,8 @@ final class TerminalSessionEngine {
                 // Without a probe, output is the only sign of life there is.
                 if self.receivedOutputDuringCheck { self.clearQueuedReconnect() }
                 self.confirmConnection(evidence: "This transport has no probe of its own; relying on its own state.")
-                await self.transport.probeConnections()
+                // A shell on this device uses none of the SSH connections.
+                if self.activeConnectionTransport != .local { await self.transport.probeConnections() }
             case .some(false):
                 self.failConnectionCheck(session: checkedSession, container: container)
             }
@@ -1704,19 +1707,15 @@ final class TerminalSessionEngine {
         Task { await failedSession.close() }
     }
 
-    func networkPathDidChange() {
-        guard isConnected else { return }
+    /// Returns whether the shared SSH connections have to be probed. The session store does that once
+    /// for all its sessions, because a probe goes to every open connection.
+    func networkPathDidChange() -> Bool {
+        guard isConnected else { return false }
         let type = NetworkMonitor.shared.connectionType
         let message = "Network path changed while connected: \(type)"
         recordEvent(kind: "network.path.changed", message: message)
         Log.sshInfo(message, serverID: server.id)
-        guard !isDemoModeEnabled, !userInitiatedDisconnect else { return }
-        // A BSD socket can't migrate interfaces. Probe immediately: a dead
-        // path closes the channel within seconds, and the existing
-        // disconnect → auto-resume → tmux-reattach machinery takes over.
-        Task { [transport] in
-            await transport.probeConnections()
-        }
+        return !isDemoModeEnabled && !userInitiatedDisconnect && activeConnectionTransport != .local
     }
 
     // MARK: - Port Forwarding

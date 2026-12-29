@@ -566,12 +566,63 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertFalse(shownAgain)
     }
 
+    // MARK: - Network changes
+
+    func testOneNetworkChangeProbesTheSharedConnectionsOnce() async throws {
+        let probes = ProbeCounter()
+        let store = makeStore(probes: probes)
+        let context = ModelContext(try makeContainer())
+        for isLocal in [false, false, false, false, true] {
+            let viewModel = try XCTUnwrap(store.viewModel(for: makeServer(in: context, local: isLocal)))
+            viewModel.connect(using: context)
+            let connected = await eventually { viewModel.connectionPhase == .connected }
+            XCTAssertTrue(connected)
+        }
+
+        let change = UUID()
+        store.networkPathDidChange(id: change)
+        // A second window reports the same change.
+        store.networkPathDidChange(id: change)
+        let probed = await eventually { probes.count > 0 }
+        XCTAssertTrue(probed)
+        let probedAgain = await eventually(timeout: 0.3) { probes.count > 1 }
+        XCTAssertFalse(probedAgain, "every probe visits all open connections, so one is enough")
+
+        store.networkPathDidChange(id: UUID())
+        let probedForTheNextChange = await eventually { probes.count == 2 }
+        XCTAssertTrue(probedForTheNextChange)
+        for id in store.sessionServerIDs { store.remove(serverID: id) }
+    }
+
+    func testLocalSessionsProbeNoSSHConnection() async throws {
+        let probes = ProbeCounter()
+        let store = makeStore(probes: probes)
+        let context = ModelContext(try makeContainer())
+        let server = try makeServer(in: context, local: true)
+        let viewModel = try XCTUnwrap(store.viewModel(for: server))
+        store.noteSceneActive("A")
+        _ = store.claimSurface(for: server.id, scene: "A", using: context)
+        viewModel.connect(using: context)
+
+        store.networkPathDidChange(id: UUID())
+        // The check after a return falls back to the state of the session itself.
+        store.sceneDidEnterBackground("A")
+        store.sceneDidBecomeActive("A", using: context)
+        let resumed = await eventually { viewModel.connectionPhase == .connected }
+        XCTAssertTrue(resumed)
+
+        let probed = await eventually(timeout: 0.3) { probes.count > 0 }
+        XCTAssertFalse(probed)
+        store.remove(serverID: server.id)
+    }
+
     // MARK: - Helpers
 
     private func makeStore(
         defaults: MemoryDefaults = MemoryDefaults(),
         driver: StubDriver = StubDriver(),
-        protectedData: ProtectedData = ProtectedData()
+        protectedData: ProtectedData = ProtectedData(),
+        probes: ProbeCounter = ProbeCounter()
     ) -> SessionStore {
         SessionStore(
             defaults: defaults.adapter,
@@ -587,7 +638,8 @@ final class SessionStoreTests: XCTestCase {
                             startForward: { _, _, _, _, _, _, _, _ in throw StubFailure() },
                             stopForward: { _, _ in },
                             checkForward: { _, _ in false },
-                            setNetworkPolicy: { _ in }
+                            setNetworkPolicy: { _ in },
+                            probeConnections: { probes.add() }
                         ),
                         transportRegistry: TerminalTransportRegistry(sshDriver: AnyTerminalTransportDriver(driver)),
                         secureStore: SecureStoreAdapter(
@@ -599,7 +651,8 @@ final class SessionStoreTests: XCTestCase {
                         localSessionFactory: { _ in StubSession() }
                     )
                 )
-            }
+            },
+            probeConnections: { probes.add() }
         )
     }
 
@@ -743,6 +796,13 @@ private final class MemoryDefaults: @unchecked Sendable {
     }
 
     var resumeTarget: ResumeTarget? { SessionResumeStore.load(defaults: adapter) }
+}
+
+private final class ProbeCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var probes = 0
+    var count: Int { lock.withLock { probes } }
+    func add() { lock.withLock { probes += 1 } }
 }
 
 private final class StubDriver: TerminalTransportDriver, @unchecked Sendable {

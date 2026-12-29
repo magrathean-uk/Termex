@@ -138,7 +138,7 @@ final class TerminalSessionViewModel {
         engine.networkDidRestore(using: modelContext)
     }
 
-    func networkPathDidChange() {
+    func networkPathDidChange() -> Bool {
         engine.networkPathDidChange()
     }
 
