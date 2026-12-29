@@ -151,6 +151,8 @@ release metadata, not here.
   upload counted as complete.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
+- Files no longer deletes an item that has changed between file, folder and link since the saved list you see was made.
+  It shows the new item and asks you to delete it again.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
   keeps growing can be downloaded.
 - Retry on a failed transfer asks again before it replaces a file, also after Replace All. Only a transfer that stopped
