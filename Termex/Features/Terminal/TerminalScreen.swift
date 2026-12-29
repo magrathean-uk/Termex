@@ -377,7 +377,7 @@ struct TerminalSessionScreen: View {
                 }
             }
         }
-        .sheet(item: $uploadCoordinator.prompt) { prompt in
+        .sheet(item: uploadCoordinator.promptBinding) { prompt in
             PreTransferWarningSheet(
                 prompt: prompt,
                 onConfirm: { dontShowAgain, folder in

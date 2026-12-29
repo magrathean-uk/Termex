@@ -160,6 +160,31 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         XCTAssertFalse(defaults.bool(forKey: UploadPickerCoordinator.hideLargeTransferWarningKey))
     }
 
+    func testSheetDismissalDropsThePromptAndPendingEngineLikeCancel() {
+        for dismissInteractively in [true, false] {
+            let sut = coordinator(sizes: ["a": 60 * mib])
+            var engine: FakeUploadEngine? = FakeUploadEngine()
+            weak var retainedEngine = engine
+            XCTAssertEqual(
+                sut.submit(urls: urls("a"), engine: engine!, destination: .folder("/srv")),
+                .awaitingConfirmation
+            )
+            engine = nil
+            XCTAssertNotNil(retainedEngine)
+
+            if dismissInteractively {
+                sut.promptBinding.wrappedValue = nil
+            } else {
+                sut.cancel()
+            }
+
+            XCTAssertNil(sut.prompt)
+            XCTAssertNil(retainedEngine)
+            XCTAssertNil(sut.confirm(dontShowAgain: true))
+            XCTAssertFalse(defaults.bool(forKey: UploadPickerCoordinator.hideLargeTransferWarningKey))
+        }
+    }
+
     func testDontShowAgainSuppressesWarningForEveryRoute() {
         let engine = FakeUploadEngine()
         let terminalRoute = coordinator(sizes: ["a": 60 * mib])

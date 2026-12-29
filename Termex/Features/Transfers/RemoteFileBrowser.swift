@@ -1159,10 +1159,7 @@ struct RemoteFileBrowserSheet: View {
             }
             .navigationTitle("Files")
             .screenTitleStyle()
-            .sheet(item: Binding(
-                get: { viewModel.uploadCoordinator.prompt },
-                set: { if $0 == nil { viewModel.uploadCoordinator.cancel() } }
-            )) { prompt in
+            .sheet(item: viewModel.uploadCoordinator.promptBinding) { prompt in
                 PreTransferWarningSheet(
                     prompt: prompt,
                     onConfirm: { dontShowAgain, folder in

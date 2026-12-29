@@ -212,6 +212,7 @@ release metadata, not here.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane. Termex says when the chosen files cannot be read from their provider, and a new choice or leaving the
   terminal drops an earlier one that still waits for its folder.
+- Dismissing the upload confirmation with a swipe cancels the pending batch.
 - Replacing a downloaded folder no longer mixes old and new files when it is interrupted or when a file cannot be
   replaced. Transfers lists unfinished and failed transfers of servers that are not connected, and excludes demo
   transfers whose removal could not be saved.

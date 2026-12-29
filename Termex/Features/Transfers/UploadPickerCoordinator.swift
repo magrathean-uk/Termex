@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// Where a batch will land, as known when the batch was prepared.
 enum UploadDestination: Equatable {
@@ -110,7 +111,12 @@ final class UploadPickerCoordinator {
     static let hideLargeTransferWarningKey = "TermexHideLargeTransferWarning"
     static let largeTransferThreshold: Int64 = 50 * 1024 * 1024
 
-    var prompt: UploadPrompt?
+    private(set) var prompt: UploadPrompt?
+
+    /// A swipe dismissal drops the pending engine as well as the visible prompt.
+    var promptBinding: Binding<UploadPrompt?> {
+        Binding(get: { self.prompt }, set: { if $0 == nil { self.cancel() } })
+    }
 
     @ObservationIgnored private var pendingEngine: (any UploadEnqueuing)?
     @ObservationIgnored private let defaults: UserDefaults
