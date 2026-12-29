@@ -41,8 +41,8 @@
     },
     "release-scripts": {
       "host": "mac",
-      "cmd": "./scripts/test_release_dispatch.sh && ./scripts/test_release_paths.sh && ./scripts/test_app_store_metadata.py",
-      "reason": "zsh scripts wrap xcodebuild and the signing flow; need build-env.sh"
+      "cmd": "./scripts/test_release_dispatch.sh && ./scripts/test_app_store_metadata.py",
+      "reason": "zsh scripts wrap xcodebuild and the signing flow; need build-env.sh. test_release_dispatch.sh also runs test_release_paths.sh"
     }
   }
 }

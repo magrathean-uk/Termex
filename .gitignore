@@ -1,9 +1,4 @@
-# macOS
-.DS_Store
-
 # Xcode
-DerivedData/
-build/
 .xcode_tmp/
 .xcode_spm/
 *.xcuserdatad/
@@ -24,13 +19,6 @@ xcuserdata/
 *.app
 *.xcarchive
 
-# SwiftPM
-.build/
-.swiftpm/
-
-# Logs
-*.log
-
 # Local artifacts
 /build-env.sh
 build_err.log
@@ -44,7 +32,6 @@ scr/
 
 # Editor
 /.vscode/mcp.json
-*.swp
 *~
 *.bak
 # codex-shared-ignore
