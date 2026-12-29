@@ -974,19 +974,26 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
     }
 
-    func testArchiveExportHoldsTheOlderOfTwoKeysForOneEndpoint() {
-        let newer = KnownHostRecord(
+    func testArchiveExportHoldsTheOlderOfTwoKeysForOneEndpoint() throws {
+        let context = ModelContext(try makeContainer())
+        context.insert(KnownHostRecord(
             hostname: "example.com", port: 22, keyFingerprint: "SHA256:newer", keyType: "ssh-ed25519",
             createdAt: Date(timeIntervalSince1970: 2_000)
-        )
-        let older = KnownHostRecord(
+        ))
+        context.insert(KnownHostRecord(
             hostname: "Example.com", port: 22, keyFingerprint: "SHA256:older", keyType: "ssh-ed25519",
             createdAt: Date(timeIntervalSince1970: 1_000)
-        )
+        ))
+        try context.save()
 
-        XCTAssertEqual(
-            TermexArchiveRestorePolicy().exportKnownHosts([newer, older]).map(\.keyFingerprint), ["SHA256:older"]
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: context, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter
         )
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+
+        let export = try ArchiveImportFixture.readExport(from: archiveURL, password: "archive-secret")
+        let knownHosts = try XCTUnwrap(export.payload["knownHosts"] as? [[String: Any]])
+        XCTAssertEqual(knownHosts.map { $0["keyFingerprint"] as? String }, ["SHA256:older"])
     }
 
     func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {
