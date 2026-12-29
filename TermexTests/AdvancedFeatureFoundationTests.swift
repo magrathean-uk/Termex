@@ -1348,23 +1348,78 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertFalse(TermexActivitySnapshot(activeSessions: 0, transfers: []).shouldSurface)
     }
 
-    func testActivitySnapshotKeepsFirstRetryUntilSomethingRuns() {
-        let first = TermexActivityTransfer(id: "a", phase: .retrying, isUpload: true, bytesTransferred: 1, bytesTotal: 10)
-        var second = first
-        second.id = "b"
-        let retries = TermexActivitySnapshot(activeSessions: 0, transfers: [first, second])
-        XCTAssertEqual(retries.runningTransfers, 0)
-        XCTAssertEqual(retries.retryingTransfers, 2)
-        XCTAssertEqual(retries.operationID, "a")
-        XCTAssertTrue(retries.shouldSurface)
+    func testActivitySnapshotOfNoTransfersHasCountsOnly() {
+        XCTAssertEqual(
+            TermexActivitySnapshot(activeSessions: 3, transfers: []),
+            TermexActivitySnapshot(activeSessions: 3, runningTransfers: 0)
+        )
+    }
 
-        second.phase = .running
-        var third = second
-        third.id = "c"
-        let mixed = TermexActivitySnapshot(activeSessions: 0, transfers: [first, second, third])
-        XCTAssertEqual(mixed.runningTransfers, 2)
-        XCTAssertEqual(mixed.retryingTransfers, 1)
-        XCTAssertEqual(mixed.operationID, "b")
+    func testActivitySnapshotOfOneTransferCountsItsPhase() {
+        let running = TermexActivityTransfer(id: "a", phase: .running, isUpload: true, bytesTransferred: 1, bytesTotal: 10)
+        XCTAssertEqual(
+            TermexActivitySnapshot(activeSessions: 0, transfers: [running]),
+            TermexActivitySnapshot(
+                activeSessions: 0, runningTransfers: 1, retryingTransfers: 0, operationID: "a", transferPhase: "running",
+                transferBytesTransferred: 1, transferBytesTotal: 10, transferDirection: "up"
+            )
+        )
+        var retrying = running
+        retrying.phase = .retrying
+        XCTAssertEqual(
+            TermexActivitySnapshot(activeSessions: 0, transfers: [retrying]),
+            TermexActivitySnapshot(
+                activeSessions: 0, runningTransfers: 0, retryingTransfers: 1, operationID: "a", transferPhase: "retrying",
+                transferBytesTransferred: 1, transferBytesTotal: 10, transferDirection: "up"
+            )
+        )
+    }
+
+    func testActivitySnapshotOfSeveralRetriesShowsTheFirst() {
+        let transfers = [
+            TermexActivityTransfer(id: "a", phase: .retrying, isUpload: true, bytesTransferred: 1, bytesTotal: 10),
+            TermexActivityTransfer(id: "b", phase: .retrying, isUpload: false, bytesTransferred: 2, bytesTotal: 20),
+            TermexActivityTransfer(id: "c", phase: .retrying, isUpload: false, bytesTransferred: 3, bytesTotal: 30),
+        ]
+        let snapshot = TermexActivitySnapshot(activeSessions: 1, transfers: transfers)
+        XCTAssertEqual(
+            snapshot,
+            TermexActivitySnapshot(
+                activeSessions: 1, runningTransfers: 0, retryingTransfers: 3, operationID: "a", transferPhase: "retrying",
+                transferBytesTransferred: 1, transferBytesTotal: 10, transferDirection: "up"
+            )
+        )
+        XCTAssertTrue(snapshot.shouldSurface)
+    }
+
+    func testActivitySnapshotOfMixedTransfersShowsTheFirstRunningOne() {
+        let transfers = [
+            TermexActivityTransfer(id: "a", phase: .retrying, isUpload: true, bytesTransferred: 1, bytesTotal: 10),
+            TermexActivityTransfer(id: "b", phase: .running, isUpload: false, bytesTransferred: 2, bytesTotal: 20),
+            TermexActivityTransfer(id: "c", phase: .retrying, isUpload: true, bytesTransferred: 3, bytesTotal: 30),
+            TermexActivityTransfer(id: "d", phase: .running, isUpload: true, bytesTransferred: 4, bytesTotal: 40),
+            TermexActivityTransfer(id: "e", phase: .running, isUpload: true, bytesTransferred: 5, bytesTotal: 50),
+        ]
+        XCTAssertEqual(
+            TermexActivitySnapshot(activeSessions: 1, transfers: transfers),
+            TermexActivitySnapshot(
+                activeSessions: 1, runningTransfers: 3, retryingTransfers: 2, operationID: "b", transferPhase: "running",
+                transferBytesTransferred: 2, transferBytesTotal: 20, transferDirection: "down"
+            )
+        )
+    }
+
+    func testActivityUpdateKeyChangesOnlyAtBucketBoundary() {
+        func key(_ bytes: Int64) -> [String] {
+            let transfer = TermexActivityTransfer(
+                id: "a", phase: .running, isUpload: true, bytesTransferred: bytes, bytesTotal: 100_000_000
+            )
+            return TermexActivitySnapshot(activeSessions: 1, transfers: [transfer]).updateKey
+        }
+        let bucket = TermexActivitySnapshot.progressBucketBytes
+        XCTAssertEqual(key(0), key(bucket - 1))
+        XCTAssertNotEqual(key(bucket - 1), key(bucket))
+        XCTAssertEqual(key(bucket), key(2 * bucket - 1))
     }
 
     func testActivityUpdateKeyChangesWhenOperationReplacedInSameBucket() {
