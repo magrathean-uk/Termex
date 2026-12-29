@@ -1,7 +1,6 @@
 import ConfigKit
 import Foundation
 import NIOCore
-import SSHCore
 import XCTest
 @testable import Termex
 
@@ -373,20 +372,24 @@ final class ServerFormSupportTests: XCTestCase {
         )
     }
 
-    func testRefusedConnectionIsReportedAsRefused() async throws {
-        let client = SSHClient()
-        addTeardownBlock {
-            try? await client.shutdown()
+    func testRefusedUnreachableAndUnresolvedConnectionsStayDistinct() {
+        let refused = SSHDiagnostic.from(IOError(errnoCode: ECONNREFUSED, reason: "connect"))
+        XCTAssertEqual(refused.title, "Connection Refused")
+        XCTAssertEqual(refused.kind, .refused)
+
+        for code in [ENETUNREACH, EHOSTUNREACH] {
+            let unreachable = SSHDiagnostic.from(IOError(errnoCode: code, reason: "connect"))
+            XCTAssertEqual(unreachable.title, "Host Unreachable", "errno \(code)")
+            XCTAssertEqual(unreachable.kind, .general, "errno \(code)")
         }
-        do {
-            _ = try await client.openShell(
-                on: SSHHost(hostname: "127.0.0.1", port: 1, username: "nobody"),
-                auth: .none
-            )
-            XCTFail("Nothing should listen on this port.")
-        } catch {
-            XCTAssertEqual(SSHDiagnostic.from(error).title, "Connection Refused")
-        }
+
+        // Only SwiftNIO can create the `NIOConnectionError` for a failed lookup, so this passes its parts.
+        let unresolved = SSHDiagnostic.fromConnect(
+            lookupError: SocketAddressError.unknown(host: "missing.example", port: 22),
+            attemptErrors: []
+        )
+        XCTAssertEqual(unresolved.title, "Host Not Found")
+        XCTAssertEqual(unresolved.kind, .general)
     }
 
     func testConnectFailureNamesTheMostUsefulCause() {
