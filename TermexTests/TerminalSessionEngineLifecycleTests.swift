@@ -1608,24 +1608,40 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
     func testLocalReconnectNoticesStayOutOfTranscriptAndAreReported() async throws {
         let (engine, _, driver, context) = try await connectedSSHEngine()
         let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.emit("output of the first shell\r\n")
+        let drewFirst = await eventually {
+            engine.terminalController.transcriptText().contains("output of the first shell")
+        }
+        XCTAssertTrue(drewFirst)
         session.livenessAnswer = false
 
         suspendAndReturn(engine, context)
-        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
+        let reopened = await eventually(timeout: 5) {
+            driver.openCount() == 2 && engine.connectionPhase == .connected
+        }
         XCTAssertTrue(reopened)
+        try XCTUnwrap(driver.session(attempt: 1)).emit("output of the second shell\r\n")
+        let drewSecond = await eventually {
+            engine.terminalController.transcriptText().contains("output of the second shell")
+        }
+        XCTAssertTrue(drewSecond)
 
+        // Only what the two shells printed, each once and in order. The control sequences between them set the
+        // terminal back for the new shell.
         let transcript = engine.terminalController.transcriptText()
         let export = String(decoding: engine.terminalController.exportTranscript(), as: UTF8.self)
         for text in [transcript, export] {
-            XCTAssertFalse(text.contains("Attempting to resume"))
-            XCTAssertFalse(text.contains("Network restored"))
-            XCTAssertFalse(text.contains("Connection closed"))
-            XCTAssertFalse(text.contains("Connection paused"))
-            XCTAssertFalse(text.contains("did not respond"))
+            XCTAssertEqual(
+                text.replacingOccurrences(
+                    of: #"\x1B(\[[0-9;?<]*[A-Za-z]|\(B|[78])"#, with: "", options: .regularExpression
+                ),
+                "~$ output of the first shell\r\n~$ output of the second shell\r\n"
+            )
         }
         let reported = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
-        XCTAssertTrue(reported.contains("connection.check.started"), "\(reported)")
-        XCTAssertTrue(reported.contains("connection.check.failed"), "\(reported)")
+        for kind in ["connection.check.started", "connection.check.failed", "shell.replaced"] {
+            XCTAssertEqual(reported.filter { $0 == kind }.count, 1, "\(kind) in \(reported)")
+        }
         engine.disconnect()
     }
 

@@ -494,7 +494,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
     }
 
-    func testInactiveAndErrorForwardsUseDismissInsteadOfRemoteStop() {
+    func testInactiveAndErrorForwardsOfferDismiss() {
         let inactive = ForwardSession(
             handle: SSHForwardHandle(id: UUID()),
             forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
@@ -693,14 +693,23 @@ final class RuntimeReliabilityTests: XCTestCase {
         let secondSession = try XCTUnwrap(
             engine.activeForwards.first(where: { $0.forward.bindPort == 9090 })
         )
+        let firstSession = try XCTUnwrap(
+            engine.activeForwards.first(where: { $0.forward.bindPort == 8080 })
+        )
+        let stoppedBefore = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stoppedBefore, [])
         await engine.stopForward(secondSession)
 
-        XCTAssertEqual(engine.activeForwards.count, 1)
+        // An inactive row can still hold its listener, so dismissing it has to stop that one.
+        let stoppedFirst = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stoppedFirst, [secondSession.handle.id])
+        XCTAssertEqual(engine.activeForwards.map(\.id), [firstSession.id])
         XCTAssertEqual(engine.forwardError, inactiveForwardMessage(for: firstForward))
 
-        let firstSession = try XCTUnwrap(engine.activeForwards.first)
         await engine.stopForward(firstSession)
 
+        let stoppedBoth = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stoppedBoth, [secondSession.handle.id, firstSession.handle.id])
         XCTAssertTrue(engine.activeForwards.isEmpty)
         XCTAssertNil(engine.forwardError)
 
@@ -1203,52 +1212,42 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertTrue(try targetContext.fetch(FetchDescriptor<KeyRecord>()).isEmpty)
     }
 
-    func testResumeTargetRoundTripsDispositionAndLoadsLegacyData() throws {
-        defer { SessionResumeStore.clear() }
-
+    func testResumeTargetRoundTripsItsDisposition() {
+        let defaults = MemoryDefaults().adapter
+        let serverID = UUID()
         let target = ResumeTarget(
-            serverIDs: [UUID(uuidString: "11111111-1111-1111-1111-111111111111")!],
-            primaryServerID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
-            disposition: .tmux(
-                serverID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
-                workspaceID: nil,
-                sessionName: nil
-            ),
+            serverIDs: [UUID(), serverID],
+            primaryServerID: serverID,
+            // Neither value is one that a missing disposition would be filled in with.
+            disposition: .tmux(serverID: serverID, workspaceID: UUID(), sessionName: "build"),
             expectsPersistentTmux: true,
             lastUpdatedAt: Date(timeIntervalSince1970: 100)
         )
 
-        SessionResumeStore.save(target)
-        let loaded = SessionResumeStore.load()
-        XCTAssertEqual(loaded, target)
+        SessionResumeStore.save(target, defaults: defaults)
 
+        XCTAssertEqual(SessionResumeStore.load(defaults: defaults), target)
+        SessionResumeStore.clear(defaults: defaults)
+        XCTAssertNil(SessionResumeStore.load(defaults: defaults))
+    }
+
+    func testResumeTargetOfAnEarlierVersionGetsItsDisposition() throws {
+        let defaults = MemoryDefaults().adapter
+        let serverID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
         let legacyPayload: [String: Any] = [
-            "serverIDs": ["22222222-2222-2222-2222-222222222222"],
-            "primaryServerID": "22222222-2222-2222-2222-222222222222",
+            "serverIDs": [serverID.uuidString],
+            "primaryServerID": serverID.uuidString,
             "expectsPersistentTmux": true,
             "lastUpdatedAt": 100
         ]
-        let legacyData = try JSONSerialization.data(withJSONObject: legacyPayload)
-        UserDefaults.standard.set(legacyData, forKey: SessionResumeStore.storageKey)
+        defaults.setData(try JSONSerialization.data(withJSONObject: legacyPayload), SessionResumeStore.storageKey)
 
-        let legacyLoaded = SessionResumeStore.load()
-        XCTAssertEqual(
-            legacyLoaded?.serverIDs,
-            [UUID(uuidString: "22222222-2222-2222-2222-222222222222")!]
-        )
-        XCTAssertEqual(
-            legacyLoaded?.primaryServerID,
-            UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
-        )
-        XCTAssertEqual(legacyLoaded?.expectsPersistentTmux, true)
-        XCTAssertEqual(
-            legacyLoaded?.disposition,
-            .tmux(
-                serverID: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!,
-                workspaceID: nil,
-                sessionName: nil
-            )
-        )
+        let loaded = try XCTUnwrap(SessionResumeStore.load(defaults: defaults))
+
+        XCTAssertEqual(loaded.serverIDs, [serverID])
+        XCTAssertEqual(loaded.primaryServerID, serverID)
+        XCTAssertTrue(loaded.expectsPersistentTmux)
+        XCTAssertEqual(loaded.disposition, .tmux(serverID: serverID, workspaceID: nil, sessionName: nil))
     }
 
     func testArchiveImportRejectsFutureManifestVersion() throws {
@@ -1587,6 +1586,19 @@ private final class ManualTrustProgress {
     }
 }
 
+private final class MemoryDefaults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Data] = [:]
+
+    var adapter: DefaultsAdapter {
+        var adapter = DefaultsAdapter.live
+        adapter.data = { [self] key in lock.withLock { values[key] } }
+        adapter.setData = { [self] data, key in lock.withLock { values[key] = data } }
+        adapter.remove = { [self] key in lock.withLock { _ = values.removeValue(forKey: key) } }
+        return adapter
+    }
+}
+
 private final class MemorySecureStore: @unchecked Sendable {
     private var storage: [String: Data] = [:]
 
@@ -1749,6 +1761,7 @@ private actor ForwardRecoverySSHTransport {
     private var startedForwards: [SSHForward] = []
     private var activeBindPorts: Set<Int> = []
     private var failStartBindPorts: Set<Int> = []
+    private var stoppedHandles: [UUID] = []
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
@@ -1774,7 +1787,7 @@ private actor ForwardRecoverySSHTransport {
                     boundPort: forward.bindPort
                 )
             },
-            stopForward: { _, _ in },
+            stopForward: { [self] _, handle in await stopped(handle) },
             checkForward: { [self] _, handle in
                 await isActive(handle)
             },
@@ -1788,6 +1801,13 @@ private actor ForwardRecoverySSHTransport {
 
     func startedBindPorts() -> [Int] {
         startedForwards.map(\.bindPort)
+    }
+
+    /// In the order of the calls, with every repetition.
+    func stoppedHandleIDs() -> [UUID] { stoppedHandles }
+
+    private func stopped(_ handle: SSHForwardHandle) {
+        stoppedHandles.append(handle.id)
     }
 
     func setActiveBindPorts(_ ports: Set<Int>) {
