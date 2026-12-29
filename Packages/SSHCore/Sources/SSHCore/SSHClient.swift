@@ -30,9 +30,54 @@ private struct ConnectionLease {
 /// The single in-flight connect for a route and the callers waiting on it.
 private struct ConnectFlight {
     let id: UUID
-    let establish: @Sendable () async throws -> SSHConnection
+    let establish: EstablishConnection
+    let banners: LoginBannerRelay
     var task: Task<Void, Never>?
-    var waiters: [UUID: CheckedContinuation<SSHConnection, Error>]
+    var waiters: [UUID: ConnectWaiter]
+}
+
+private struct ConnectWaiter {
+    let continuation: CheckedContinuation<SSHConnection, Error>
+    let loginBanner: LoginBannerCallback?
+}
+
+typealias LoginBannerCallback = @Sendable (SSHLoginBanner) -> Void
+/// Makes the connection of a route and reports the banners of its logins.
+typealias EstablishConnection = @Sendable (@escaping LoginBannerCallback) async throws -> SSHConnection
+
+/// Gives the banners of one connect to every caller that waits for it. A caller
+/// that joins late first gets those that came before, in their order.
+/// Callbacks run under the lock, so none is missed, repeated or called after
+/// `remove` returns. They must not block or call the relay.
+private final class LoginBannerRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    /// AuthPromiseBox limits what one server can add here.
+    private var received: [SSHLoginBanner] = []
+    private var callbacks: [UUID: LoginBannerCallback] = [:]
+
+    func add(_ callback: LoginBannerCallback?, for waiterID: UUID) {
+        guard let callback else { return }
+        lock.withLock {
+            received.forEach(callback)
+            callbacks[waiterID] = callback
+        }
+    }
+
+    func remove(_ waiterID: UUID) {
+        lock.withLock { _ = callbacks.removeValue(forKey: waiterID) }
+    }
+
+    /// For a connect that nobody waits for any more; it can still log in later.
+    func removeAll() {
+        lock.withLock { callbacks.removeAll() }
+    }
+
+    func deliver(_ banner: SSHLoginBanner) {
+        lock.withLock {
+            received.append(banner)
+            callbacks.values.forEach { $0(banner) }
+        }
+    }
 }
 
 public actor SSHClient {
@@ -135,7 +180,8 @@ public actor SSHClient {
     /// `command` replaces the login shell: the server runs it on a terminal of
     /// its own. It is never sent a second time, because it could take effect
     /// twice. `loginBanner` gets each banner as it arrives, before the login
-    /// ends; `bannerMessage` of the session has the text again afterwards.
+    /// ends, also when another caller started that login; `bannerMessage` of the
+    /// session has the text again afterwards.
     public func openShell(
         on host: SSHHost,
         auth: SSHAuthentication,
@@ -298,6 +344,7 @@ public actor SSHClient {
         // A connect in progress can have passed the check already, so it starts over.
         for (key, flight) in connectFlights where key.leads(to: hostname, port: port) {
             flight.task?.cancel()
+            flight.banners.removeAll()
             startFlight(for: key, waiters: flight.waiters, establish: flight.establish)
         }
     }
@@ -472,7 +519,11 @@ public actor SSHClient {
         loginBanner: (@Sendable (SSHLoginBanner) -> Void)? = nil
     ) async throws -> SSHConnection {
         let key = ConnectionKey(host: host, auth: auth, proxyHops: [], forwardAgent: forwardAgent, agentProvider: agentProvider)
-        return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
+        return try await pooledConnection(
+            for: key,
+            keepAliveInterval: keepAliveInterval,
+            loginBanner: loginBanner
+        ) { reportBanner in
             try await self.connectDirectEphemeral(
                 host: host,
                 auth: auth,
@@ -481,7 +532,7 @@ public actor SSHClient {
                 timeouts: timeouts,
                 keepAliveInterval: keepAliveInterval,
                 progress: progress,
-                loginBanner: loginBanner
+                loginBanner: reportBanner
             )
         }
     }
@@ -529,7 +580,11 @@ public actor SSHClient {
         loginBanner: (@Sendable (SSHLoginBanner) -> Void)? = nil
     ) async throws -> SSHConnection {
         let key = ConnectionKey(host: host, auth: auth, proxyHops: proxyHops, forwardAgent: forwardAgent, agentProvider: agentProvider)
-        return try await pooledConnection(for: key, keepAliveInterval: keepAliveInterval) {
+        return try await pooledConnection(
+            for: key,
+            keepAliveInterval: keepAliveInterval,
+            loginBanner: loginBanner
+        ) { reportBanner in
             try await self.establishProxiedConnection(
                 host: host,
                 auth: auth,
@@ -539,7 +594,7 @@ public actor SSHClient {
                 timeouts: timeouts,
                 keepAliveInterval: keepAliveInterval,
                 progress: progress,
-                loginBanner: loginBanner
+                loginBanner: reportBanner
             )
         }
     }
@@ -1068,7 +1123,8 @@ public actor SSHClient {
     func pooledConnection(
         for key: ConnectionKey,
         keepAliveInterval: TimeInterval?,
-        establish: @escaping @Sendable () async throws -> SSHConnection
+        loginBanner: LoginBannerCallback?,
+        establish: @escaping EstablishConnection
     ) async throws -> SSHConnection {
         if let existing = await reusableConnection(for: key, keepAliveInterval: keepAliveInterval) {
             retainConnection(existing)
@@ -1078,7 +1134,8 @@ public actor SSHClient {
         let waiterID = UUID()
         let connection: SSHConnection = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                joinConnect(for: key, waiterID: waiterID, continuation: continuation, establish: establish)
+                let waiter = ConnectWaiter(continuation: continuation, loginBanner: loginBanner)
+                joinConnect(for: key, waiterID: waiterID, waiter: waiter, establish: establish)
             }
         } onCancel: {
             Task { await self.leaveConnect(for: key, waiterID: waiterID) }
@@ -1091,36 +1148,41 @@ public actor SSHClient {
     private func joinConnect(
         for key: ConnectionKey,
         waiterID: UUID,
-        continuation: CheckedContinuation<SSHConnection, Error>,
-        establish: @escaping @Sendable () async throws -> SSHConnection
+        waiter: ConnectWaiter,
+        establish: @escaping EstablishConnection
     ) {
         // A connect for this route may have finished while the caller was
         // suspended in reusableConnection.
         if let current = connections[key], current.isActive {
             retainConnection(current)
-            continuation.resume(returning: current)
+            waiter.continuation.resume(returning: current)
             return
         }
-        if connectFlights[key] != nil {
-            connectFlights[key]?.waiters[waiterID] = continuation
+        if let flight = connectFlights[key] {
+            connectFlights[key]?.waiters[waiterID] = waiter
+            flight.banners.add(waiter.loginBanner, for: waiterID)
             return
         }
-        startFlight(for: key, waiters: [waiterID: continuation], establish: establish)
+        startFlight(for: key, waiters: [waiterID: waiter], establish: establish)
     }
 
     /// Takes the place of a connect that is already in progress for the route; the
     /// result of that one is then closed by finishConnect.
     private func startFlight(
         for key: ConnectionKey,
-        waiters: [UUID: CheckedContinuation<SSHConnection, Error>],
-        establish: @escaping @Sendable () async throws -> SSHConnection
+        waiters: [UUID: ConnectWaiter],
+        establish: @escaping EstablishConnection
     ) {
         let flightID = UUID()
-        var flight = ConnectFlight(id: flightID, establish: establish, waiters: waiters)
+        let banners = LoginBannerRelay()
+        for (waiterID, waiter) in waiters {
+            banners.add(waiter.loginBanner, for: waiterID)
+        }
+        var flight = ConnectFlight(id: flightID, establish: establish, banners: banners, waiters: waiters)
         flight.task = Task {
             let result: Result<SSHConnection, Error>
             do {
-                result = .success(try await establish())
+                result = .success(try await establish { banners.deliver($0) })
             } catch {
                 result = .failure(error)
             }
@@ -1139,16 +1201,17 @@ public actor SSHClient {
             return
         }
         connectFlights.removeValue(forKey: key)
+        flight.banners.removeAll()
         switch result {
         case .success(let connection):
             connections[key] = connection
             for waiter in flight.waiters.values {
                 retainConnection(connection)
-                waiter.resume(returning: connection)
+                waiter.continuation.resume(returning: connection)
             }
         case .failure(let error):
             for waiter in flight.waiters.values {
-                waiter.resume(throwing: error)
+                waiter.continuation.resume(throwing: error)
             }
         }
     }
@@ -1157,7 +1220,8 @@ public actor SSHClient {
         guard var flight = connectFlights[key],
               let waiter = flight.waiters.removeValue(forKey: waiterID)
         else { return }
-        waiter.resume(throwing: CancellationError())
+        flight.banners.remove(waiterID)
+        waiter.continuation.resume(throwing: CancellationError())
         guard flight.waiters.isEmpty else {
             connectFlights[key] = flight
             return
@@ -1183,8 +1247,9 @@ public actor SSHClient {
         connectFlights.removeAll()
         for flight in flights {
             flight.task?.cancel()
+            flight.banners.removeAll()
             for waiter in flight.waiters.values {
-                waiter.resume(throwing: SSHCoreError.connectionsDisabled)
+                waiter.continuation.resume(throwing: SSHCoreError.connectionsDisabled)
             }
         }
         return all
@@ -1788,8 +1853,14 @@ final class SSHConnection: @unchecked Sendable {
     }
     /// SSH server banner received during authentication (if any)
     var bannerMessage: String?
-    /// Timestamp of last known activity on this connection
-    var lastActivity: Date = Date()
+    private let activityLock = NSLock()
+    private var lockedLastActivity = Date()
+    /// Timestamp of last known activity on this connection. Locked: the event
+    /// loop sets it for an answered keepalive, the SSHClient actor for a reuse.
+    var lastActivity: Date {
+        get { activityLock.withLock { lockedLastActivity } }
+        set { activityLock.withLock { lockedLastActivity = newValue } }
+    }
     lazy var forwardManager: SSHForwardManager = SSHForwardManager(connection: self)
     private weak var parent: SSHConnection?  // Use weak to prevent retain cycle
     private var remoteForwardTargets: [RemoteForwardKey: RemoteForwardTarget] = [:]
@@ -1800,10 +1871,8 @@ final class SSHConnection: @unchecked Sendable {
     /// Whether session channels on this connection send auth-agent-req@openssh.com
     /// (#55): only with forwarding on and a provider to answer the agent channels.
     var requestsAgentForwarding: Bool { forwardAgent && agentProvider != nil }
-    private var keepAliveTask: RepeatedTask?
-    /// The interval of `keepAliveTask`, nil when there is none.
-    private var keepAliveInterval: TimeInterval?
-    private var keepAliveMissCount: Int = 0
+    /// Nil when no keepalives are sent. Event loop only.
+    private var keepAlive: KeepAliveSchedule?
     /// Reads seen on this connection's own channel. Event loop only.
     var inboundReads: UInt64 = 0
     /// Agent channels that the server holds open. Event loop only.
@@ -1826,8 +1895,7 @@ final class SSHConnection: @unchecked Sendable {
     }
 
     deinit {
-        keepAliveTask?.cancel()
-        keepAliveTask = nil
+        keepAlive?.task?.cancel()
         if channel?.isActive == true {
             log.warning("SSHConnection deallocated with active channel to \(self.host.hostname):\(self.host.port) — possible leak")
         }
@@ -1866,30 +1934,39 @@ final class SSHConnection: @unchecked Sendable {
         await parent.close()
     }
 
+    /// Replaces the schedule there is; nil ends it. Like every change of the
+    /// schedule it takes effect on the event loop, in the order of the calls.
     func applyKeepAlive(interval: TimeInterval?) {
         guard let interval else {
             stopKeepAlive()
             return
         }
-        startKeepAlive(interval: interval)
+        guard let channel else { return }
+        channel.eventLoop.execute { self.startKeepAlive(interval: max(1, interval), on: channel) }
     }
 
     /// For a connection that others use already. The shortest interval that any of
     /// them asked for stays, so a caller without one does not end the keep-alive.
     func shortenKeepAlive(to interval: TimeInterval?) {
-        guard let interval, interval < keepAliveInterval ?? .infinity else { return }
-        startKeepAlive(interval: interval)
+        guard let interval, let channel else { return }
+        let shorter = max(1, interval)
+        channel.eventLoop.execute {
+            guard shorter < self.keepAlive?.interval ?? .infinity else { return }
+            self.startKeepAlive(interval: shorter, on: channel)
+        }
     }
 
-    private func startKeepAlive(interval: TimeInterval) {
-        stopKeepAlive()
-        keepAliveMissCount = 0
-        guard let channel else { return }
-        keepAliveInterval = interval
-        let clampedInterval = max(1, interval)
-        let delay = TimeAmount.nanoseconds(Int64(clampedInterval * 1_000_000_000))
-        keepAliveTask = channel.eventLoop.scheduleRepeatedTask(initialDelay: delay, delay: delay) { [weak self] task in
-            guard let self = self, channel.isActive else {
+    /// Runs on the connection's event loop. The new schedule counts its own
+    /// misses, so a deadline that the old one left behind has no effect on it.
+    private func startKeepAlive(interval: TimeInterval, on channel: Channel) {
+        keepAlive?.task?.cancel()
+        keepAlive = nil
+        guard channel.isActive else { return }
+        let schedule = KeepAliveSchedule(interval: interval)
+        keepAlive = schedule
+        let delay = TimeAmount.nanoseconds(Int64(interval * 1_000_000_000))
+        schedule.task = channel.eventLoop.scheduleRepeatedTask(initialDelay: delay, delay: delay) { [weak self, weak schedule] task in
+            guard let self, let schedule, channel.isActive else {
                 task.cancel()
                 return
             }
@@ -1901,18 +1978,15 @@ final class SSHConnection: @unchecked Sendable {
             // turns silence into a counted miss, like OpenSSH ServerAlive.
             // Any data since the probe counts as an answer: behind a slow
             // upload the reply itself can take longer than the deadline.
-            let responseDeadline = TimeAmount.nanoseconds(Int64(min(clampedInterval, 10) * 1_000_000_000))
+            let responseDeadline = TimeAmount.nanoseconds(Int64(min(interval, 10) * 1_000_000_000))
             channel.eventLoop.scheduleTask(in: responseDeadline) { [weak self] in
-                guard let self, !probe.isDecided else { return }
+                guard let self, !probe.isDecided, self.keepAlive === schedule else { return }
                 probe.isDecided = true
                 guard self.inboundReads == probe.inboundReads else {
                     self.recordProofOfLife()
                     return
                 }
-                self.registerKeepAliveMiss(
-                    detail: "no response within \(Int(min(clampedInterval, 10)))s",
-                    task: task
-                )
+                self.registerKeepAliveMiss(detail: "no response within \(Int(min(interval, 10)))s", in: schedule)
             }
 
             channel.pipeline.handler(type: NIOSSHHandler.self).whenSuccess { handler in
@@ -1923,9 +1997,9 @@ final class SSHConnection: @unchecked Sendable {
                         probe.isDecided = true
                         self.recordProofOfLife()
                     case .failure(let error):
-                        guard !probe.isDecided else { return }
+                        guard !probe.isDecided, self.keepAlive === schedule else { return }
                         probe.isDecided = true
-                        self.registerKeepAliveMiss(detail: "\(error)", task: task)
+                        self.registerKeepAliveMiss(detail: "\(error)", in: schedule)
                     }
                 }
             }
@@ -2038,25 +2112,26 @@ final class SSHConnection: @unchecked Sendable {
 
     /// Runs on the connection's event loop, like every probe callback.
     private func recordProofOfLife() {
-        keepAliveMissCount = 0
+        keepAlive?.missCount = 0
         lastActivity = Date()
     }
 
     /// Runs on the connection's event loop (both call sites are loop-scheduled).
-    private func registerKeepAliveMiss(detail: String, task: RepeatedTask) {
-        keepAliveMissCount += 1
-        log.warning("SSH: Keep-alive missed (\(self.keepAliveMissCount)/3) for \(self.host.hostname): \(detail)")
-        if keepAliveMissCount >= 3 {
+    private func registerKeepAliveMiss(detail: String, in schedule: KeepAliveSchedule) {
+        schedule.missCount += 1
+        log.warning("SSH: Keep-alive missed (\(schedule.missCount)/3) for \(self.host.hostname): \(detail)")
+        if schedule.missCount >= 3 {
             log.error("SSH: Connection to \(self.host.hostname) declared dead after 3 missed keep-alives.")
-            task.cancel()
+            schedule.task?.cancel()
             closeRoute()
         }
     }
 
     private func stopKeepAlive() {
-        keepAliveTask?.cancel()
-        keepAliveTask = nil
-        keepAliveInterval = nil
+        channel?.eventLoop.execute {
+            self.keepAlive?.task?.cancel()
+            self.keepAlive = nil
+        }
     }
 
     func openDirectTCPIPChannel(
@@ -2205,6 +2280,18 @@ final class SSHConnection: @unchecked Sendable {
             // Only a client opens these (RFC 4254, sections 6.1 and 7.2).
             return child.eventLoop.makeFailedFuture(SSHCoreError.invalidChannel)
         }
+    }
+}
+
+/// Periodic keepalives at one interval. Another interval needs a new schedule,
+/// so what an old one still has pending cannot touch it. Event loop only.
+private final class KeepAliveSchedule: @unchecked Sendable {
+    let interval: TimeInterval
+    var task: RepeatedTask?
+    var missCount = 0
+
+    init(interval: TimeInterval) {
+        self.interval = interval
     }
 }
 

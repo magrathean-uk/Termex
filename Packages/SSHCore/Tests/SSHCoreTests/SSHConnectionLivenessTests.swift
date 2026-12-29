@@ -103,6 +103,34 @@ final class SSHConnectionLivenessTests: XCTestCase {
         await end(connection, channel)
     }
 
+    /// The keepalive sent at 30 s has its deadline at 40 s, when the shorter interval already applies.
+    func testAnOldDeadlineDoesNotCountAgainstAShorterInterval() async throws {
+        let (connection, channel) = try await silentTransport()
+        connection.applyKeepAlive(interval: 30)
+        let client = SSHClient()
+        let key = ConnectionKey(host: connection.host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
+        _ = try await client.pooledConnection(for: key, keepAliveInterval: 30) { connection }
+        await channel.testingEventLoop.advanceTime(by: .seconds(31))
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            let intervals: [TimeInterval?] = [5, 5, nil, 60, 5, 20, 5]
+            for interval in intervals {
+                group.addTask {
+                    _ = try await client.pooledConnection(for: key, keepAliveInterval: interval) { connection }
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        // With 5 s, the ticks at 36, 41 and 46 s are missed, each after 5 s.
+        await channel.testingEventLoop.advanceTime(by: .milliseconds(19_900))
+        XCTAssertTrue(channel.isActive, "the keepalive of the old interval must not count as a miss")
+        await channel.testingEventLoop.advanceTime(by: .milliseconds(100))
+        XCTAssertFalse(channel.isActive, "three misses at the new interval close the connection")
+        try await client.shutdown()
+        await end(connection, channel)
+    }
+
     /// The other tests use a server that never replies. This one answers, as a real one does.
     func testAnsweredKeepAlivesKeepTheConnectionOpen() async throws {
         let server = try await LoopbackSSHServer.start()
