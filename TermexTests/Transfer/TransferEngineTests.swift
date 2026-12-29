@@ -512,7 +512,6 @@ final class TransferEngineTests: XCTestCase {
 
     func testCancelBeforeRunMarksCancelled() async throws {
         let harness = try makeHarness(autoStart: false)
-        defer { harness.engine.testTearDown() }
         let local = try harness.makeLocalFile(named: "later.txt", contents: "later")
 
         harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
@@ -565,7 +564,6 @@ final class TransferEngineTests: XCTestCase {
 
     func testCancelAllCancelsRunningTransferAndQueuedWork() async throws {
         let harness = try makeHarness()
-        defer { harness.engine.testTearDown() }
         harness.backend.stallUploadCount = 1
         harness.backend.stallDurationNanoseconds = 300_000_000
         let first = try harness.makeLocalFile(named: "cancel-all-running.txt", contents: "abcdef")
@@ -1643,7 +1641,6 @@ final class TransferEngineTests: XCTestCase {
 
     func testBackgroundPauseKeepsTransferResumable() async throws {
         let harness = try makeHarness(autoStart: false)
-        defer { harness.engine.testTearDown() }
         let local = try harness.makeLocalFile(named: "pause.bin", contents: "abcdef")
 
         harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
@@ -1668,7 +1665,6 @@ final class TransferEngineTests: XCTestCase {
 
     func testBackgroundPauseDoesNotBecomeCancelledWhenWorkerUnwinds() async throws {
         let harness = try makeHarness(backgroundRetryDelay: -1)
-        defer { harness.engine.testTearDown() }
         harness.backend.stallUploadAfterProgress = true
         harness.backend.hold("stopped:/remote/pause-running.bin")
         let local = try harness.makeLocalFile(named: "pause-running.bin", contents: "abcdef")
@@ -1713,7 +1709,6 @@ final class TransferEngineTests: XCTestCase {
             backgroundRetryDelay: -1,
             notificationsEnabled: { true }
         )
-        defer { harness.engine.testTearDown() }
         let first = try harness.makeLocalFile(named: "queued-pause-1.bin", contents: "abcdef")
         let second = try harness.makeLocalFile(named: "queued-pause-2.bin", contents: "ghijkl")
 
@@ -1743,7 +1738,6 @@ final class TransferEngineTests: XCTestCase {
             backgroundRetryDelay: -1,
             isNetworkAvailable: { false }
         )
-        defer { harness.engine.testTearDown() }
         let local = try harness.makeLocalFile(named: "offline.bin", contents: "abcdef")
 
         harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
