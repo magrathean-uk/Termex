@@ -692,6 +692,22 @@ final class SSHConfigKitTests: XCTestCase {
 
     // MARK: Which Host blocks apply
 
+    func testLiteralAndWildcardPatternsKeepCharacterMatching() throws {
+        let resolver = try loadConfig("""
+        Host café
+          Port 2200
+        Host db-? !db-x
+          Port 2201
+        Host db-*
+          Port 2202
+        """)
+        XCTAssertEqual(resolver.resolve(host: "cafe\u{301}")?.port, 2200)
+        XCTAssertNil(resolver.resolve(host: "CAFÉ")?.port)
+        XCTAssertEqual(resolver.resolve(host: "db-🇬🇧")?.port, 2201)
+        XCTAssertEqual(resolver.resolve(host: "db-x")?.port, 2202)
+        XCTAssertEqual(resolver.resolve(host: "db-ab")?.port, 2202)
+    }
+
     func testNegatedPatternExcludesTheHost() throws {
         let resolver = try loadConfig("""
         Host * !untrusted !bastion
