@@ -631,6 +631,55 @@ final class SSHConfigKitTests: XCTestCase {
         XCTAssertEqual(bare.identityFiles, ["\(home)/.ssh/key_%r_deploy_%p_2222"])
     }
 
+    func testDeferredIdentityFileExpansionKeepsSubstitutedPercentTextLiteral() throws {
+        let resolver = try loadConfig("""
+        Host web*
+          HostName gateway%r.example
+          User release%p
+          IdentityFile /keys/%h_%n_%r_%p_%%r_%%p
+        Host database
+          HostName db%p.example
+          Port 2222
+          IdentityFile /keys/%h_%r_%p
+        """)
+
+        var web = try XCTUnwrap(resolver.resolve(host: "web%p"))
+        web.expandLoginTokens(user: "saved-user", port: 2200)
+        XCTAssertEqual(web.identityFiles, ["/keys/gateway%r.example_web%p_release%p_2200_%r_%p"])
+
+        var database = try XCTUnwrap(resolver.resolve(host: "database"))
+        database.expandLoginTokens(user: "saved-user", port: 2200)
+        XCTAssertEqual(database.identityFiles, ["/keys/db%p.example_saved-user_2222"])
+    }
+
+    func testEmptyProxyJumpLeavesTheNextRouteAvailable() throws {
+        for empty in ["", ",", ",,\"  \",", "\"\""] {
+            for nextBlock in ["", "\nHost *"] {
+                let prefix = "ProxyJump \(empty)\n\(nextBlock)\n"
+                let jump = try resolveWeb(prefix + "ProxyJump bastion")
+                XCTAssertEqual(jump.proxyJump, ["bastion"], prefix)
+                XCTAssertNil(jump.proxyCommand, prefix)
+
+                let command = try resolveWeb(prefix + "ProxyCommand tunnel-client %h")
+                XCTAssertEqual(command.proxyJump, [], prefix)
+                XCTAssertEqual(command.proxyCommand, "tunnel-client %h", prefix)
+            }
+        }
+    }
+
+    func testExplicitProxyNoneConsumesTheRoute() throws {
+        for none in ["ProxyJump none", "ProxyCommand none"] {
+            for nextBlock in ["", "\nHost *"] {
+                for later in ["ProxyJump bastion", "ProxyCommand tunnel-client %h"] {
+                    let lines = "ProxyJump ,\n\(none)\n\(nextBlock)\n\(later)"
+                    let host = try resolveWeb(lines)
+                    XCTAssertEqual(host.proxyJump, [], lines)
+                    XCTAssertNil(host.proxyCommand, lines)
+                }
+            }
+        }
+    }
+
     func testProxyNoneMeansDirectAndWinsOverLaterBlocks() throws {
         let resolver = try loadConfig("""
         Host bastion

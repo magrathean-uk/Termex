@@ -14,6 +14,8 @@ release metadata, not here.
   `ssh://` jump hosts and `ClearAllForwardings`. `%h`, `%n`, `%p` and `%r` in a jump host are filled in. A line that
   looks like a misspelt `Host` or `Match` is refused. A host is refused when a `Match` block that may apply sets its
   `HostName`, `User`, `Port` or `IdentityFile`. A config over 512 KB or with more than 2,000 blocks is refused.
+  An empty `ProxyJump` leaves later routing directives available, and literal percent text in `IdentityFile` substitutions
+  stays literal when the saved server supplies a missing login field.
 - Import Tailnet drops its devices when the tailnet or the token is edited, and a late answer to an older request is
   ignored, so only devices of the tailnet on screen can be imported. Closing the form ends a running request.
 - In Demo Mode, a local forward is shown as active, counted and offered for preview only once its preview can be opened.
