@@ -62,21 +62,41 @@ final class ServerDuplicateTests: XCTestCase {
         XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
     }
 
-    func testAFailedSaveLeavesNoRecordAndNoPassword() throws {
+    func testAFailedSaveLeavesNoCopyAndPreservesUnrelatedPendingEdits() throws {
         let context = try makeContext()
         let secrets = SecretBox(["original": Data("secret".utf8)])
         let server = ServerProfile(
             name: "Web", hostname: "web.example.com", username: "deploy", passwordKeychainID: "original"
         )
+        let unrelated = ServerProfile(name: "Other", hostname: "other.example.com", username: "deploy")
+        context.autosaveEnabled = false
         context.insert(server)
+        context.insert(unrelated)
         try context.save()
+        unrelated.name = "Pending name"
 
         XCTAssertThrowsError(try ServerDuplicate.save(
-            of: server, among: [server], context: context, secureStore: secrets.adapter,
-            commit: { _ in throw SaveFailure() }
-        ))
+            of: server, among: [server, unrelated], context: context, secureStore: secrets.adapter,
+            commit: { copyContext in
+                XCTAssertFalse(copyContext === context)
+                let draft = try XCTUnwrap(
+                    copyContext.fetch(FetchDescriptor<ServerProfile>()).first { $0.name == "Web Copy" }
+                )
+                let copiedPasswordID = try XCTUnwrap(draft.passwordKeychainID)
+                XCTAssertNotEqual(copiedPasswordID, "original")
+                XCTAssertEqual(secrets.adapter.read(copiedPasswordID), Data("secret".utf8))
+                throw SaveFailure()
+            }
+        )) { error in
+            XCTAssertTrue(error is SaveFailure)
+        }
 
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<ServerProfile>()), 1)
+        XCTAssertTrue(context.hasChanges)
+        XCTAssertEqual(unrelated.name, "Pending name")
+        let persistedContext = ModelContext(context.container)
+        let persisted = try persistedContext.fetch(FetchDescriptor<ServerProfile>())
+        XCTAssertEqual(Set(persisted.map(\.id)), [server.id, unrelated.id])
+        XCTAssertEqual(persisted.first { $0.id == unrelated.id }?.name, "Other")
         XCTAssertEqual(secrets.ids, ["original"])
     }
 
