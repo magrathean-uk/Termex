@@ -62,30 +62,61 @@ final class DiagnosticsDeletionTests: XCTestCase {
 
     // MARK: - Bundles
 
+    /// Held once after the diagnostics are redacted, and once after the bundle is on disk.
     func testBundleIsNotHandedOutAfterADeletion() async throws {
-        let gate = Gate()
-        let build = Task {
-            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request) { await gate.wait() }
+        for held in [DiagnosticsArchiveBuilder.BuildStep.redacted, .written] {
+            let gate = Gate()
+            let build = Task {
+                try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request) { step in
+                    if step == held { await gate.wait() }
+                }
+            }
+            await gate.waitUntilReached()
+            XCTAssertEqual(try bundles().count, held == .written ? 1 : 0)
+
+            try DiagnosticsArchiveBuilder.clearStoredDiagnostics()
+            XCTAssertEqual(try bundles(), [])
+            await gate.open()
+
+            do {
+                _ = try await build.value
+                XCTFail("The bundle holds deleted diagnostics.")
+            } catch is DiagnosticsDeletedMeanwhileError {}
+            XCTAssertEqual(try bundles(), [])
         }
-        await gate.waitUntilReached()
-
-        try DiagnosticsArchiveBuilder.clearStoredDiagnostics()
-        await gate.open()
-
-        do {
-            _ = try await build.value
-            XCTFail("The bundle holds deleted diagnostics.")
-        } catch is DiagnosticsDeletedMeanwhileError {}
-        XCTAssertEqual(try bundles(), [])
 
         let fresh = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
     }
 
+    /// The app can end before the main actor looks at the bundle, so the write itself has to stop.
+    func testDeletedDiagnosticsAreNotWrittenAgain() async throws {
+        let redacted = Gate()
+        let written = Gate()
+        let build = Task {
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request) { step in
+                switch step {
+                case .redacted: await redacted.wait()
+                case .written: await written.open()
+                }
+            }
+        }
+        await redacted.waitUntilReached()
+        try DiagnosticsArchiveBuilder.clearStoredDiagnostics()
+
+        await redacted.open()
+
+        _ = await build.result
+        let reachedTheDisk = await written.isOpen
+        XCTAssertFalse(reachedTheDisk)
+    }
+
     func testCancelledBundleLeavesNoFile() async throws {
         let gate = Gate()
         let build = Task {
-            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request) { await gate.wait() }
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: Self.request) { step in
+                if step == .written { await gate.wait() }
+            }
         }
         await gate.waitUntilReached()
 
@@ -235,7 +266,7 @@ private final class MemoryDefaults: @unchecked Sendable {
 
 /// Holds one piece of work until the test lets it go on.
 private actor Gate {
-    private var isOpen = false
+    private(set) var isOpen = false
     private var isReached = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
