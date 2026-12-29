@@ -333,7 +333,9 @@ enum AppDataMaintenance {
         defaults: UserDefaults = .standard,
         beforeFetch: () throws -> Void = {},
         commit: (ModelContext) throws -> Void = { try $0.save() },
-        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths }
+        protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths },
+        uploadStagingRoot: URL = TransferEngine.defaultUploadStagingRoot,
+        draftStore: RemoteEditorDraftStore = .live
     ) throws -> Bool {
         context.autosaveEnabled = false
         do {
@@ -366,8 +368,8 @@ enum AppDataMaintenance {
             context.delete(server)
             try commit(context)
             if !hasOtherCopy {
-                try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads)
-                RemoteEditorDraftStore.live.removeAll(serverID: serverID)
+                try? reclaimUploadStaging(in: context, serverID: serverID, liveUploads: liveUploads, root: uploadStagingRoot)
+                draftStore.removeAll(serverID: serverID)
             }
             // The pending item was recorded before the save, so it also survives a crash
             // between model commit and the Keychain operation.
@@ -458,10 +460,13 @@ enum AppDataMaintenance {
 
     /// Reclaim only UUID-named directories created by upload staging. Every
     /// persisted path remains protected, including failed and retryable uploads.
-    private static func reclaimUploadStaging(in context: ModelContext, serverID: UUID? = nil, liveUploads: [String]) throws {
+    private static func reclaimUploadStaging(
+        in context: ModelContext,
+        serverID: UUID? = nil,
+        liveUploads: [String],
+        root: URL = TransferEngine.defaultUploadStagingRoot
+    ) throws {
         let fileManager = FileManager.default
-        guard let support = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-        let root = support.appendingPathComponent("UploadStaging", isDirectory: true)
         guard isRealDirectory(root, fileManager: fileManager) else { return }
         // Preserve both committed rows and any pending inserts in the caller's
         // context. A pending deletion is not permission to remove its file.
@@ -511,7 +516,9 @@ enum AppDataMaintenance {
         secureStore: SecureStoreAdapter = .live,
         policy: DanglingReferencePolicy = .live,
         protectedUploadPaths: () -> [String] = { TransferEngineRegistry.shared.protectedUploadPaths },
-        liveTransferIDs: () -> Set<UUID> = { Set(TransferEngineRegistry.shared.runningTransfers.map(\.id)) }
+        liveTransferIDs: () -> Set<UUID> = { Set(TransferEngineRegistry.shared.runningTransfers.map(\.id)) },
+        uploadStagingRoot: URL = TransferEngine.defaultUploadStagingRoot,
+        draftStore: RemoteEditorDraftStore = .live
     ) throws -> AppDataMaintenanceResult {
         var result = AppDataMaintenanceResult()
         var gate = DanglingReferenceGate(policy: policy)
@@ -520,9 +527,9 @@ enum AppDataMaintenance {
         result.failedStaleRunningTransfers = try migrateStaleRunningTransfers(in: context, excluding: liveTransferIDs())
 
         // Transfer records are local to this device, independent of CloudKit imports.
-        try? reclaimUploadStaging(in: context, liveUploads: protectedUploadPaths())
+        try? reclaimUploadStaging(in: context, liveUploads: protectedUploadPaths(), root: uploadStagingRoot)
         // Unsaved text of remote files must not stay when Files is never opened again.
-        RemoteEditorDraftStore.live.removeExpired()
+        draftStore.removeExpired()
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
         let keys = try context.fetch(FetchDescriptor<KeyRecord>())
