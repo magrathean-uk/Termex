@@ -1104,14 +1104,14 @@ final class SSHConfigKitTests: XCTestCase {
 
     func testValuesAreThoseOfOpenSSH() throws {
         for test in Self.openSSHCases {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: folder) }
-            try test.included?.write(to: folder.appendingPathComponent("c.conf"), atomically: true, encoding: .utf8)
-            let url = folder.appendingPathComponent("config")
-            try test.config.write(to: url, atomically: true, encoding: .utf8)
+            let resolver: SSHConfigResolver
+            if let included = test.included {
+                resolver = try loadFiles(["config": test.config, "c.conf": included])
+            } else {
+                resolver = try loadConfig(test.config)
+            }
             let name = test.config.debugDescription
-            let host = try XCTUnwrap(try SSHConfigLoader().load(from: url).resolve(host: "web"), name)
+            let host = try XCTUnwrap(resolver.resolve(host: "web"), name)
             XCTAssertEqual(host.hostName, test.hostName, name)
             XCTAssertEqual(host.user, test.user, name)
             XCTAssertEqual(host.port ?? 22, test.port, name)
@@ -1357,9 +1357,6 @@ final class SSHConfigKitTests: XCTestCase {
     }
 
     private func loadConfig(_ text: String) throws -> SSHConfigResolver {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: url) }
-        return try SSHConfigLoader().load(from: url)
+        try SSHConfigLoader().load(expandedContents: text)
     }
 }
