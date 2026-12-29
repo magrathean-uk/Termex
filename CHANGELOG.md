@@ -142,6 +142,8 @@ release metadata, not here.
   because Termex closed keeps its answer. A Replace All for downloads that cannot be checked no longer counts for files
   or folders that would really be replaced.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
+- When transfers with two servers finish in the background, Termex gives the rest of its background time back to iOS after
+  the last one.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane.
