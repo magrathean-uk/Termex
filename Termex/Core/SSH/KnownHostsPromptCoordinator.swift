@@ -257,11 +257,11 @@ final class KnownHostsPromptCoordinator {
                 let request = KnownHostPromptRequest(trustRequest: trustRequest, sceneID: requestingScene)
                 if let existing = self.joinableRequest(for: request) {
                     Log.sshDebug("requestDecision joined duplicate request \(existing.id)")
-                    existing.addContinuation(id: continuationID, continuation)
+                    existing.addWaiter(id: continuationID) { continuation.resume(returning: $0) }
                     return
                 }
 
-                request.addContinuation(id: continuationID, continuation)
+                request.addWaiter(id: continuationID) { continuation.resume(returning: $0) }
                 self.requests.append(request)
                 self.publish(.queued(trustRequest, queuedCount: self.queuedRequestCount))
                 Log.sshDebug("requestDecision added, waiting=\(self.requests.count)")
@@ -348,7 +348,7 @@ final class KnownHostPromptRequest: Identifiable {
     let sceneID: String?
     /// Whether the event for its appearance has been published.
     fileprivate(set) var wasAnnounced = false
-    private var continuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private var waiters: [UUID: (Bool) -> Void] = [:]
 
     init(trustRequest: KnownHostTrustRequest, sceneID: String? = nil) {
         self.trustRequest = trustRequest
@@ -375,28 +375,28 @@ final class KnownHostPromptRequest: Identifiable {
         self.trustRequest.asksAboutSameKey(as: trustRequest)
     }
 
-    func addContinuation(id: UUID, _ continuation: CheckedContinuation<Bool, Never>) {
-        continuations[id] = continuation
+    func addWaiter(id: UUID, _ resolve: @escaping (Bool) -> Void) {
+        waiters[id] = resolve
     }
 
     /// How many callers wait for the answer to this prompt.
-    var waiterCount: Int { continuations.count }
+    var waiterCount: Int { waiters.count }
 
     func containsContinuation(id: UUID) -> Bool {
-        continuations[id] != nil
+        waiters[id] != nil
     }
 
     @discardableResult
     func cancelContinuation(id: UUID) -> Bool {
-        continuations.removeValue(forKey: id)?.resume(returning: false)
-        return continuations.isEmpty
+        waiters.removeValue(forKey: id)?(false)
+        return waiters.isEmpty
     }
 
     func resumeAll(returning value: Bool) {
-        let continuations = self.continuations.values
-        self.continuations.removeAll()
-        for continuation in continuations {
-            continuation.resume(returning: value)
+        let answers = waiters.values
+        waiters.removeAll()
+        for answer in answers {
+            answer(value)
         }
     }
 }

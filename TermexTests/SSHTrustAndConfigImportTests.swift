@@ -98,19 +98,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
     func testKnownHostsPromptCoordinatorPublishesClearedSnapshotBeforeResumingDecision() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
-        var snapshots: [KnownHostTrustSnapshot] = []
-        let observer = Task { @MainActor in
-            for await snapshot in coordinator.observeTrustSnapshots() {
-                snapshots.append(snapshot)
-                if snapshot.activePrompt == nil,
-                   case .resolved = snapshot.latestEvent {
-                    break
-                }
-            }
-        }
-        defer { observer.cancel() }
-        try await waitWithDeadline("the first snapshot") { !snapshots.isEmpty }
-
         let decision = PromptCaller {
             await coordinator.requestDecision(
                 hostname: "jump.local",
@@ -123,22 +110,19 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         try await coordinator.waitForCallers(1)
         let visibleRequest = try XCTUnwrap(coordinator.pendingRequest)
-
+        var snapshotAtReply: KnownHostTrustSnapshot?
+        visibleRequest.addWaiter(id: UUID()) { approved in
+            XCTAssertTrue(approved)
+            snapshotAtReply = coordinator.trustSnapshot
+        }
         coordinator.respond(to: visibleRequest, approved: true)
 
+        let snapshot = try XCTUnwrap(snapshotAtReply)
+        XCTAssertNil(snapshot.activePrompt)
+        XCTAssertTrue(snapshot.waitingRequests.isEmpty)
+        XCTAssertEqual(snapshot.latestEvent, .resolved(visibleRequest.trustRequest, approved: true, queuedCount: 0))
         let decisionValue = try await decision.value()
         XCTAssertTrue(decisionValue)
-        let didPublishClearedSnapshot = await waitFor {
-            snapshots.contains { snapshot in
-                guard snapshot.activePrompt == nil,
-                      case .resolved = snapshot.latestEvent
-                else {
-                    return false
-                }
-                return true
-            }
-        }
-        XCTAssertTrue(didPublishClearedSnapshot)
     }
 
     func testKnownHostsPromptCoordinatorRaceUnder10ConcurrentCallers() async throws {
@@ -929,7 +913,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertNil(SSHConfigImportSupport.JumpHostResolution.resolved(jumpID).unresolvedMessage)
     }
 
-    func testSSHConfigExportKeepsSecretsOutAndIncludesForwards() {
+    func testSSHConfigExportKeepsSecretsOutAndIncludesForwards() throws {
         let jumpID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
         let jump = ServerProfile(
             id: jumpID,
@@ -954,13 +938,17 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
 
         let config = SSHConfigImportSupport.exportConfig(servers: [prod, jump])
 
-        XCTAssertTrue(config.contains("Host Prod-Host"))
-        XCTAssertTrue(config.contains("  HostName prod.example.com"))
-        // Both options belong to the first server alone.
-        XCTAssertEqual(config.components(separatedBy: "\n  ForwardAgent yes\n").count, 2, config)
-        XCTAssertEqual(config.components(separatedBy: "\n  IdentitiesOnly yes\n").count, 2, config)
-        XCTAssertTrue(config.contains("  ProxyJump jump@jump.example.com:2200"))
-        XCTAssertTrue(config.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
+        let blocks = config.components(separatedBy: "\n\n")
+        let prodLines = try XCTUnwrap(blocks.first { $0.hasPrefix("Host Prod-Host\n") }).split(separator: "\n")
+        let jumpLines = try XCTUnwrap(blocks.first { $0.hasPrefix("Host Jump\n") }).split(separator: "\n")
+        XCTAssertTrue(prodLines.contains("  HostName prod.example.com"))
+        XCTAssertTrue(jumpLines.contains("  HostName jump.example.com"))
+        for option in ["  ForwardAgent yes", "  IdentitiesOnly yes"] {
+            XCTAssertEqual(prodLines.filter { $0 == option }.count, 1, config)
+            XCTAssertFalse(jumpLines.contains(Substring(option)), config)
+        }
+        XCTAssertTrue(prodLines.contains("  ProxyJump jump@jump.example.com:2200"))
+        XCTAssertTrue(prodLines.contains("  LocalForward 127.0.0.1:8080 127.0.0.1:80"))
         XCTAssertFalse(config.contains("secret-id"))
     }
 
