@@ -1842,11 +1842,46 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         secureStore.adapter.read(savedPasswordID).map { String(decoding: $0, as: UTF8.self) }
     }
 
+    func testPlainShellBuildsNoTmuxConfiguration() async throws {
+        var configs: [TmuxSessionConfig] = []
+        let (engine, _, driver, context) = try makeSSHEngine(startupSnippets: ["uptime"]) { configs.append($0) }
+
+        engine.start(using: context)
+        let connected = await eventually { engine.connectionPhase == .connected }
+        XCTAssertTrue(connected)
+        let typed = await eventually { driver.session(attempt: 0)?.sentText.contains("uptime") == true }
+        XCTAssertTrue(typed)
+        XCTAssertTrue(configs.isEmpty)
+        engine.disconnect()
+    }
+
+    func testTmuxConfigurationIsBuiltOnceFromTheCommandsThatCanRun() async throws {
+        var configs: [TmuxSessionConfig] = []
+        let (engine, _, driver, context) = try makeSSHEngine(
+            persistentTmux: true,
+            startupSnippets: ["uptime", "ssh {{host}}", "cd /srv"]
+        ) { configs.append($0) }
+
+        engine.start(using: context)
+        let sent = await eventually { driver.session(attempt: 0)?.sentText.contains("cd /srv") == true }
+        XCTAssertTrue(sent)
+
+        XCTAssertEqual(configs.count, 1)
+        XCTAssertEqual(configs.first?.startupCommand, StartupCommandPlan.joinCommands(["uptime", "cd /srv"]))
+        XCTAssertEqual(configs.first?.terminalIsUTF8, true)
+        let text = try XCTUnwrap(driver.session(attempt: 0)).sentText
+        XCTAssertTrue(text.contains("uptime"))
+        XCTAssertFalse(text.contains("{{host}}"))
+        engine.disconnect()
+    }
+
     private func makeSSHEngine(
         portForwards: [PortForwardConfig] = [],
         persistentTmux: Bool = false,
         savedTmuxSession: Bool = false,
-        storedTransport: String? = nil
+        storedTransport: String? = nil,
+        startupSnippets: [String] = [],
+        onTmuxConfig: @escaping (TmuxSessionConfig) -> Void = { _ in }
     ) throws -> (TerminalSessionEngine, ForwardCheckTransport, LifecycleDriverState, ModelContext) {
         let context = ModelContext(try makeContainer())
         let passwordID = "lifecycle-\(UUID().uuidString)"
@@ -1854,6 +1889,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         server.portForwards = portForwards
         server.usePersistentTmux = persistentTmux
         server.connectionTransportRaw = storedTransport
+        server.startupSnippetCommands = startupSnippets
         context.insert(server)
         try context.save()
 
@@ -1871,7 +1907,12 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             transport: transport.adapter,
             transportRegistry: registry,
             secureStore: secureStore.adapter,
-            hasSavedTmuxSession: { _ in savedTmuxSession }
+            hasSavedTmuxSession: { _ in savedTmuxSession },
+            makeTmuxSessionConfig: { server, commands, isUTF8 in
+                let config = server.tmuxSessionConfig(startupCommands: commands, terminalIsUTF8: isUTF8)
+                onTmuxConfig(config)
+                return config
+            }
         )
         engine.isNetworkAvailable = { true }
         return (engine, transport, driver, context)

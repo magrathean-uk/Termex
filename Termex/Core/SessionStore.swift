@@ -37,16 +37,21 @@ final class SessionStore {
     private let defaults: DefaultsAdapter
     private let isProtectedDataAvailable: @MainActor () -> Bool
     private let makeViewModel: @MainActor (ServerProfile) -> TerminalSessionViewModel
+    /// Goes to every open SSH connection of the app, whichever session it belongs to.
+    private let probeConnections: @Sendable () async -> Void
+    @ObservationIgnored private var handledPathChangeID: UUID?
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "SessionStore")
 
     init(
         defaults: DefaultsAdapter = .live,
         isProtectedDataAvailable: @escaping @MainActor () -> Bool = { UIApplication.shared.isProtectedDataAvailable },
-        makeViewModel: @escaping @MainActor (ServerProfile) -> TerminalSessionViewModel = { TerminalSessionViewModel(server: $0) }
+        makeViewModel: @escaping @MainActor (ServerProfile) -> TerminalSessionViewModel = { TerminalSessionViewModel(server: $0) },
+        probeConnections: @escaping @Sendable () async -> Void = SSHTransportAdapter.live.probeConnections
     ) {
         self.defaults = defaults
         self.isProtectedDataAvailable = isProtectedDataAvailable
         self.makeViewModel = makeViewModel
+        self.probeConnections = probeConnections
         resumableServerIDs = SessionResumeStore.load(defaults: defaults)?.serverIDs ?? []
         defaults.remove("retainedSessionServerIDs")
 
@@ -352,10 +357,17 @@ final class SessionStore {
         for resume in pending.values { resume() }
     }
 
-    func networkPathDidChange() {
-        for viewModel in viewModels.values {
-            viewModel.networkPathDidChange()
-        }
+    /// `id` names the change: every active window reports the same one, and it counts once.
+    func networkPathDidChange(id: UUID = NetworkMonitor.shared.connectedPathChangeID) {
+        guard id != handledPathChangeID else { return }
+        handledPathChangeID = id
+        // Every session hears of it, so no short cut at the first one that needs the probe.
+        let sessionsToProbe = viewModels.values.filter { $0.networkPathDidChange() }
+        guard !sessionsToProbe.isEmpty else { return }
+        // A BSD socket can't migrate interfaces. Probe immediately: a dead
+        // path closes the channel within seconds, and the existing
+        // disconnect → auto-resume → tmux-reattach machinery takes over.
+        Task { [probeConnections] in await probeConnections() }
     }
 
     /// The saved sessions that this window may open by itself: only in the first window of a launch, and only
