@@ -123,6 +123,8 @@ final class RemoteFileBrowserViewModel {
     private var loadGeneration = 0
     /// Where "~" leads, once a listing of it was shown.
     private var homeFolder: String?
+    /// Counts what the user opened from the list. Only the latest choice may show its result.
+    private var openRequest = 0
     @ObservationIgnored private var snapshotWrite: Task<Void, Never>?
     var errorMessage: String?
     var pendingDeletion: RemoteBrowserPendingDeletion?
@@ -211,18 +213,29 @@ final class RemoteFileBrowserViewModel {
 
     /// Opens a folder, or the editor for a file. The listing does not say where a link leads, so that is looked up first.
     func open(_ entry: SFTPClient.DirectoryEntry) async {
+        openRequest &+= 1
+        let request = openRequest
+        // Two quick taps can both arrive before the first editor or offer is on screen. The later one counts.
+        if editor?.hasUnsavedChanges != true { editor = nil }
+        draftOffer = nil
         var isDirectory = entry.isDirectory
+        var failure: Error?
         if entry.kind == .symlink || entry.kind == .unknown {
             let generation = loadGeneration
             do {
                 isDirectory = try await backend.remoteIsDirectory(entry.path)
             } catch {
-                guard generation == loadGeneration else { return }
-                errorMessage = "Can't open \(RemoteNameDisplay.name(entry.filename)). \(error.localizedDescription)"
-                return
+                failure = error
             }
-            // The user may have moved on while the server answered.
-            guard generation == loadGeneration, editor == nil else { return }
+            // The user may have opened something else or left the folder while the server answered.
+            guard request == openRequest, generation == loadGeneration else { return }
+            if Task.isCancelled || failure is CancellationError { return }
+        }
+        // An editor comes back by itself when its save fails. Nothing may replace its unsaved text.
+        guard editor == nil else { return }
+        if let failure {
+            errorMessage = "Can't open \(RemoteNameDisplay.name(entry.filename)). \(failure.localizedDescription)"
+            return
         }
         if isDirectory {
             await load(path: entry.path)
