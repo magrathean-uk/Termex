@@ -107,25 +107,42 @@ final class ArchitectureDeepeningTests: XCTestCase {
             keychainID: keyID,
             passphraseKeychainID: passphraseID
         )
-        let store = SecureStoreAdapter(
-            read: { _ in nil },
-            presenceStatus: { id in
-                switch id {
-                case passwordID, keyID, passphraseID:
-                    return .missing
-                default:
-                    return .present
-                }
-            },
-            save: { _, _ in },
-            delete: { _ in }
-        )
+        func store(missing: Set<String>) -> SecureStoreAdapter {
+            SecureStoreAdapter(
+                read: { _ in nil },
+                presenceStatus: { missing.contains($0) ? .missing : .present },
+                save: { _, _ in },
+                delete: { _ in }
+            )
+        }
+        func issue(_ kind: CredentialHealthIssue.Kind, _ summary: String) -> CredentialHealthIssue {
+            CredentialHealthIssue(kind: kind, recordID: server.id, summary: summary)
+        }
+        let password = issue(.serverPassword, "Password missing on this device")
+        let preferredKey = issue(.preferredKey, "Preferred key needs re-import")
+        let passphrase = issue(.keyPassphrase, "Saved passphrase missing on this device")
 
-        let issue = CredentialHealth.check(server: server, keys: [key], secureStore: store)
+        // One gap at a time, so that no warning can stand in for another. Then the order of precedence.
+        let cases: [(missing: Set<String>, expected: CredentialHealthIssue?)] = [
+            ([], nil),
+            ([passwordID], password),
+            ([keyID], preferredKey),
+            ([passphraseID], passphrase),
+            ([keyID, passphraseID], preferredKey),
+            ([passwordID, keyID, passphraseID], password),
+        ]
+        for (missing, expected) in cases {
+            XCTAssertEqual(
+                CredentialHealth.check(server: server, keys: [key], secureStore: store(missing: missing)),
+                expected,
+                "Missing: \(missing.sorted())"
+            )
+        }
 
-        XCTAssertEqual(issue?.summary, "Password missing on this device")
         XCTAssertEqual(
-            CredentialHealth.check(key: key, secureStore: store).map(\.summary),
+            CredentialHealth.check(
+                key: key, secureStore: store(missing: [passwordID, keyID, passphraseID])
+            ).map(\.summary),
             [
                 "Private key missing on this device",
                 "Saved passphrase missing on this device"
@@ -428,9 +445,24 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 context: context,
                 secureStore: store.adapter
             )
-        )
-        XCTAssertTrue(store.savedIDs.isEmpty)
+        ) { error in
+            XCTAssertEqual(error as? ServerProfileWriterError, .invalidPortForward)
+        }
+        XCTAssertEqual(store.saveAttemptIDs, [])
         XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
+    }
+
+    /// The tests of validation before saving rely on this: a rolled-back write must still count.
+    func testRecordingStoreRemembersASaveThatWasDeletedAgain() throws {
+        let store = RecordingSecureStore()
+        store.seed(id: "seeded", value: "old-secret")
+        XCTAssertEqual(store.saveAttemptIDs, [])
+
+        try store.adapter.save("staged", Data("secret".utf8))
+        store.adapter.delete("staged")
+
+        XCTAssertEqual(store.savedIDs, ["seeded"])
+        XCTAssertEqual(store.saveAttemptIDs, ["staged"])
     }
 
     func testServerProfileWriterAllowsLocalTransportWithoutSSHHostFields() throws {
@@ -496,7 +528,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH for this server.")
             )
         }
-        XCTAssertTrue(store.savedIDs.isEmpty)
+        XCTAssertEqual(store.saveAttemptIDs, [])
         XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
     }
 
@@ -809,7 +841,12 @@ final class ArchitectureDeepeningTests: XCTestCase {
             )
         }
 
-        for (mode, other) in [(AuthMode.auto, AuthMode.password), (.password, .key), (.key, .auto)] {
+        let switches: [(mode: AuthMode, other: AuthMode, expected: ServerProfileWriterError)] = [
+            (.auto, .password, .missingPassword),
+            (.password, .key, .missingKey),
+            (.key, .auto, .missingPassword),
+        ]
+        for (mode, other, expected) in switches {
             let server = ServerProfile(
                 name: "Imported",
                 hostname: "prod.example.com",
@@ -824,7 +861,9 @@ final class ArchitectureDeepeningTests: XCTestCase {
                     draft(name: "Switched", authMode: other), mode: .update(server), context: context, secureStore: store.adapter
                 ),
                 "Switching from \(mode) to \(other) needs a credential"
-            )
+            ) { error in
+                XCTAssertEqual(error as? ServerProfileWriterError, expected)
+            }
             XCTAssertEqual(server.name, "Imported")
 
             try ServerProfileWriter.save(
@@ -836,8 +875,10 @@ final class ArchitectureDeepeningTests: XCTestCase {
             try ServerProfileWriter.save(
                 draft(name: "New", authMode: .auto), mode: .insert, context: context, secureStore: store.adapter
             )
-        )
-        XCTAssertTrue(store.savedIDs.isEmpty)
+        ) { error in
+            XCTAssertEqual(error as? ServerProfileWriterError, .missingPassword)
+        }
+        XCTAssertEqual(store.saveAttemptIDs, [])
     }
 
     /// The form of a Local server shows no jump host, so a missing one must not block other edits.
@@ -972,22 +1013,35 @@ final class ArchitectureDeepeningTests: XCTestCase {
             jumpHostID: nil
         )
 
+        var commitCount = 0
         XCTAssertThrowsError(
             try ServerProfileWriter.save(
                 draft,
                 mode: .update(server),
                 context: context,
                 secureStore: store.adapter,
-                commit: { _ in throw CommitFailure() }
+                commit: { _ in
+                    // The edit and the new password must both be staged, or there is nothing to roll back.
+                    commitCount += 1
+                    XCTAssertEqual(server.name, "Broken")
+                    XCTAssertEqual(server.passwordKeychainID, "old-password")
+                    XCTAssertEqual(store.savedPayloads, ["old-password": Data("new-secret".utf8)])
+                    throw CommitFailure()
+                },
+                configLookup: { _ in nil }
             )
-        )
+        ) { error in
+            XCTAssertTrue(error is CommitFailure, "Unexpected error: \(error)")
+        }
 
+        XCTAssertEqual(commitCount, 1)
         XCTAssertEqual(server.name, "Prod")
         XCTAssertEqual(server.hostname, "prod.example.com")
         XCTAssertEqual(server.port, 22)
         XCTAssertEqual(server.username, "deploy")
         XCTAssertEqual(server.passwordKeychainID, "old-password")
-        XCTAssertEqual(store.savedPayloads["old-password"], Data("old-secret".utf8))
+        XCTAssertEqual(store.savedPayloads, ["old-password": Data("old-secret".utf8)])
+        XCTAssertEqual(store.saveAttemptIDs, ["old-password", "old-password"], "Staged once, restored once")
         XCTAssertTrue(store.deletedIDs.isEmpty)
     }
 
@@ -1262,6 +1316,8 @@ private struct CommitFailure: Error {}
 
 private final class RecordingSecureStore: @unchecked Sendable {
     private(set) var savedPayloads: [String: Data] = [:]
+    /// Every identifier passed to `save`, in order. A later delete does not remove it, and `seed` adds none.
+    private(set) var saveAttemptIDs: [String] = []
     private(set) var deletedIDs: [String] = []
     private(set) var readIDs: [String] = []
 
@@ -1283,6 +1339,7 @@ private final class RecordingSecureStore: @unchecked Sendable {
                 self?.savedPayloads[id] == nil ? .missing : .present
             },
             save: { [weak self] id, data in
+                self?.saveAttemptIDs.append(id)
                 self?.savedPayloads[id] = data
             },
             delete: { [weak self] id in
