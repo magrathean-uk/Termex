@@ -68,21 +68,25 @@ struct RemoteForwardTarget: Hashable {
 actor SSHForwardManager {
     // Weak: the connection owns this manager.
     private weak var connection: SSHConnection?
-    private var localServers: [UUID: PortForwardingServer] = [:]
-    private var dynamicServers: [UUID: PortForwardingServer] = [:]
+    private var listeners: [UUID: PortForwardingServer] = [:]
     private var remoteForwards: [UUID: RemoteForwardKey] = [:]
+    private var isClosing = false
+    private let runListener: @Sendable (PortForwardingServer) async throws -> Int
     private static let stopAnswerTimeout: TimeInterval = 5
 
-    init(connection: SSHConnection) {
+    init(
+        connection: SSHConnection,
+        runListener: @escaping @Sendable (PortForwardingServer) async throws -> Int = { try await $0.run() }
+    ) {
         self.connection = connection
+        self.runListener = runListener
     }
 
     func startLocalForward(_ forward: SSHForward) async throws -> SSHForwardHandle {
         guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
             throw SSHForwardError.invalidTarget
         }
-        guard let connection else { throw SSHCoreError.connectionLost }
-        let id = UUID()
+        guard let connection, !isClosing else { throw SSHCoreError.connectionLost }
         let server = PortForwardingServer(
             group: connection.group,
             bindHost: forward.bindAddress,
@@ -102,14 +106,11 @@ actor SSHForwardManager {
                 }
             }
         }
-        let boundPort = try await server.run()
-        localServers[id] = server
-        return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: boundPort)
+        return try await startListener(server, address: forward.bindAddress)
     }
 
     func startDynamicForward(_ forward: SSHForward) async throws -> SSHForwardHandle {
-        guard let connection else { throw SSHCoreError.connectionLost }
-        let id = UUID()
+        guard let connection, !isClosing else { throw SSHCoreError.connectionLost }
         let server = PortForwardingServer(
             group: connection.group,
             bindHost: forward.bindAddress,
@@ -128,22 +129,33 @@ actor SSHForwardManager {
                 })
             )
         }
-        let boundPort = try await server.run()
-        dynamicServers[id] = server
-        return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: boundPort)
+        return try await startListener(server, address: forward.bindAddress)
+    }
+
+    private func startListener(_ server: PortForwardingServer, address: String) async throws -> SSHForwardHandle {
+        let boundPort = try await runListener(server)
+        // stopAll may have drained the listeners while the bind was suspended.
+        guard !isClosing else {
+            await server.close()
+            throw SSHCoreError.connectionLost
+        }
+        let handle = SSHForwardHandle(boundAddress: address, boundPort: boundPort)
+        listeners[handle.id] = server
+        return handle
     }
 
     func startRemoteForward(_ forward: SSHForward, answerWithin seconds: TimeInterval) async throws -> SSHForwardHandle {
         guard let targetHost = forward.targetHost, let targetPort = forward.targetPort else {
             throw SSHForwardError.invalidTarget
         }
-        guard let connection else { throw SSHCoreError.connectionLost }
+        guard let connection, !isClosing else { throw SSHCoreError.connectionLost }
 
         let boundPort = try await connection.sendTCPForwardRequest(
             host: forward.bindAddress,
             port: forward.bindPort,
             answerWithin: seconds
         )
+        guard !isClosing else { throw SSHCoreError.connectionLost }
         let actualPort = boundPort ?? forward.bindPort
         let key = try await connection.registerRemoteForward(
             listeningHost: forward.bindAddress,
@@ -151,6 +163,10 @@ actor SSHForwardManager {
             targetHost: targetHost,
             targetPort: targetPort
         )
+        guard !isClosing else {
+            await connection.removeRemoteForward(key)
+            throw SSHCoreError.connectionLost
+        }
         let id = UUID()
         remoteForwards[id] = key
         return SSHForwardHandle(id: id, boundAddress: forward.bindAddress, boundPort: actualPort)
@@ -159,11 +175,7 @@ actor SSHForwardManager {
     /// Nothing reaches the target of a remote forward from here on. The server is asked to close its listener
     /// too, but a server that does not answer must not hold up the caller and the lease of the connection.
     func stopForward(_ handle: SSHForwardHandle) async {
-        if let server = localServers.removeValue(forKey: handle.id) {
-            await server.close()
-            return
-        }
-        if let server = dynamicServers.removeValue(forKey: handle.id) {
+        if let server = listeners.removeValue(forKey: handle.id) {
             await server.close()
             return
         }
@@ -178,17 +190,13 @@ actor SSHForwardManager {
     /// For a connection that is closing. The server drops its remote listeners
     /// with the connection, so nothing here waits for an answer from it.
     func stopAll() async {
-        let local = localServers.values
-        let dynamic = dynamicServers.values
+        isClosing = true
+        let activeListeners = listeners.values
         let remote = remoteForwards.values
-        localServers.removeAll()
-        dynamicServers.removeAll()
+        listeners.removeAll()
         remoteForwards.removeAll()
 
-        for server in local {
-            await server.close()
-        }
-        for server in dynamic {
+        for server in activeListeners {
             await server.close()
         }
         for key in remote {
@@ -200,7 +208,7 @@ actor SSHForwardManager {
         // The listener on this device stays open when the connection behind it is
         // lost, and then closes everything that connects to it.
         guard connection?.isActive == true else { return false }
-        if let server = localServers[handle.id] ?? dynamicServers[handle.id] {
+        if let server = listeners[handle.id] {
             return server.isRunning
         }
         return remoteForwards[handle.id] != nil
@@ -209,7 +217,7 @@ actor SSHForwardManager {
     /// Whether a client has a connection open through this forward. The remote forwards of one
     /// SSH connection count together.
     func isForwardInUse(_ handle: SSHForwardHandle) -> Bool {
-        if let server = localServers[handle.id] ?? dynamicServers[handle.id] {
+        if let server = listeners[handle.id] {
             return server.openConnections.isInUse
         }
         guard remoteForwards[handle.id] != nil else { return false }

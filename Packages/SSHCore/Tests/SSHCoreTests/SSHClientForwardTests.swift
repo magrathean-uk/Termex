@@ -32,8 +32,8 @@ final class SSHClientForwardTests: XCTestCase {
         XCTAssertTrue(isActive)
 
         await client.setNetworkConnectionsAllowed(false)
-        let late = try? await sendAndReceive("late", port: port)
-        XCTAssertNil(late, "the listener must close with its connection")
+        let rebound = try await EchoServer.start(port: port)
+        try await rebound.stop()
         let isActiveAfterwards = await client.isForwardActive(handle)
         XCTAssertFalse(isActiveAfterwards)
         try await client.shutdown()
@@ -61,8 +61,8 @@ final class SSHClientForwardTests: XCTestCase {
         await client.stopForward(handle)
         let isActiveAfterwards = await client.isForwardActive(handle)
         XCTAssertFalse(isActiveAfterwards)
-        let late = try? await sendAndReceive("late", port: port)
-        XCTAssertNil(late, "the server must stop listening")
+        let rebound = try await EchoServer.start(port: port)
+        try await rebound.stop()
         try await client.shutdown()
         try await echo.stop()
         try await server.stop()
@@ -98,6 +98,48 @@ final class SSHClientForwardTests: XCTestCase {
         try await client.shutdown()
         try await echo.stop()
         try await server.stop()
+    }
+
+    func testForwardBindingThatFinishesAfterTeardownReleasesItsPort() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let host = SSHHost(hostname: "forward.test", username: "fixture")
+        for kind in [SSHForwardKind.local, .dynamic] {
+            let connection = SSHConnection(host: host, group: group, parent: nil, forwardAgent: false, agentProvider: nil)
+            let bindEntered = XCTestExpectation(description: "The \(kind) listener starts binding")
+            let (permission, allowBind) = AsyncStream<Void>.makeStream()
+            let bound = group.next().makePromise(of: Int.self)
+            let manager = SSHForwardManager(connection: connection) { listener in
+                bindEntered.fulfill()
+                for await _ in permission {}
+                do {
+                    let port = try await listener.run()
+                    bound.succeed(port)
+                    return port
+                } catch {
+                    bound.fail(error)
+                    throw error
+                }
+            }
+            let forward = SSHForward(
+                kind: kind, bindAddress: "127.0.0.1", bindPort: 0, targetHost: "127.0.0.1", targetPort: 9
+            )
+            let start = Task {
+                if kind == .local { try await manager.startLocalForward(forward) }
+                else { try await manager.startDynamicForward(forward) }
+            }
+            let entered = await XCTWaiter.fulfillment(of: [bindEntered], timeout: 5)
+            XCTAssertEqual(entered, .completed)
+            await manager.stopAll()
+            allowBind.finish()
+            do {
+                let handle = try await start.value
+                await manager.stopForward(handle)
+                XCTFail("The closing connection returned a forward handle")
+            } catch SSHCoreError.connectionLost {}
+            let port = try await bound.futureResult.get()
+            let replacement = try await EchoServer.start(port: port)
+            try await replacement.stop()
+        }
     }
 
     // MARK: A server that does not answer
@@ -271,10 +313,10 @@ private struct EchoServer {
     let listener: Channel
     var port: Int { listener.localAddress?.port ?? 0 }
 
-    static func start() async throws -> EchoServer {
+    static func start(port: Int = 0) async throws -> EchoServer {
         let listener = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .childChannelInitializer { $0.pipeline.addHandler(EchoHandler()) }
-            .bind(host: "127.0.0.1", port: 0).get()
+            .bind(host: "127.0.0.1", port: port).get()
         return EchoServer(listener: listener)
     }
 

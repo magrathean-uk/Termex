@@ -1,10 +1,36 @@
 import Foundation
 import NIOCore
 import NIOEmbedded
+@preconcurrency import NIOSSH
 @testable import SSHCore
 import XCTest
 
 final class SFTPSessionTests: XCTestCase {
+    func testCancelledChannelWriterQueuesNoPacket() async throws {
+        let channel = NIOAsyncTestingChannel()
+        let writer = SFTPChannelWriter(channel: channel)
+        let (permission, release) = AsyncStream<Void>.makeStream()
+        let writing = Task {
+            for await _ in permission {}
+            try await writer.write(.initialize(version: 3))
+        }
+        writing.cancel()
+        release.finish()
+        do {
+            try await writing.value
+            XCTFail("The cancelled write succeeded")
+        } catch is CancellationError {}
+        let cancelledPacket = try await channel.readOutbound(as: SSHChannelData.self)
+        XCTAssertNil(cancelledPacket)
+
+        try await writer.write(.initialize(version: 3))
+        let packet = try await channel.readOutbound(as: SSHChannelData.self)
+        XCTAssertNotNil(packet)
+        let extraPacket = try await channel.readOutbound(as: SSHChannelData.self)
+        XCTAssertNil(extraPacket)
+        _ = try await channel.finish(acceptAlreadyClosed: true)
+    }
+
     func testInitializeSendsInitAndRequiresVersion3() async throws {
         let writer = MockSFTPWriter()
         let session = SFTPSession(writer: writer)

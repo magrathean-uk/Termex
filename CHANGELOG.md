@@ -123,6 +123,7 @@ release metadata, not here.
   through a jump host ends at once when the network path is dead.
 - A command that passes its time limit is no longer started a second time. A server that prints faster than the terminal
   can show no longer fills the memory. An impossible port gives a message instead of closing the app.
+- Ending an SSH connection releases local and dynamic ports even when a listener was still opening.
 - A forwarded agent stops using a key when its passphrase leaves the passphrase cache, unless you saved the passphrase.
   The connection report lists the keys that are offered and why others are not.
 - A password typed after a failed login also serves the automatic reconnects until you disconnect, and can be saved.

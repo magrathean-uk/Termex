@@ -315,31 +315,38 @@ final class SSHClientPoolTests: XCTestCase {
 
     func testCancelledJoinerLeavesWithoutDisturbingOthers() async throws {
         let client = SSHClient()
-        let factory = ConnectionFactory(host: host, gate: true)
+        let factory = ConnectionFactory(host: host, gate: true, releaseTimeout: nil)
         let key = key()
+        addTeardownBlock {
+            await factory.openGate()
+            try? await client.shutdown()
+        }
 
         let staying = Task {
             try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
         }
         try await factory.waitForAttempts(1)
+        let returned = XCTestExpectation(description: "The cancelled joiner returns while the handshake is held")
         let leaving = Task {
-            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+            defer { returned.fulfill() }
+            return try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
         }
-        try await Task.sleep(nanoseconds: 100_000_000)
+        let enrolled = try await eventually { await client.connectWaiterCount(for: key) == 2 }
+        XCTAssertTrue(enrolled)
         leaving.cancel()
-        // The cancelled joiner returns at once, while the connect is still open.
+        let result = await XCTWaiter.fulfillment(of: [returned], timeout: 2)
+        XCTAssertEqual(result, .completed)
+        await factory.openGate()
         do {
             _ = try await leaving.value
             XCTFail("Expected CancellationError")
         } catch is CancellationError {}
 
-        await factory.openGate()
         let connection = try await staying.value
         let made = await factory.made
         XCTAssertEqual(made.count, 1)
         let leases = await client.leaseCount(for: connection)
         XCTAssertEqual(leases, 1, "the cancelled joiner must not hold a lease")
-        try await client.shutdown()
     }
 
     func testDisablingNetworkDuringConnectFailsWaitersAndClosesLateResult() async throws {
@@ -403,14 +410,23 @@ final class SSHClientPoolTests: XCTestCase {
 
     func testCancellingOnlyWaiterAbandonsConnect() async throws {
         let client = SSHClient()
-        let factory = ConnectionFactory(host: host, gate: true)
+        let factory = ConnectionFactory(host: host, gate: true, releaseTimeout: nil)
         let key = key()
+        addTeardownBlock {
+            await factory.openGate()
+            try? await client.shutdown()
+        }
 
+        let returned = XCTestExpectation(description: "The only waiter returns while the handshake is held")
         let task = Task {
-            try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
+            defer { returned.fulfill() }
+            return try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
         }
         try await factory.waitForAttempts(1)
         task.cancel()
+        let result = await XCTWaiter.fulfillment(of: [returned], timeout: 2)
+        XCTAssertEqual(result, .completed)
+        await factory.openGate()
         do {
             _ = try await task.value
             XCTFail("Expected CancellationError")
@@ -418,7 +434,6 @@ final class SSHClientPoolTests: XCTestCase {
 
         // The handshake completes anyway (it ignored cancellation); its connection
         // must be closed, not left tracked with no owner.
-        await factory.openGate()
         try await factory.waitForMade(1)
         try await Task.sleep(nanoseconds: 100_000_000)
         let made = await factory.made
@@ -429,7 +444,6 @@ final class SSHClientPoolTests: XCTestCase {
         // A new caller starts a fresh connect.
         let fresh = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
         XCTAssertFalse(fresh === made[0])
-        try await client.shutdown()
     }
 }
 
@@ -456,14 +470,16 @@ private func eventually(_ condition: () async -> Bool) async throws -> Bool {
 private actor ConnectionFactory {
     struct Timeout: Error {}
     private let host: SSHHost
+    private let releaseTimeout: Duration?
     private var open: Bool
     private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
     private(set) var attempts = 0
     private(set) var made: [SSHConnection] = []
 
-    init(host: SSHHost, gate: Bool) {
+    init(host: SSHHost, gate: Bool, releaseTimeout: Duration? = .seconds(3)) {
         self.host = host
         self.open = !gate
+        self.releaseTimeout = releaseTimeout
     }
 
     func openGate() {
@@ -499,13 +515,14 @@ private actor ConnectionFactory {
     func make() async throws -> SSHConnection {
         attempts += 1
         if !open {
-            // The gate gives up after 3 s so a broken pool fails the test instead of hanging it.
             let id = UUID()
             await withCheckedContinuation { continuation in
                 waiters.append((id, continuation))
-                Task {
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                    self.expire(id)
+                if let releaseTimeout {
+                    Task {
+                        try? await Task.sleep(for: releaseTimeout)
+                        self.expire(id)
+                    }
                 }
             }
         }

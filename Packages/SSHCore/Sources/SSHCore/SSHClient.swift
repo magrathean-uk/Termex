@@ -1252,6 +1252,10 @@ public actor SSHClient {
         connectionLeases[connection.connectionID]?.count ?? 0
     }
 
+    func connectWaiterCount(for key: ConnectionKey) -> Int {
+        connectFlights[key]?.waiters.count ?? 0
+    }
+
     private func reusableConnection(
         for key: ConnectionKey,
         keepAliveInterval: TimeInterval?
@@ -3132,7 +3136,7 @@ final class CommandAttempt: @unchecked Sendable {
     }
 }
 
-private final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
+final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
     private let channel: Channel
 
     init(channel: Channel) {
@@ -3143,6 +3147,7 @@ private final class SFTPChannelWriter: SFTPWriter, @unchecked Sendable {
         var buffer = channel.allocator.buffer(capacity: 0)
         packet.encode(into: &buffer)
         let data = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
+        try Task.checkCancellation()
         try await channel.writeAndFlush(data).get()
     }
 }
