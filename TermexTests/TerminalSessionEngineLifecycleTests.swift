@@ -676,6 +676,22 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let started = await eventually(timeout: 0.2) { await !transport.startedHandles().isEmpty }
         XCTAssertFalse(started)
         XCTAssertTrue(engine.activeForwards.isEmpty)
+        let events = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
+        XCTAssertFalse(events.contains("forward.retry"), "a start was already under way when the row went")
+        engine.disconnect()
+    }
+
+    /// A web preview starts a forward each time it opens, so a long session can stop very many.
+    func testStoppedForwardsAreForgottenOnceTheirRowsAreGone() async throws {
+        let (engine, transport, _, _) = try await connectedSSHEngine()
+        for _ in 0 ..< 10 {
+            let started = await engine.startForward(firstForward, source: .preview)
+            await engine.stopForward(try XCTUnwrap(started))
+        }
+        XCTAssertTrue(engine.activeForwards.isEmpty)
+        XCTAssertLessThanOrEqual(engine.stopsByHandle.count, 1)
+        let stopped = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stopped.count, 10)
         engine.disconnect()
     }
 

@@ -223,7 +223,7 @@ final class TerminalSessionEngine {
     /// Rows that are being started again, by hand or after a port was released.
     @ObservationIgnored private var forwardRetriesUnderWay: Set<UUID> = []
     /// Every handle is stopped once, by the first that asks. Others wait for that stop.
-    @ObservationIgnored private var stopsByHandle: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private(set) var stopsByHandle: [UUID: Task<Void, Never>] = [:]
     /// Manual or retried starts still awaiting the transport, with the
     /// generation and epoch they belong to, so restore does not duplicate them.
     @ObservationIgnored private var inFlightForwardStarts: [UUID: (forward: SSHForward, generation: UInt64, epoch: UInt64)] = [:]
@@ -2148,6 +2148,9 @@ final class TerminalSessionEngine {
     /// Starts the remote stops now and tracks them until they finish.
     @discardableResult
     private func stopForwardHandles(_ handles: [SSHForwardHandle], host: SSHHost) -> Task<Void, Never>? {
+        // Nobody asks again for a handle that has no row any more.
+        let known = Set((activeForwards.map(\.handle) + handles).map(\.id))
+        stopsByHandle = stopsByHandle.filter { known.contains($0.key) }
         let running = handles.compactMap { stopsByHandle[$0.id] }
         let unstopped = handles.filter { stopsByHandle[$0.id] == nil }
         guard !unstopped.isEmpty else {
