@@ -25,6 +25,15 @@ final class KeyImportViewModel {
         isEncrypted = (try? OpenSSHPrivateKeyParser.isEncrypted(keyData)) ?? false
     }
 
+    /// What the file picker returned. A failure is shown and leaves the draft as it is.
+    func filePicked(_ result: Result<[URL], any Error>) {
+        do {
+            if let url = try PickedFile.url(from: result) { loadFile(url: url) }
+        } catch {
+            errorMessage = UserFacingMessage.keyImport(error)
+        }
+    }
+
     func loadFile(url: URL) {
         Log.keyImport.debug(" loadFile called for \(url.lastPathComponent)")
         let hasAccess = url.startAccessingSecurityScopedResource()
@@ -530,9 +539,7 @@ struct KeyImportView: View {
             allowedContentTypes: [.data, .plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case let .success(urls) = result, let url = urls.first {
-                viewModel.loadFile(url: url)
-            }
+            viewModel.filePicked(result)
         }
         // Leaving the screen while the key is still being opened must not import it afterwards.
         .onDisappear { saveTask?.cancel() }
