@@ -79,6 +79,47 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         )
     }
 
+    func testRepairPreservesOrderAndDuplicatesAcrossLargePreferenceLists() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MaintenancePreferences-\(UUID().uuidString)", isDirectory: true)
+        let server = ServerProfile(name: "App", hostname: "app.example", username: "deploy")
+        let certificates = [UUID(), UUID()]
+        for name in ["first", "second"] {
+            context.insert(KeyRecord(name: name, keyType: "ed25519", keychainID: name))
+        }
+        for id in certificates {
+            context.insert(CertificateRecord(id: id, name: "Cert", certType: "user", publicKeyData: Data([1])))
+        }
+        let keys = Array(repeating: ["second", "first", "second"], count: 256).flatMap { $0 }
+        let retainedCertificates = Array(repeating: certificates.reversed(), count: 256).flatMap { $0 }
+        server.preferredKeyIDs = keys + ["missing-key"]
+        server.preferredCertificateIDs = retainedCertificates + [UUID()]
+        context.insert(server)
+        try context.save()
+
+        let store = ArchiveImportMemoryStore()
+        let startupPolicy = policy(sync: false, launch: UUID(), at: start)
+        func repair() throws -> AppDataMaintenanceResult {
+            try AppDataMaintenance.repairDanglingReferences(
+                in: context, secureStore: store.adapter, policy: startupPolicy,
+                protectedUploadPaths: { [] }, liveTransferIDs: { [] },
+                uploadStagingRoot: root.appendingPathComponent("Uploads"),
+                draftStore: RemoteEditorDraftStore(rootURL: root.appendingPathComponent("Drafts"))
+            )
+        }
+
+        let result = try repair()
+        XCTAssertEqual(result.removedKeyReferences, 1)
+        XCTAssertEqual(result.removedCertificateReferences, 1)
+        let refreshed = try XCTUnwrap(ModelContext(context.container).fetch(FetchDescriptor<ServerProfile>()).first)
+        XCTAssertEqual(refreshed.preferredKeyIDs, keys)
+        XCTAssertEqual(refreshed.preferredCertificateIDs, retainedCertificates)
+
+        let repeated = try repair()
+        XCTAssertFalse(repeated.didMutate)
+    }
+
     private func assertAllReferencesKept(_ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID, file: file, line: line)
         XCTAssertEqual(fixture.server.preferredKeyIDs, [fixture.missingKeyID], file: file, line: line)

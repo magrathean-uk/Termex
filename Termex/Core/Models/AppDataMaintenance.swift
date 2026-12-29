@@ -563,12 +563,26 @@ enum AppDataMaintenance {
         // Only adds links between records that are both here, so sync need not have settled.
         result.linkedKeyCertificates = CertificateLinks.attach(certificates, to: keys)
 
+        func prune<ID: Hashable>(
+            _ existing: [ID], valid: Set<ID>, reference: (ID) -> String, assign: ([ID]) -> Void
+        ) -> Int {
+            let keep = allowed(existing, valid: valid, reference: reference)
+            let filtered = existing.filter { keep.contains($0) }
+            let removed = existing.count - filtered.count
+            if removed > 0 { assign(filtered) }
+            return removed
+        }
+
         for server in servers {
-            result.removedKeyReferences += server.retainOnlyPreferredKeyIDs(
-                allowed(server.preferredKeyIDs, valid: validKeyIDs) { "server-key:\(server.id)>\($0)" }
+            result.removedKeyReferences += prune(
+                server.preferredKeyIDs, valid: validKeyIDs,
+                reference: { "server-key:\(server.id)>\($0)" },
+                assign: { server.preferredKeyIDs = $0 }
             )
-            result.removedCertificateReferences += server.retainOnlyPreferredCertificateIDs(
-                allowed(server.preferredCertificateIDs, valid: validCertificateIDs) { "server-cert:\(server.id)>\($0)" }
+            result.removedCertificateReferences += prune(
+                server.preferredCertificateIDs, valid: validCertificateIDs,
+                reference: { "server-cert:\(server.id)>\($0)" },
+                assign: { server.preferredCertificateIDs = $0 }
             )
             // A jump host that is missing or part of a loop stays as it is: connecting then says
             // so. Clearing it would turn the route into a direct connection without asking.
