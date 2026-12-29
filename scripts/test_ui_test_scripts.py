@@ -230,5 +230,135 @@ class UITestScriptTests(unittest.TestCase):
             self.assertIn("testA: passed on attempt 2", result.stdout)
 
 
+CAPTURE_XCODEBUILD = """#!/usr/bin/env python3
+import os, pathlib, sys
+root = pathlib.Path(os.environ["TEST_RUNNER_TERMEX_ASC_SCREENSHOT_DIR"])
+for shot in os.environ["STUB_SHOTS"].split():
+    (root / shot).parent.mkdir(exist_ok=True)
+    (root / shot).write_text("" if shot in os.environ.get("STUB_EMPTY", "").split() else "new")
+sys.exit(int(os.environ.get("STUB_STATUS", "0")))
+"""
+
+MAGICK = """#!/usr/bin/env python3
+import os, pathlib, sys
+log = pathlib.Path(os.environ["STUB_ROOT"]) / "magick-calls"
+with open(log, "a") as f:
+    f.write(sys.argv[1] + "\\n")
+failed = len(log.read_text().splitlines()) == int(os.environ.get("STUB_MAGICK_FAIL_CALL", "0"))
+pathlib.Path(sys.argv[-1].removeprefix("PNG24:")).write_text("" if failed else "converted")
+sys.exit(4 if failed else 0)
+"""
+
+
+@unittest.skipUnless(shutil.which("zsh"), "capture_asc_screenshots.sh needs zsh")
+class CaptureScreenshotTests(unittest.TestCase):
+    SHOTS = [path.name for path in sorted((REPO_ROOT / "marketing/app-store/screenshots/iPhone17ProMax").glob("*.png"))]
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="termex-capture-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root)
+        (self.root / "bin").mkdir()
+        for name, text in (("xcodebuild", CAPTURE_XCODEBUILD), ("magick", MAGICK), ("xcrun", "#!/bin/sh\n")):
+            (self.root / "bin" / name).write_text(text)
+            (self.root / "bin" / name).chmod(0o755)
+        # Both families and other pictures from before.
+        self.out = self.root / "out"
+        for name in [f"{family}/{shot}" for family in ("iphone", "ipad") for shot in self.SHOTS] + ["old/test.png"]:
+            (self.out / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.out / name).write_text("old")
+        self.before = self.files()
+
+    def files(self):
+        return {str(path.relative_to(self.out)): path.read_text() for path in self.out.rglob("*") if path.is_file()}
+
+    def capture(self, shots, out=None, **extra):
+        env = {k: v for k, v in os.environ.items() if k != "XCODEBUILD_WRAPPER"}
+        env.update({"PATH": f"{self.root}/bin:{env['PATH']}", "STUB_ROOT": str(self.root), "STUB_SHOTS": " ".join(shots)})
+        env.update(extra)
+        return subprocess.run(["zsh", str(SCRIPTS / "capture_asc_screenshots.sh"), "--device", "TEST",
+                               "--out", str(out or self.out)], env=env, cwd=self.root, capture_output=True, text=True)
+
+    def converted(self):
+        log = self.root / "magick-calls"
+        return [Path(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def assert_unchanged(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.files(), self.before)
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["ipad", "iphone", "old"])
+
+    def test_the_expected_set_is_the_one_the_ui_test_takes(self):
+        source = (REPO_ROOT / "TermexUITests/MarketingScreenshotTests.swift").read_text()
+        body = source.split("func testAppStoreScreenshots()")[1].split("\n    }\n")[0]
+        self.assertEqual(sorted(f"{name}.png" for name in re.findall(r'saveScreenshot\(named: "([^"]+)"', body)), self.SHOTS)
+
+    def test_only_the_new_set_is_converted_and_replaced(self):
+        result = self.capture([f"ipad/{shot}" for shot in self.SHOTS])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([path.name for path in self.converted()], self.SHOTS)
+        self.assertFalse(any(path.is_relative_to(self.out / name) for path in self.converted()
+                             for name in ("iphone", "ipad", "old")))
+        self.assertEqual(self.files(), {**self.before, **{f"ipad/{shot}": "converted" for shot in self.SHOTS}})
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["ipad", "iphone", "old"])
+        self.assertEqual(result.stdout.splitlines(), [str(self.out / "ipad" / shot) for shot in self.SHOTS])
+
+    def test_a_new_relative_folder_is_filled(self):
+        result = self.capture([f"iphone/{shot}" for shot in self.SHOTS], out="fresh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(path.name for path in (self.root / "fresh/iphone").iterdir()), self.SHOTS)
+
+    def test_an_incomplete_capture_fails_and_keeps_the_earlier_output(self):
+        full = [f"iphone/{shot}" for shot in self.SHOTS]
+        cases = {
+            "skipped": ([], {}),
+            "one missing": (full[:-1], {}),
+            "one empty": (full, {"STUB_EMPTY": full[0]}),
+            "one unknown": (full + ["iphone/09-new.png"], {}),
+            "two families": (full + ["ipad/" + self.SHOTS[0]], {}),
+            "unknown family": ([f"watch/{shot}" for shot in self.SHOTS], {}),
+        }
+        for name, (shots, extra) in cases.items():
+            with self.subTest(name):
+                result = self.capture(shots, **extra)
+                self.assert_unchanged(result)
+                self.assertIn("The earlier output is unchanged", result.stderr)
+                self.assertEqual(self.converted(), [])
+
+    def test_an_incomplete_capture_names_the_pictures(self):
+        result = self.capture([f"iphone/{shot}" for shot in self.SHOTS[1:]] + ["iphone/09-new.png"])
+        self.assertIn(f"Missing or empty: {self.SHOTS[0]}. Not expected: 09-new.png.", result.stderr)
+
+    def test_a_failed_replacement_puts_the_earlier_set_back(self):
+        (self.root / "bin" / "mv").write_text(
+            f'#!/bin/sh\necho >> "$STUB_ROOT/moves"\n[ "$(wc -l < "$STUB_ROOT/moves")" -ne 2 ] || exit 9\n'
+            f'exec {shutil.which("mv")} "$@"\n')
+        (self.root / "bin" / "mv").chmod(0o755)
+        result = self.capture([f"iphone/{shot}" for shot in self.SHOTS])
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assert_unchanged(result)
+
+    def test_a_set_published_by_another_capture_is_left_alone(self):
+        (self.root / "bin" / "mv").write_text(
+            f'#!/bin/sh\n{shutil.which("mv")} "$@"\n'
+            '[ -e "$2/other.png" ] || { mkdir -p "$OUT/iphone" && echo other > "$OUT/iphone/other.png"; }\n')
+        (self.root / "bin" / "mv").chmod(0o755)
+        result = self.capture([f"iphone/{shot}" for shot in self.SHOTS], OUT=str(self.out))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Another capture", result.stderr)
+        self.assertEqual([path.name for path in (self.out / "iphone").iterdir()], ["other.png"])
+
+    def test_a_failed_test_run_or_conversion_keeps_the_earlier_output(self):
+        full = [f"iphone/{shot}" for shot in self.SHOTS]
+        result = self.capture(full, STUB_STATUS="65")
+        self.assertEqual(result.returncode, 65, result.stderr)
+        self.assert_unchanged(result)
+        self.assertEqual(self.converted(), [])
+
+        result = self.capture(full, STUB_MAGICK_FAIL_CALL="4")
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assert_unchanged(result)
+        self.assertEqual(len(self.converted()), 4)
+
+
 if __name__ == "__main__":
     unittest.main()
