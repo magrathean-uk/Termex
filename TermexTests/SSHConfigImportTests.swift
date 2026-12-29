@@ -115,6 +115,80 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertNil(ConfigStore.lastImportDate())
     }
 
+    // MARK: Failed removal
+
+    func testConfigThatCannotBeRemovedStaysInUseAndCanBeRemovedLater() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        _ = try importConfig("Host prod.example\n  HostName elsewhere.example\n", in: context)
+        let redirected = makeServer("prod")
+        context.insert(redirected)
+        try context.save()
+        let description = try XCTUnwrap(ConfigStore.locationDescription())
+        let model = SSHConfigHostsViewModel()
+        model.hosts = try ConfigStore.resolveHosts()
+        model.locationDescription = description
+        model.hasConfig = true
+        model.hasLoaded = true
+
+        let allow = try refuseRemoval(in: configFolder())
+        model.clear(in: context)
+        XCTAssertEqual(model.errorMessage, UserFacingMessage.config(ConfigStoreError.removalFailed))
+        XCTAssertNil(model.changeMessage)
+        XCTAssertEqual(model.listState, .loaded)
+        XCTAssertEqual(model.locationDescription, description)
+        XCTAssertEqual(ConfigStore.locationDescription(), description)
+        XCTAssertEqual(try ConfigStore.overview().hosts.map(\.hostName), ["elsewhere.example"])
+        XCTAssertEqual(redirected.passwordKeychainID, "prod-password", "The route has not changed")
+
+        try allow()
+        model.errorMessage = nil
+        model.clear(in: context)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.hasConfig)
+        XCTAssertNil(model.locationDescription)
+        XCTAssertNil(ConfigStore.locationDescription())
+        XCTAssertThrowsError(try ConfigStore.overview())
+        XCTAssertNil(redirected.passwordKeychainID)
+    }
+
+    func testConfigIsClearedOnceItsFileIsGoneWhateverElseIsLeftInTheFolder() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        _ = try importConfig("Host prod\n", in: context)
+        let stuck = try configFolder().appendingPathComponent("stuck", isDirectory: true)
+        try FileManager.default.createDirectory(at: stuck, withIntermediateDirectories: true)
+        try Data().write(to: stuck.appendingPathComponent("file"))
+        let allow = try refuseRemoval(in: stuck)
+
+        XCTAssertNil(try ConfigStore.clearConfig(in: context))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stuck.path))
+        XCTAssertNil(ConfigStore.locationDescription())
+        XCTAssertThrowsError(try ConfigStore.overview()) { error in
+            guard case ConfigStoreError.missingBookmark = error else { return XCTFail("\(error)") }
+        }
+        try allow()
+        XCTAssertNil(try ConfigStore.clearConfig(in: context), "Without an import there is nothing to report")
+    }
+
+    func testBookmarkOfAnEarlierVersionIsClearedToo() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try "Host old\n".write(to: url, atomically: true, encoding: .utf8)
+        UserDefaults.standard.set(try url.bookmarkData(), forKey: "settings.sshConfigBookmark")
+        XCTAssertEqual(try ConfigStore.overview().hosts.map(\.hostAlias), ["old"])
+
+        XCTAssertNil(try ConfigStore.clearConfig(in: context))
+        XCTAssertNil(ConfigStore.locationDescription())
+        XCTAssertThrowsError(try ConfigStore.overview())
+    }
+
+    /// The SSH Config screen offers to clear only a config that has a description.
+    func testConfigInUseAlwaysHasADescription() throws {
+        _ = try importConfig("Host prod\n", in: ArchiveImportFixture.makeContext())
+        UserDefaults.standard.removeObject(forKey: "settings.sshConfigImportedDescription")
+        XCTAssertNotNil(ConfigStore.locationDescription())
+    }
+
     // MARK: Jump hosts
 
     func testTokensOfAJumpHostAreFilledInForItsTarget() throws {
@@ -227,6 +301,21 @@ final class SSHConfigImportTests: XCTestCase {
         ServerProfile(
             name: name, hostname: "\(name).example", username: "deploy", passwordKeychainID: "\(name)-password"
         )
+    }
+
+    private func configFolder() throws -> URL {
+        try XCTUnwrap(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+            .appendingPathComponent(ConfigStore.importedDirectoryName, isDirectory: true)
+    }
+
+    /// Nothing in the folder can be removed until the returned function is called.
+    private func refuseRemoval(in folder: URL) throws -> () throws -> Void {
+        func setPermissions(_ value: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: value], ofItemAtPath: folder.path)
+        }
+        try setPermissions(0o500)
+        addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        return { try setPermissions(0o700) }
     }
 
     private func importConfig(_ text: String, in context: ModelContext) throws -> String? {

@@ -35,6 +35,8 @@ release metadata, not here.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
   Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.
+- An imported SSH config that cannot be removed stays listed, and Termex says so. Before, it could stay in use after the
+  screen showed none.
 - Sixel pictures without colour settings are drawn. A faulty Kitty picture with an id or a number gets an error reply,
   and one that would cover more than 16.7 million pixels is refused.
 - Replacing a remote file keeps its owner, group and permissions and follows symbolic links, and the file is never

@@ -34,7 +34,7 @@ struct AppDataWipeResult: Equatable {
             message += " Some saved passwords or keys could not be removed from this device. Termex tries again when you next open it. Wipe again if you want to be sure."
         }
         if !removedAllFiles {
-            message += " Some temporary files could not be removed. Restart Termex, then wipe again to remove them."
+            message += " Some files, such as temporary files or the imported SSH config, could not be removed. Restart Termex, then wipe again to remove them."
         }
         return message
     }
@@ -143,6 +143,8 @@ struct AppDataWipePolicy {
             applicationSupport.appendingPathComponent(RemoteEditorDraftStore.folderName),
             applicationSupport.appendingPathComponent("TermexServerArchives"),
             applicationSupport.appendingPathComponent("TermexDemoServer"),
+            // Gone already, unless the config could not be removed.
+            applicationSupport.appendingPathComponent(ConfigStore.importedDirectoryName),
             caches.appendingPathComponent("RemoteFileCache"),
             caches.appendingPathComponent("TermexServerArchives"),
             caches.appendingPathComponent("TermexExports"),
