@@ -262,6 +262,23 @@ final class TransferEngineTests: XCTestCase {
         return harness
     }
 
+    func testLivenessCountsTheWholeBatchAndExcludesPausedRows() throws {
+        let harness = try makeHarness(autoStart: false)
+        let first = harness.directory.appendingPathComponent("first")
+        harness.engine.enqueueDownload(remotePath: "/first", to: first)
+        XCTAssertEqual(harness.guarder.activeTransferCount, 1)
+        harness.engine.active.first?.state = .resumable
+
+        harness.engine.enqueueDownloads(["second", "third"].map { name in
+            (remotePath: "/" + name, localFinal: harness.directory.appendingPathComponent(name))
+        })
+        XCTAssertEqual(harness.guarder.activeTransferCount, 2)
+        harness.engine.enqueueDownloads([])
+        XCTAssertEqual(harness.guarder.activeTransferCount, 2)
+        harness.engine.cancelAll()
+        XCTAssertEqual(harness.guarder.activeTransferCount, 0)
+    }
+
     func testUploadMovesThroughQueuedRunningCompletedVerified() async throws {
         let harness = try makeHarness()
         harness.backend.exists = false
