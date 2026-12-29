@@ -25,8 +25,8 @@ release metadata, not here.
   forward. AES-GCM with plain HMAC names and RSA keys on servers other than OpenSSH are accepted. A jump host that
   stopped answering no longer delays closing the route.
 - A session that shares a connection being opened by another one, such as a file transfer, shows the login message of
-  the server too. A shorter keepalive interval starts with a fresh count, so a late answer to an older keepalive no
-  longer closes the connection early.
+  the server too. A shorter keepalive interval starts with a fresh count, so an older keepalive that was not answered
+  no longer closes the connection early.
 - A server's own login method, keys and jump hosts win over the imported `ssh_config`. A `ProxyCommand` or a jump
   host in a `Match` block that Termex cannot follow is refused instead of ignored. Revoked host
   keys are not imported.
