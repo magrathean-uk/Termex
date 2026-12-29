@@ -22,6 +22,8 @@ enum UserFacingMessage {
                 return "The selected SSH config location does not contain a config file."
             case .removalFailed:
                 return "Termex couldn't remove the imported SSH config, so it is still in use. Try again."
+            case .changedDuringImport:
+                return "The SSH config changed while this file was being read. Import it again to replace the newer change."
             }
         }
 

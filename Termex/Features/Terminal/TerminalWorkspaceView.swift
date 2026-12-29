@@ -192,7 +192,8 @@ struct TerminalWorkspaceView: View {
             && layoutPlan(actual: stableSize).isFocusedPresentation
     }
 
-    var body: some View {
+    // The parts of `body`, from the inside out. As one chain it is too long for the compiler to type-check.
+    private var workspaceSurface: some View {
         VStack(spacing: 0) {
             GeometryReader { proxy in
                 let plan = layoutPlan(actual: proxy.size)
@@ -248,145 +249,157 @@ struct TerminalWorkspaceView: View {
             }
         }
         .onDisappear { cancelFocusRequests() }
-        .navigationTitle(workspaceTitle)
-        .navigationSubtitle(workspaceSubtitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(paneIDs.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
-        .toolbar {
-            if switcherIsNeeded {
-                ToolbarItem(placement: .principal) {
-                    paneSwitcher
+    }
+
+    private var workspaceWithToolbar: some View {
+        workspaceSurface
+            .navigationTitle(workspaceTitle)
+            .navigationSubtitle(workspaceSubtitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(paneIDs.isEmpty ? nil : theme.preferredChromeColorScheme, for: .navigationBar)
+            .toolbar {
+                if switcherIsNeeded {
+                    ToolbarItem(placement: .principal) {
+                        paneSwitcher
+                    }
                 }
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                let hidden = hiddenPaneIDs
-                if !hidden.isEmpty {
-                    Menu("Other Sessions", systemImage: "rectangle.stack") {
-                        ForEach(hidden, id: \.self) { id in
-                            Button(menuTitle(for: id)) {
-                                cancelFocusRequests()
-                                promotedPaneID = id
-                                lastFocusedPaneID = id
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let hidden = hiddenPaneIDs
+                    if !hidden.isEmpty {
+                        Menu("Other Sessions", systemImage: "rectangle.stack") {
+                            ForEach(hidden, id: \.self) { id in
+                                Button(menuTitle(for: id)) {
+                                    cancelFocusRequests()
+                                    promotedPaneID = id
+                                    lastFocusedPaneID = id
+                                }
                             }
                         }
+                        .accessibilityIdentifier("workspace.otherSessions")
                     }
-                    .accessibilityIdentifier("workspace.otherSessions")
-                }
 
-                if !paneIDs.isEmpty {
-                    Button("Snippets", systemImage: "text.badge.plus") {
-                        snippetFocusedPaneID = focusedPaneID()
-                        showingSnippets = true
+                    if !paneIDs.isEmpty {
+                        Button("Snippets", systemImage: "text.badge.plus") {
+                            snippetFocusedPaneID = focusedPaneID()
+                            showingSnippets = true
+                        }
+                        .accessibilityIdentifier("workspace.snippets")
                     }
-                    .accessibilityIdentifier("workspace.snippets")
-                }
 
-                Button("Add Session", systemImage: "plus") {
+                    Button("Add Session", systemImage: "plus") {
+                        if paneIDs.count < maxPanes {
+                            showingPicker = true
+                        } else {
+                            selectionError = "Workspace limit reached."
+                        }
+                    }
+                    .accessibilityIdentifier("workspace.addSessionToolbar")
+                }
+            }
+    }
+
+    private var workspaceWithSheets: some View {
+        workspaceWithToolbar
+            .focusedSceneValue(\.terminalCommands, commandActions)
+            .sheet(isPresented: $showingPicker) {
+                WorkspaceServerPicker(
+                    servers: servers,
+                    activeIDs: Set(paneIDs),
+                    addsTemporarily: isWorkplaceBacked
+                ) { server in
+                    guard !paneIDs.contains(server.id) else {
+                        selectionError = "Server already active."
+                        return
+                    }
                     if paneIDs.count < maxPanes {
-                        showingPicker = true
+                        add(server)
                     } else {
                         selectionError = "Workspace limit reached."
                     }
                 }
-                .accessibilityIdentifier("workspace.addSessionToolbar")
             }
-        }
-        .focusedSceneValue(\.terminalCommands, commandActions)
-        .sheet(isPresented: $showingPicker) {
-            WorkspaceServerPicker(
-                servers: servers,
-                activeIDs: Set(paneIDs),
-                addsTemporarily: isWorkplaceBacked
-            ) { server in
-                guard !paneIDs.contains(server.id) else {
-                    selectionError = "Server already active."
-                    return
-                }
-                if paneIDs.count < maxPanes {
-                    add(server)
-                } else {
-                    selectionError = "Workspace limit reached."
+            .sheet(isPresented: $showingAddServer) {
+                EditServerView(server: nil)
+            }
+            .sheet(isPresented: $showingSnippets, onDismiss: beginPendingSnippet) {
+                NavigationStack {
+                    SnippetsView { snippet in
+                        pendingSnippet = snippet
+                    }
                 }
             }
-        }
-        .sheet(isPresented: $showingAddServer) {
-            EditServerView(server: nil)
-        }
-        .sheet(isPresented: $showingSnippets, onDismiss: beginPendingSnippet) {
-            NavigationStack {
-                SnippetsView { snippet in
-                    pendingSnippet = snippet
-                }
-            }
-        }
-        .sheet(item: $snippetToConfirm) { snippet in
-            SnippetFillSheet(
-                command: snippet.command,
-                insertMode: snippet.insertMode,
-                sendMode: snippet.sendMode,
-                recipients: snippetRecipients,
-                defaultRecipientID: snippetFocusedPaneID
-            ) { filled, scope in
-                deliverSnippet(
-                    command: filled,
+            .sheet(item: $snippetToConfirm) { snippet in
+                SnippetFillSheet(
+                    command: snippet.command,
                     insertMode: snippet.insertMode,
                     sendMode: snippet.sendMode,
-                    scope: scope,
-                    recipients: snippetRecipients
-                )
-            }
-        }
-        .alert(
-            "Workspace",
-            isPresented: Binding(
-                get: { selectionError != nil },
-                set: { if !$0 { selectionError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(selectionError ?? "Unknown error.")
-        }
-        .disconnectConfirmation(for: $disconnectQuestion) { question in
-            SessionStore.shared.confirmDisconnect(question) {
-                if let server = resolveServer(question.serverID) { remove(server) }
-            }
-        }
-        .onChange(of: servers.map { $0.id }) { _, _ in
-            // A named workplace keeps a placeholder for a missing member so the layout
-            // survives; only the ad hoc workspace drops profiles that were deleted.
-            guard !isWorkplaceBacked else { return }
-            paneIDs.removeAll { resolveServer($0) == nil }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active, !paneIDs.isEmpty || isWorkplaceBacked {
-                saveCurrentRoute(for: paneIDs)
-            }
-        }
-        .onChange(of: paneIDs) { _, newIDs in
-            if !newIDs.isEmpty || isWorkplaceBacked {
-                saveCurrentRoute(for: newIDs)
-            }
-            if !isWorkplaceBacked {
-                recentWorkspaceServerIDsRaw = newIDs.map { $0.uuidString }.joined(separator: ",")
-            }
-        }
-        .onAppear {
-            // Restore recent session for the free Multi-Terminal workspace
-            if !isWorkplaceBacked && paneIDs.isEmpty && !recentWorkspaceServerIDsRaw.isEmpty {
-                let ids = recentWorkspaceServerIDsRaw
-                    .split(separator: ",")
-                    .compactMap { UUID(uuidString: String($0)) }
-                let restored = ids.compactMap { resolveServer($0) }
-                if !restored.isEmpty {
-                    paneIDs = restored.map(\.id)
+                    recipients: snippetRecipients,
+                    defaultRecipientID: snippetFocusedPaneID
+                ) { filled, scope in
+                    deliverSnippet(
+                        command: filled,
+                        insertMode: snippet.insertMode,
+                        sendMode: snippet.sendMode,
+                        scope: scope,
+                        recipients: snippetRecipients
+                    )
                 }
             }
+    }
 
-            if !paneIDs.isEmpty || isWorkplaceBacked {
-                saveCurrentRoute(for: paneIDs)
+    var body: some View {
+        workspaceWithSheets
+            .alert(
+                "Workspace",
+                isPresented: Binding(
+                    get: { selectionError != nil },
+                    set: { if !$0 { selectionError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(selectionError ?? "Unknown error.")
             }
-        }
+            .disconnectConfirmation(for: $disconnectQuestion) { question in
+                SessionStore.shared.confirmDisconnect(question) {
+                    if let server = resolveServer(question.serverID) { remove(server) }
+                }
+            }
+            .onChange(of: servers.map { $0.id }) { _, _ in
+                // A named workplace keeps a placeholder for a missing member so the layout
+                // survives; only the ad hoc workspace drops profiles that were deleted.
+                guard !isWorkplaceBacked else { return }
+                paneIDs.removeAll { resolveServer($0) == nil }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active, !paneIDs.isEmpty || isWorkplaceBacked {
+                    saveCurrentRoute(for: paneIDs)
+                }
+            }
+            .onChange(of: paneIDs) { _, newIDs in
+                if !newIDs.isEmpty || isWorkplaceBacked {
+                    saveCurrentRoute(for: newIDs)
+                }
+                if !isWorkplaceBacked {
+                    recentWorkspaceServerIDsRaw = newIDs.map { $0.uuidString }.joined(separator: ",")
+                }
+            }
+            .onAppear {
+                // Restore recent session for the free Multi-Terminal workspace
+                if !isWorkplaceBacked && paneIDs.isEmpty && !recentWorkspaceServerIDsRaw.isEmpty {
+                    let ids = recentWorkspaceServerIDsRaw
+                        .split(separator: ",")
+                        .compactMap { UUID(uuidString: String($0)) }
+                    let restored = ids.compactMap { resolveServer($0) }
+                    if !restored.isEmpty {
+                        paneIDs = restored.map(\.id)
+                    }
+                }
+
+                if !paneIDs.isEmpty || isWorkplaceBacked {
+                    saveCurrentRoute(for: paneIDs)
+                }
+            }
     }
 
     /// Always set (never empty) so the title area keeps one stable layout.
