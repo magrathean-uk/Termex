@@ -23,8 +23,7 @@ public final class UTF8StreamDecoder {
     private func validated(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
         bytes.withUnsafeBufferPointer { input in
             var output: [UInt8] = []
-            output.reserveCapacity(input.count)
-            // Valid input is copied in runs rather than one character at a time.
+            // Only allocate a repair buffer if a byte needs replacing.
             var runStart = 0
             var i = 0
             while i < input.count {
@@ -40,12 +39,15 @@ public final class UTF8StreamDecoder {
                     pending.append(contentsOf: input[i...])
                     return output
                 case .invalid:
+                    if runStart == 0 { output.reserveCapacity(input.count) }
                     output.append(contentsOf: input[runStart..<i])
                     output.append(contentsOf: [0xEF, 0xBF, 0xBD])
                     i += 1
                     runStart = i
                 }
             }
+            // A full slice can share its array storage until either copy changes.
+            if runStart == 0 { return Array(bytes) }
             output.append(contentsOf: input[runStart...])
             return output
         }
