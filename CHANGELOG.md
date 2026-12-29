@@ -225,6 +225,10 @@ release metadata, not here.
 - Replacing a downloaded folder no longer mixes old and new files when it is interrupted or when a file cannot be
   replaced. Transfers lists unfinished and failed transfers of servers that are not connected, and excludes demo
   transfers whose removal could not be saved.
+- Unfinished transfers are reachable with an empty server library. When removal fails, the transfer stays visible
+  and can be removed again. A successful removal updates the attention count in every window.
+- Transfers follows Reduce Motion. After the large-transfer warning is turned off, the terminal confirms the upload
+  destination with the usual size and file details.
 
 ### Servers, forwards and first run
 

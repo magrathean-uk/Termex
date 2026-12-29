@@ -656,12 +656,11 @@ struct TerminalSessionScreen: View {
     private func submitUpload(_ urls: [URL], engine: any UploadEnqueuing, destination: UploadDestination) {
         guard !isClosing else { return }
         // Server, destination and selection are captured here and never resolved again.
-        let result = uploadCoordinator.submit(
+        let result = uploadCoordinator.submitFromTerminal(
             urls: urls,
             engine: engine,
             serverName: viewModel.server.name,
-            destination: destination,
-            alwaysConfirm: true
+            destination: destination
         )
         if result == .rejected, !urls.isEmpty {
             viewModel.errorMessage = "Finish the upload that is waiting for confirmation first."

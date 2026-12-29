@@ -2,6 +2,7 @@ import SSHCore
 import SwiftUI
 
 struct TransferRowView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let record: TransferRecord
     let onCancel: () -> Void
     let onRetry: () -> Void
@@ -66,7 +67,7 @@ struct TransferRowView: View {
                     Button("Cancel", action: onCancel)
                         .buttonStyle(.borderless)
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             } else if TransferClassification.canCancel(record.state) {
                 HStack {
                     Spacer(minLength: 8)
@@ -87,7 +88,7 @@ struct TransferRowView: View {
         .padding(.vertical, 4)
         // The list would line the separator up with the status word at the end of the row.
         .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-        .animation(TermexDesign.Motion.standard, value: record.state)
+        .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: record.state)
     }
 
     static func fileName(of record: TransferRecord) -> String {

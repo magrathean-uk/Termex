@@ -8,9 +8,12 @@ struct TransfersSheet: View {
     let onOpenServer: ((ServerProfile) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query private var savedRecords: [TransferRecord]
     @Query private var servers: [ServerProfile]
     @State private var confirmingCancelAll = false
+    @State private var removalError: String?
+    @State private var removedDetachedIDs: Set<UUID> = []
 
     init(
         registry: TransferEngineRegistry,
@@ -41,7 +44,7 @@ struct TransfersSheet: View {
                             ForEach(inProgressRecords) { record in
                                 row(for: record)
                                     .transition(
-                                        .asymmetric(
+                                        reduceMotion ? .opacity : .asymmetric(
                                             insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top)),
                                             removal: .opacity.combined(with: .move(edge: .leading))
                                         )
@@ -54,7 +57,7 @@ struct TransfersSheet: View {
                         Section("Needs Attention") {
                             ForEach(attentionRecords) { record in
                                 row(for: record)
-                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                             }
                         }
                     }
@@ -74,15 +77,15 @@ struct TransfersSheet: View {
                         } else {
                             ForEach(recentRecords.prefix(50)) { record in
                                 row(for: record)
-                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                             }
                         }
                     }
                 }
             }
-            .animation(TermexDesign.Motion.standard, value: inProgressRecords.map(\.id))
-            .animation(TermexDesign.Motion.standard, value: attentionRecords.map(\.id))
-            .animation(TermexDesign.Motion.standard, value: recentRecords.map(\.id))
+            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: inProgressRecords.map(\.id))
+            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: attentionRecords.map(\.id))
+            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: recentRecords.map(\.id))
             .navigationTitle("Transfers")
             .screenTitleStyle()
             .toolbar {
@@ -107,6 +110,14 @@ struct TransfersSheet: View {
             } message: {
                 Text("This cancels every waiting, running and paused transfer in this list.")
             }
+            .alert("Could Not Remove Transfer", isPresented: Binding(
+                get: { removalError != nil },
+                set: { if !$0 { removalError = nil } }
+            )) {
+                Button("OK", role: .cancel) { removalError = nil }
+            } message: {
+                Text(removalError ?? "Please try again.")
+            }
         }
     }
 
@@ -128,6 +139,7 @@ struct TransfersSheet: View {
     /// Left over from an earlier launch, and not loaded until their server is connected.
     private var detachedRecords: [TransferRecord] {
         filtered(registry.transfersWithoutEngine(in: savedRecords))
+            .filter { !removedDetachedIDs.contains($0.id) }
             .sorted { $0.createdAt > $1.createdAt }
     }
 
@@ -149,8 +161,7 @@ struct TransfersSheet: View {
                 Spacer(minLength: 8)
                 if server == nil {
                     Button("Remove", role: .destructive) {
-                        modelContext.delete(record)
-                        try? modelContext.save()
+                        removeDetached(record)
                     }
                     .buttonStyle(.borderless)
                 } else if let server, let onOpenServer {
@@ -163,6 +174,16 @@ struct TransfersSheet: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func removeDetached(_ record: TransferRecord) {
+        do {
+            if try registry.removeDetachedTransfer(id: record.id, in: modelContext.container) {
+                removedDetachedIDs.insert(record.id)
+            }
+        } catch {
+            removalError = "\(TransferRowView.fileName(of: record)) could not be removed. Please try again."
+        }
     }
 
     static func detachedExplanation(for record: TransferRecord, serverName: String?) -> String {

@@ -67,7 +67,7 @@ struct UploadPrompt: Identifiable, Equatable {
     let serverName: String
     let items: [UploadPlan.Item]
     let destination: UploadDestination
-    let isLargeTransfer: Bool
+    let showsLargeTransferWarning: Bool
 
     var count: Int { items.count }
     var totalBytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
@@ -132,6 +132,17 @@ final class UploadPickerCoordinator {
         return Int64(values?.fileSize ?? values?.totalFileAllocatedSize ?? 0)
     }
 
+    /// A terminal's reported folder always needs confirmation, even without a size warning.
+    @discardableResult
+    func submitFromTerminal(
+        urls: [URL],
+        engine: any UploadEnqueuing,
+        serverName: String? = nil,
+        destination: UploadDestination
+    ) -> Submission {
+        submit(urls: urls, engine: engine, serverName: serverName, destination: destination, alwaysConfirm: true)
+    }
+
     /// Captures server, destination and the full selection now. Enqueues at once when nothing needs
     /// confirming; otherwise holds the batch in `prompt`. A second batch is refused while one is waiting.
     /// `alwaysConfirm` is for a destination that came from terminal output, which any printed text can forge.
@@ -164,7 +175,7 @@ final class UploadPickerCoordinator {
             serverName: name,
             items: items,
             destination: destination,
-            isLargeTransfer: large
+            showsLargeTransferWarning: warn
         )
         return .awaitingConfirmation
     }
@@ -183,7 +194,7 @@ final class UploadPickerCoordinator {
             engine: engine, name: prompt.serverName, items: prompt.items,
             destination: prompt.destination, chosen: chosen
         ) else { return nil }
-        if dontShowAgain && prompt.isLargeTransfer {
+        if dontShowAgain && prompt.showsLargeTransferWarning {
             defaults.set(true, forKey: Self.hideLargeTransferWarningKey)
         }
         self.prompt = nil

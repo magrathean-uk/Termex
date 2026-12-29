@@ -99,6 +99,7 @@ struct RootView: View {
                     switch dashboardContent {
                     case .empty:
                         activeSessionsSection
+                        needsAttentionSection
                         emptyStateSection
                     case .search:
                         searchResultSections
@@ -290,6 +291,7 @@ struct RootView: View {
             }
             .onChange(of: transferRegistry.engineList.count, initial: true) { countDetachedTransfers() }
             .onChange(of: showingTransfersSheet) { countDetachedTransfers() }
+            .onChange(of: transferRegistry.detachedRemovalRevision) { countDetachedTransfers() }
             .sheet(isPresented: $showingTailnetImport) {
                 TailnetImportView()
             }
@@ -601,10 +603,6 @@ struct RootView: View {
 
     @ViewBuilder
     private var librarySections: some View {
-        let summaries = DashboardLayout.summaries(
-            transfersNeedingAttention: transfersNeedingAttentionCount,
-            credentialIssues: credentialIssueCount
-        )
         let colliding = ServerRowFormatter.collidingNames(servers)
         let ordered = filteredServers
         let pinned = ordered.filter(\.isFavorite)
@@ -613,13 +611,7 @@ struct RootView: View {
         activeSessionsSection
         resumableSessionsSection(colliding: colliding)
 
-        if !summaries.isEmpty {
-            Section("Needs Attention") {
-                ForEach(summaries, id: \.self) { summary in
-                    summaryRow(summary)
-                }
-            }
-        }
+        needsAttentionSection
 
         if !pinned.isEmpty {
             Section("Pinned") {
@@ -671,6 +663,21 @@ struct RootView: View {
             Section("Sessions to Resume") {
                 ForEach(resumable) { server in
                     serverRow(server, colliding: colliding, idPrefix: "root.resume")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var needsAttentionSection: some View {
+        let summaries = DashboardLayout.summaries(
+            transfersNeedingAttention: transfersNeedingAttentionCount,
+            credentialIssues: credentialIssueCount
+        )
+        if !summaries.isEmpty {
+            Section("Needs Attention") {
+                ForEach(summaries, id: \.self) { summary in
+                    summaryRow(summary)
                 }
             }
         }
@@ -960,8 +967,10 @@ struct RootView: View {
     }
 
     private func countDetachedTransfers() {
-        let saved = (try? modelContext.fetch(FetchDescriptor<TransferRecord>())) ?? []
-        detachedTransferCount = transferRegistry.transfersWithoutEngine(in: saved).count
+        let context = ModelContext(modelContext.container)
+        if let saved = try? context.fetch(FetchDescriptor<TransferRecord>()) {
+            detachedTransferCount = transferRegistry.transfersWithoutEngine(in: saved).count
+        }
     }
 
     private var dashboardContent: DashboardLayout.Content {

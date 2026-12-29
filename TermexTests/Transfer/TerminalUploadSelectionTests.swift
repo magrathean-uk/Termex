@@ -51,7 +51,7 @@ final class TerminalUploadSelectionTests: XCTestCase {
             engine: { engine },
             destination: { .homeFallback },
             submit: { urls, engine, destination in
-                self.coordinator.submit(urls: urls, engine: engine, destination: destination, alwaysConfirm: true)
+                self.coordinator.submitFromTerminal(urls: urls, engine: engine, destination: destination)
             },
             fail: { errors.append($0) }
         )
