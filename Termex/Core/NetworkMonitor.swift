@@ -9,22 +9,34 @@ import os
 final class NetworkMonitor {
     static let shared = NetworkMonitor()
 
-    enum ConnectionType: Equatable {
+    enum ConnectionType: Equatable, Sendable {
         case wifi
         case cellular
         case wired
         case unavailable
     }
 
+    /// What one report of the system says about the network.
+    struct PathState: Equatable, Sendable {
+        var isConnected: Bool
+        var connectionType: ConnectionType
+        var isExpensive: Bool
+    }
+
     private(set) var connectionType: ConnectionType = .wifi
     private(set) var isConnected: Bool = true
+    /// Whether the system says that the connection costs money or is limited. That is its own answer, not
+    /// the interface: a personal hotspot is Wi-Fi and still expensive.
+    private(set) var isExpensive: Bool = false
     private(set) var connectedPathChangeID = UUID()
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.magrathean.Termex.network", qos: .utility)
     private let logger = Logger(subsystem: "com.magrathean.Termex", category: "Network")
 
-    private init() {
+    /// A test passes false and calls `apply` itself.
+    init(observesDevice: Bool = true) {
+        guard observesDevice else { return }
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 self?.handlePathUpdate(path)
@@ -38,10 +50,7 @@ final class NetworkMonitor {
     }
 
     private func handlePathUpdate(_ path: NWPath) {
-        let wasConnected = isConnected
-        let previousType = connectionType
-        isConnected = path.status == .satisfied
-
+        let connectionType: ConnectionType
         if path.usesInterfaceType(.wifi) {
             connectionType = .wifi
         } else if path.usesInterfaceType(.cellular) {
@@ -51,6 +60,21 @@ final class NetworkMonitor {
         } else {
             connectionType = .unavailable
         }
+        apply(PathState(
+            isConnected: path.status == .satisfied,
+            connectionType: connectionType,
+            isExpensive: path.isExpensive
+        ))
+    }
+
+    /// Only a restored connection or another interface counts as a new path and starts recovery. A change
+    /// of the cost alone does not, because the connections go on over the same interface.
+    func apply(_ state: PathState) {
+        let wasConnected = isConnected
+        let previousType = connectionType
+        isConnected = state.isConnected
+        connectionType = state.connectionType
+        isExpensive = state.isExpensive
 
         if wasConnected && !isConnected {
             logger.warning("Network became unavailable")
@@ -61,10 +85,5 @@ final class NetworkMonitor {
             logger.info("Network path changed: \(String(describing: previousType)) -> \(String(describing: self.connectionType))")
             connectedPathChangeID = UUID()
         }
-    }
-
-    /// Whether the current connection is expensive (metered).
-    var isExpensive: Bool {
-        connectionType == .cellular
     }
 }
