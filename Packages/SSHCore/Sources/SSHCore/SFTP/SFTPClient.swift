@@ -95,6 +95,8 @@ public struct SFTPClient: Sendable {
     var onVerificationRead: @Sendable () -> Void = {}
     /// Called when a single upload digest is finalized. For tests.
     var onUploadDigestFinalized: @Sendable () -> Void = {}
+    /// Called for each item of a local folder once its kind and size have been read. For tests.
+    var onLocalFolderItem: @Sendable (URL) -> Void = { _ in }
     /// Removes an item from private folder staging. Overridden for filesystem error tests.
     var removeStagedItem: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
     /// Files and folders of one folder transfer that are handled at once.
@@ -762,11 +764,14 @@ public struct SFTPClient: Sendable {
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> SFTPFolderTransferResult {
         let items = try localFolderItems(localURL)
-        let total = try items.reduce(UInt64(0)) { try $1.kind == .file ? $0 + localByteCount($1.url) : $0 }
+        // The size at the time of the walk. Each file is measured again once it is copied.
+        let total = items.reduce(UInt64(0)) { $0 + $1.byteCount }
         var files: [FolderUpload] = []
         var skipped: [SFTPFolderTransferResult.SkippedItem] = []
         var failed: [SFTPFolderTransferResult.FailedItem] = []
         var missingFolders: [String] = []
+        // Nothing is created on the server for a transfer cancelled during the walk.
+        try Task.checkCancellation()
         try await ensureRemoteDirectory(remotePath)
 
         // Folders first and in order, because the files need them.
@@ -1023,6 +1028,8 @@ public struct SFTPClient: Sendable {
 
         let url: URL
         let kind: Kind
+        /// 0 for anything but a file.
+        var byteCount: UInt64 = 0
     }
 
     private struct FolderUpload: Sendable {
@@ -1191,7 +1198,7 @@ public struct SFTPClient: Sendable {
     /// What `folder` holds, each folder before its own contents. A folder inside it that cannot be listed
     /// carries the reason, so that nobody takes it for an empty one. Throws when `folder` itself cannot be listed.
     private func localFolderItems(_ folder: URL) throws -> [LocalFolderItem] {
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         var items: [LocalFolderItem] = []
         func contents(of folder: URL) throws -> [URL] {
             try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))
@@ -1200,10 +1207,15 @@ public struct SFTPClient: Sendable {
             for url in urls {
                 try Task.checkCancellation()
                 let values = try url.resourceValues(forKeys: keys)
+                onLocalFolderItem(url)
                 guard values.isDirectory == true else {
                     let kind: LocalFolderItem.Kind = values.isRegularFile == true ? .file
                         : values.isSymbolicLink == true ? .symbolicLink : .unknown
-                    items.append(LocalFolderItem(url: url, kind: kind))
+                    var item = LocalFolderItem(url: url, kind: kind)
+                    if kind == .file {
+                        item.byteCount = try values.fileSize.map { UInt64(max($0, 0)) } ?? localByteCount(url)
+                    }
+                    items.append(item)
                     continue
                 }
                 let children: [URL]
