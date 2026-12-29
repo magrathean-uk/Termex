@@ -148,6 +148,8 @@ release metadata, not here.
 
 - Add Server and Edit Server have Test Connection and Generate Key, start with the name and address, name an invalid
   environment line, and ask before they discard changes.
+- Generate Key in a server form selects only the key made in that sheet. Before, Cancel could select another key when
+  the list of keys could not be read, or when a key arrived from elsewhere meanwhile.
 - Changing a snippet also changes what your servers run at startup.
 - Port forwards that other devices on your network could use show a warning and ask once before they start. A running
   forward can be saved to its server, and Dynamic says that it means SOCKS5.

@@ -7,20 +7,19 @@ struct GenerateKeyRows: View {
     let accessibilityIdentifier: String
     let onGenerated: (KeyRecord) -> Void
 
-    @Environment(\.modelContext) private var modelContext
     @State private var isGenerating = false
-    @State private var keyIDsBefore: Set<String> = []
+    @State private var generated = GeneratedKeyHandover()
     @State private var publicKey: String?
 
     var body: some View {
         Button("Generate Key") {
-            keyIDsBefore = Set(storedKeys().map(\.keychainID))
+            generated = GeneratedKeyHandover()
             isGenerating = true
         }
         .accessibilityIdentifier(accessibilityIdentifier)
         .sheet(isPresented: $isGenerating, onDismiss: useGeneratedKey) {
             NavigationStack {
-                KeyGenerationView()
+                KeyGenerationView { generated.keep($0) }
             }
         }
 
@@ -39,17 +38,26 @@ struct GenerateKeyRows: View {
         }
     }
 
-    private func storedKeys() -> [KeyRecord] {
-        (try? modelContext.fetch(FetchDescriptor<KeyRecord>())) ?? []
-    }
-
     private func useGeneratedKey() {
-        // A record that arrived by sync in the meantime has no private key on this device.
-        guard let key = storedKeys().first(where: {
-            !keyIDsBefore.contains($0.keychainID)
-                && SecureStoreAdapter.live.presenceStatus($0.keychainID) == .present
-        }) else { return }
+        guard let key = generated.take() else { return }
         publicKey = KeyIdentityPresentation.publicKeyLine(for: key)
         onGenerated(key)
+    }
+}
+
+/// Carries the key that one Generate Key sheet has saved to the form behind it. Without a saved key, as after
+/// Cancel or a failed save, there is nothing to select, whatever else was added to the library meanwhile.
+struct GeneratedKeyHandover {
+    private var key: KeyRecord?
+
+    mutating func keep(_ savedKey: KeyRecord) {
+        key = savedKey
+    }
+
+    /// The saved key, once. A key that was deleted before the sheet closed is left out.
+    mutating func take() -> KeyRecord? {
+        defer { key = nil }
+        guard let key, !key.isDeleted, key.modelContext != nil else { return nil }
+        return key
     }
 }
