@@ -676,11 +676,17 @@ enum TerminalInputRouter {
         canSubmit: Bool = true,
         bracketedPaste: Bool = false
     ) -> ArraySlice<UInt8> {
-        var bytes = Array(input)
+        let slice: ArraySlice<UInt8>
         if settings.deleteSendsBackspace {
-            bytes = bytes.map { $0 == 0x7F ? 0x08 : $0 }
+            var bytes = Array(input)
+            for index in bytes.indices where bytes[index] == 0x7F {
+                bytes[index] = 0x08
+            }
+            slice = bytes[...]
+        } else {
+            // Keep the zero-based result even when the caller supplied a subrange.
+            slice = input.startIndex == 0 ? input : Array(input)[...]
         }
-        let slice = bytes[bytes.startIndex...]
         let transformed = TerminalInputTransformer.transform(slice, state: &state)
         guard settings.forceLineMode else { return transformed }
         // Ctrl or Alt turns F3 into CSI 1;m R, which the line rules take for a cursor report (decision
