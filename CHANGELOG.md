@@ -65,6 +65,7 @@ release metadata, not here.
   one, so another device cannot send the old password to the new host.
 - An archive export that would be too large to import again is refused, and the app says what to shorten. Before, it was
   offered as a finished backup.
+- Device Conditions in the connection details also counts an expensive Wi-Fi network, such as a personal hotspot.
 - Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
   startup snippet that still needs a value is not sent, and the app says which value is missing.
 - Leaving Demo Mode removes only samples that still have every value they came with. A changed forward, order, tmux or
