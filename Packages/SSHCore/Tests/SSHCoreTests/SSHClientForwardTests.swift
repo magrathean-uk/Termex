@@ -128,7 +128,12 @@ final class SSHClientForwardTests: XCTestCase {
                 else { try await manager.startDynamicForward(forward) }
             }
             let entered = await XCTWaiter.fulfillment(of: [bindEntered], timeout: 5)
-            XCTAssertEqual(entered, .completed)
+            guard entered == .completed else {
+                start.cancel()
+                allowBind.finish()
+                await manager.stopAll()
+                return XCTFail("The listener did not start binding")
+            }
             await manager.stopAll()
             allowBind.finish()
             do {
@@ -315,6 +320,7 @@ private struct EchoServer {
 
     static func start(port: Int = 0) async throws -> EchoServer {
         let listener = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { $0.pipeline.addHandler(EchoHandler()) }
             .bind(host: "127.0.0.1", port: port).get()
         return EchoServer(listener: listener)

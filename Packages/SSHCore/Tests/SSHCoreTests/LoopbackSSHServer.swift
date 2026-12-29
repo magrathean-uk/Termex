@@ -255,6 +255,7 @@ private final class LoopbackListeners: GlobalRequestDelegate, @unchecked Sendabl
         case .listen(let host, let port):
             nonisolated(unsafe) let handler = handler
             ServerBootstrap(group: promise.futureResult.eventLoop)
+                .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .childChannelInitializer { local in
                     guard let address = local.localAddress, let listeningPort = address.port else {
                         return local.eventLoop.makeFailedFuture(SSHCoreError.connectionLost)
