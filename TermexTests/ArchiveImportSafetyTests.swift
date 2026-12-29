@@ -158,8 +158,13 @@ final class ArchiveImportSafetyTests: XCTestCase {
         try context.save()
         let store = ArchiveImportMemoryStore()
         store.seed("local-password", "hunter2")
+        struct SaveFailure: Error {}
+        var staged: [(hostname: String, passwordKeychainID: String?)] = []
         var options = Self.noSSHConfig
-        options.saveModel = { _ in throw CocoaError(.coderInvalidValue) }
+        options.saveModel = { context in
+            staged = try context.fetch(FetchDescriptor<ServerProfile>()).map { ($0.hostname, $0.passwordKeychainID) }
+            throw SaveFailure()
+        }
 
         let url = try ArchiveImportFixture.writeArchive(
             servers: [ArchiveImportFixture.server(id: serverID, name: "Local", hostname: "other.example")]
@@ -168,24 +173,32 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertThrowsError(try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
             options: options
-        ))
+        )) { XCTAssertTrue($0 is SaveFailure, "\($0)") }
 
+        // The import got as far as the save, with the new address and without the password.
+        XCTAssertEqual(staged.map(\.hostname), ["other.example"])
+        XCTAssertEqual(staged.map(\.passwordKeychainID), [nil])
         XCTAssertEqual(store.value("local-password"), "hunter2")
         XCTAssertEqual(store.deletedIDs, [])
-        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
-        XCTAssertEqual(server.passwordKeychainID, "local-password")
-        XCTAssertEqual(server.hostname, "host.example")
+        XCTAssertFalse(context.hasChanges)
+        for context in [context, ModelContext(context.container)] {
+            let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+            XCTAssertEqual(servers.map(\.id), [serverID])
+            XCTAssertEqual(servers.map(\.passwordKeychainID), ["local-password"])
+            XCTAssertEqual(servers.map(\.hostname), ["host.example"])
+        }
     }
 
     func testUnbindingOneServerLeavesASiblingSharingThePasswordBound() throws {
         let serverID = UUID()
+        let siblingID = UUID()
         let context = try ArchiveImportFixture.makeContext()
         context.insert(ServerProfile(
             id: serverID, name: "Local", hostname: "host.example", username: "deploy",
             passwordKeychainID: "shared-password"
         ))
         context.insert(ServerProfile(
-            name: "Sibling", hostname: "sibling.example", username: "deploy",
+            id: siblingID, name: "Sibling", hostname: "sibling.example", username: "deploy",
             passwordKeychainID: "shared-password"
         ))
         try context.save()
@@ -197,12 +210,18 @@ final class ArchiveImportSafetyTests: XCTestCase {
         )
         defer { try? FileManager.default.removeItem(at: url) }
         _ = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
+            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter,
+            options: Self.noSSHConfig
         )
 
         let servers = try context.fetch(FetchDescriptor<ServerProfile>())
-        XCTAssertNil(servers.first { $0.id == serverID }?.passwordKeychainID)
-        XCTAssertEqual(servers.first { $0.name == "Sibling" }?.passwordKeychainID, "shared-password")
+        XCTAssertEqual(servers.count, 2)
+        let changed = try XCTUnwrap(servers.first { $0.id == serverID })
+        let sibling = try XCTUnwrap(servers.first { $0.id == siblingID })
+        XCTAssertEqual(changed.hostname, "other.example")
+        XCTAssertNil(changed.passwordKeychainID)
+        XCTAssertEqual(sibling.hostname, "sibling.example")
+        XCTAssertEqual(sibling.passwordKeychainID, "shared-password")
         XCTAssertEqual(store.value("shared-password"), "hunter2")
         XCTAssertEqual(store.deletedIDs, [])
     }

@@ -940,42 +940,53 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
     }
 
-    func testArchiveImportDeduplicatesKnownHostEndpoints() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
-        sourceContext.insert(
-            KnownHostRecord(
-                hostname: "example.com",
-                port: 22,
-                keyFingerprint: "SHA256:first",
-                keyType: "ssh-ed25519"
+    /// The archive is written by hand, because an export never holds two keys for one endpoint.
+    func testArchiveImportKeepsTheOlderOfTwoKeysForOneEndpoint() throws {
+        let olderID = UUID()
+        let newerID = UUID()
+        let archiveURL = try ArchiveImportFixture.writeArchive(knownHosts: [
+            ArchiveImportFixture.knownHost(
+                id: newerID, hostname: "example.com", fingerprint: "SHA256:newer",
+                createdAt: Date(timeIntervalSince1970: 2_000)
+            ),
+            ArchiveImportFixture.knownHost(
+                id: olderID, hostname: "example.com", fingerprint: "SHA256:older",
+                createdAt: Date(timeIntervalSince1970: 1_000)
             )
-        )
-        sourceContext.insert(
-            KnownHostRecord(
-                hostname: "example.com",
-                port: 22,
-                keyFingerprint: "SHA256:second",
-                keyType: "ssh-ed25519"
-            )
-        )
-        try sourceContext.save()
+        ])
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+        let targetContext = ModelContext(try makeContainer())
 
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
-        let targetContainer = try makeContainer()
-        let targetContext = ModelContext(targetContainer)
-
-        _ = try TermexArchiveTransfer.importArchive(
+        let summary = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "archive-secret",
+            password: ArchiveImportFixture.password,
             into: targetContext
         )
 
         let knownHosts = try targetContext.fetch(FetchDescriptor<KnownHostRecord>())
-        XCTAssertEqual(knownHosts.count, 1)
-        XCTAssertEqual(knownHosts[0].hostname, "example.com")
-        XCTAssertEqual(knownHosts[0].port, 22)
-        XCTAssertEqual(knownHosts[0].keyFingerprint, "SHA256:first")
+        XCTAssertEqual(knownHosts.map(\.id), [olderID])
+        XCTAssertEqual(knownHosts.map(\.keyFingerprint), ["SHA256:older"])
+        XCTAssertEqual(summary.insertedKnownHosts, 1)
+        XCTAssertEqual(summary.plan.conflicts.map(\.id), [newerID])
+        XCTAssertEqual(
+            summary.plan.conflicts.map(\.action),
+            [.conflict(.hostKeyChanged(trustedFingerprint: "SHA256:older", incomingFingerprint: "SHA256:newer"))]
+        )
+    }
+
+    func testArchiveExportHoldsTheOlderOfTwoKeysForOneEndpoint() {
+        let newer = KnownHostRecord(
+            hostname: "example.com", port: 22, keyFingerprint: "SHA256:newer", keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 2_000)
+        )
+        let older = KnownHostRecord(
+            hostname: "Example.com", port: 22, keyFingerprint: "SHA256:older", keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 1_000)
+        )
+
+        XCTAssertEqual(
+            TermexArchiveRestorePolicy().exportKnownHosts([newer, older]).map(\.keyFingerprint), ["SHA256:older"]
+        )
     }
 
     func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {
@@ -1100,49 +1111,46 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testArchiveImportRollsBackSecureWritesOnFailure() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
+        let serverID = UUID()
+        let archiveURL = try ArchiveImportFixture.writeArchive(servers: [
+            ArchiveImportFixture.server(
+                id: serverID, name: "Test", hostname: "example.com", passwordData: Data("new password".utf8)
+            ),
+            ArchiveImportFixture.server(
+                id: UUID(), name: "Second", hostname: "second.example.com", passwordData: Data("second".utf8)
+            )
+        ])
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
 
-        let passwordKeychainID = UUID().uuidString
-        try LocalSecureStore.save(id: passwordKeychainID, data: Data("pw".utf8))
-        defer { LocalSecureStore.delete(id: passwordKeychainID) }
-
-        let privateKeyID = UUID().uuidString
-        try LocalSecureStore.save(id: privateKeyID, data: Data("private-key".utf8))
-        defer { LocalSecureStore.delete(id: privateKeyID) }
-
-        let server = ServerProfile(
-            name: "Test",
-            hostname: "example.com",
-            username: "root",
-            passwordKeychainID: passwordKeychainID
+        // This device has the first server already, so the first write replaces a password.
+        let targetContext = ModelContext(try makeContainer())
+        targetContext.insert(ServerProfile(
+            id: serverID, name: "Device", hostname: "example.com", username: "deploy",
+            passwordKeychainID: "device-password"
+        ))
+        try targetContext.save()
+        let secureStore = FailingSecureStore(
+            storage: ["device-password": Data("old password".utf8)], failingSave: 2
         )
-        let key = KeyRecord(
-            name: "Test Key",
-            keyType: "ed25519",
-            keychainID: privateKeyID
-        )
-        sourceContext.insert(server)
-        sourceContext.insert(key)
-        try sourceContext.save()
-
-        let archiveURL = try TermexArchiveTransfer.exportArchive(from: sourceContext, password: "archive-secret")
-        let targetContainer = try makeContainer()
-        let targetContext = ModelContext(targetContainer)
-        let secureStore = FailingSecureStore(failAfterSaveCount: 1)
 
         XCTAssertThrowsError(
             try TermexArchiveTransfer.importArchive(
                 from: archiveURL,
-                password: "archive-secret",
+                password: ArchiveImportFixture.password,
                 into: targetContext,
                 secureStore: secureStore.adapter
             )
-        )
+        ) { XCTAssertTrue($0 is FailingSecureStore.InjectedFailure, "\($0)") }
 
-        XCTAssertTrue(secureStore.storage.isEmpty)
-        XCTAssertTrue(try targetContext.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
-        XCTAssertTrue(try targetContext.fetch(FetchDescriptor<KeyRecord>()).isEmpty)
+        XCTAssertEqual(secureStore.firstSave?.id, "device-password")
+        XCTAssertEqual(secureStore.firstSave?.data, Data("new password".utf8))
+        XCTAssertEqual(secureStore.storage, ["device-password": Data("old password".utf8)])
+        XCTAssertFalse(targetContext.hasChanges)
+        for context in [targetContext, ModelContext(targetContext.container)] {
+            let servers = try context.fetch(FetchDescriptor<ServerProfile>())
+            XCTAssertEqual(servers.map(\.name), ["Device"])
+            XCTAssertEqual(servers.map(\.passwordKeychainID), ["device-password"])
+        }
     }
 
     func testResumeTargetRoundTripsDispositionAndLoadsLegacyData() throws {
@@ -1548,51 +1556,36 @@ private final class MemorySecureStore: @unchecked Sendable {
     }
 }
 
+/// Refuses one save and takes the ones before and after it, so that a rollback can put things back.
 private final class FailingSecureStore: @unchecked Sendable {
+    struct InjectedFailure: Error {}
+
     private let lock = NSLock()
-    private var backingStorage: [String: Data] = [:]
-    private let failAfterSaveCount: Int
-    private var saveCount = 0
+    private var backingStorage: [String: Data]
+    private let failingSave: Int
+    private var saves: [(id: String, data: Data)] = []
 
-    init(failAfterSaveCount: Int) {
-        self.failAfterSaveCount = failAfterSaveCount
+    init(storage: [String: Data], failingSave: Int) {
+        backingStorage = storage
+        self.failingSave = failingSave
     }
 
-    var storage: [String: Data] {
-        lock.withLock { backingStorage }
-    }
+    var storage: [String: Data] { lock.withLock { backingStorage } }
+    var firstSave: (id: String, data: Data)? { lock.withLock { saves.first } }
 
     var adapter: SecureStoreAdapter {
         SecureStoreAdapter(
-            read: { [self] id in
-                storage[id]
-            },
-            presenceStatus: { [self] id in
-                storage[id] == nil ? .missing : .present
-            },
+            read: { [self] id in storage[id] },
+            presenceStatus: { [self] id in storage[id] == nil ? .missing : .present },
             save: { [self] id, data in
-                try save(id: id, data: data)
-            },
-            delete: { [self] id in
-                lock.withLock {
-                    _ = backingStorage.removeValue(forKey: id)
+                try lock.withLock {
+                    saves.append((id, data))
+                    if saves.count == failingSave { throw InjectedFailure() }
+                    backingStorage[id] = data
                 }
-            }
+            },
+            delete: { [self] id in lock.withLock { _ = backingStorage.removeValue(forKey: id) } }
         )
-    }
-
-    private func save(id: String, data: Data) throws {
-        try lock.withLock {
-            if saveCount >= failAfterSaveCount {
-                throw TestFailure.injected
-            }
-            saveCount += 1
-            backingStorage[id] = data
-        }
-    }
-
-    private enum TestFailure: Error {
-        case injected
     }
 }
 
