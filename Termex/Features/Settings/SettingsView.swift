@@ -569,7 +569,7 @@ struct SettingsView: View {
             } label: {
                 SettingsFeatureRow(
                     title: "Extra Keys",
-                    subtitle: "\(settings.extraKeyIDs.count) enabled"
+                    subtitle: ExtraKeyLayout.enabledSummary(ids: settings.extraKeyIDs)
                 )
             }
             .accessibilityIdentifier("settings.extraKeys")

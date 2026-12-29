@@ -72,6 +72,11 @@ enum ExtraKeyLayout {
         return ids.compactMap { ExtraKey(rawValue: $0) }.filter { seen.insert($0).inserted }
     }
 
+    /// The Settings row counts the keys that the tray shows, not the saved ids.
+    static func enabledSummary(ids: [String]) -> String {
+        "\(resolve(ids: ids).count) enabled"
+    }
+
     static func isArrow(_ key: ExtraKey) -> Bool {
         [.up, .down, .left, .right].contains(key)
     }

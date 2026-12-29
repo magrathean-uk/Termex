@@ -34,6 +34,8 @@ release metadata, not here.
   keeps what you typed. Adding or duplicating a snippet also works when the last one has the highest possible order number.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
   keys act at once and repeat while held.
+- VoiceOver and Switch Control name each switch in the Extra Keys settings and skip the preview, whose keys do nothing.
+  Settings counts only the keys that the terminal shows.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
   Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.

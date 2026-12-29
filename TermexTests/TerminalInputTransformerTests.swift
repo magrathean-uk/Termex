@@ -1043,6 +1043,21 @@ final class ExtraKeyLayoutTests: XCTestCase {
         XCTAssertEqual(keys, [.tab, .esc, .up])
     }
 
+    func testEnabledSummaryCountsTheKeysTheTrayShows() {
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: ["tab", "bogus", "tab"]), "1 enabled")
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: ["bogus"]), "0 enabled")
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: []), "0 enabled")
+        XCTAssertEqual(ExtraKeyLayout.enabledSummary(ids: ExtraKey.defaultKeys.map(\.rawValue)), "9 enabled")
+    }
+
+    func testEveryKeyHasItsOwnSpokenName() {
+        let names = ExtraKey.allCases.map(\.accessibilityName)
+        XCTAssertEqual(Set(names).count, ExtraKey.allCases.count)
+        for name in names {
+            XCTAssertTrue(name.contains(where: \.isLetter), name)
+        }
+    }
+
     func testOnlyCtrlAndAltLock() {
         for key in ExtraKey.allCases {
             XCTAssertEqual(ExtraKeyLayout.isLockable(key), key == .ctrl || key == .alt, "\(key)")
