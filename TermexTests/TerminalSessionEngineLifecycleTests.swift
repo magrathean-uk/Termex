@@ -670,6 +670,38 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// The port can still be taken when the user presses Retry. The row then goes on waiting for it.
+    func testRetryThatComesTooEarlyStillStartsTheForwardOnceItsPortIsFree() async throws {
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config])
+        await transport.setBindConflicts(true)
+        engine.forwardStopWaitLimit = .milliseconds(100)
+        engine.start(using: context)
+        let restored = await eventually { engine.activeForwards.first?.status == .active }
+        XCTAssertTrue(restored)
+
+        // Only the stop of the old listener hangs.
+        let oldStop = Gate()
+        await transport.holdStops(until: oldStop)
+        engine.disconnect()
+        engine.start(using: context)
+        let blocked = await eventually {
+            engine.isConnected && driver.openCount() == 2 && engine.activeForwards.first?.status == .error
+        }
+        XCTAssertTrue(blocked)
+        let open = Gate()
+        await open.open()
+        await transport.holdStops(until: open)
+        let row = try XCTUnwrap(engine.activeForwards.first)
+        let retried = await engine.retryForward(row)
+        XCTAssertNil(retried, "the old listener still holds the port")
+
+        await oldStop.open()
+        let started = await eventually { engine.activeForwards.map(\.status) == [.active] }
+        XCTAssertTrue(started, "after the early Retry nothing waited for the port any more")
+        engine.disconnect()
+    }
+
     func testDismissingAFailedForwardDoesNotStartIt() async throws {
         let (engine, transport, row) = try await engineWithAFailedForward()
         await engine.stopForward(row)
