@@ -174,6 +174,8 @@ release metadata, not here.
 - Generate Key in a server form selects only the key made in that sheet. Before, Cancel could select another key when
   the list of keys could not be read, or when a key arrived from elsewhere meanwhile.
 - Changing a snippet also changes what your servers run at startup.
+- An open Settings screen follows a font size that you save as the default in another window. A zoom saved as the default
+  is rounded to a whole size, so that Settings shows the size that the terminal uses.
 - Port forwards that other devices on your network could use show a warning and ask once before they start. A running
   forward can be saved to its server, and Dynamic says that it means SOCKS5.
 - The web preview says which address was blocked when a site leads outside the tunnel, instead of loading for ever.

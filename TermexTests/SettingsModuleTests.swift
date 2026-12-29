@@ -1,5 +1,6 @@
 import SSHCore
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import Termex
 import TerminalKit
@@ -56,6 +57,57 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(defaults.bools["keepAliveEnabled"], true)
         XCTAssertEqual(defaults.stringArrays["extraKeyIDs"], ["control"])
         XCTAssertEqual(defaults.bools["defaultAllowClipboardWriting"], true)
+    }
+
+    func testOpenFontSizeSliderFollowsAChangeFromAnotherWindow() async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("The app-hosted test did not provide a window scene.")
+        }
+        let settings = AppSettings.shared
+        let savedSize = settings.terminalFontSize
+        defer { settings.terminalFontSize = savedSize }
+        settings.terminalFontSize = 14
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: TerminalFontSizeControl())
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        func slider(in view: UIView) -> UISlider? {
+            (view as? UISlider) ?? view.subviews.lazy.compactMap { slider(in: $0) }.first
+        }
+        /// Where the thumb stands, as a font size, whatever range the slider itself uses.
+        func shownSize() -> Double? {
+            guard let slider = slider(in: window), slider.maximumValue > slider.minimumValue else { return nil }
+            let share = Double((slider.value - slider.minimumValue) / (slider.maximumValue - slider.minimumValue))
+            return AppSettings.minFontSize + share * (AppSettings.maxFontSize - AppSettings.minFontSize)
+        }
+        func shows(_ size: Double) async throws -> Bool {
+            for _ in 0 ..< 100 {
+                if let shown = shownSize(), abs(shown - size) < 0.1 { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+
+        let showsFirstSize = try await shows(14)
+        XCTAssertTrue(showsFirstSize, "no slider with the saved size")
+        settings.terminalFontSize = 20
+        let showsNewSize = try await shows(20)
+        XCTAssertTrue(showsNewSize, "the slider kept \(String(describing: shownSize()))")
+
+        settings.useAsDefaultFontSize(17.8)
+        XCTAssertEqual(settings.terminalFontSize, 18, "the label and the preview would differ")
+        let showsZoom = try await shows(18)
+        XCTAssertTrue(showsZoom, "the slider kept \(String(describing: shownSize()))")
+    }
+
+    func testFractionalFontSizeOfAnEarlierVersionIsReadAsAWholeOne() {
+        let defaults = RecordingDefaults()
+        defaults.doubles["terminalFontSize"] = 17.8
+        let store = AppSettingsDefaultsStore(defaults: defaults.adapter, environment: [:])
+        XCTAssertEqual(store.load().terminalFontSize, 18)
     }
 
     func testStoredDefaultsWithoutAControlHaveNoEffect() {

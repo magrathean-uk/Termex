@@ -218,7 +218,7 @@ struct TerminalSessionScreen: View {
             // Saves this terminal's zoom as the default for every terminal.
             let controller = viewModel.terminalController
             if let size = controller.fontSizeOverride {
-                AppSettings.shared.terminalFontSize = size
+                AppSettings.shared.useAsDefaultFontSize(size)
                 controller.fontSizeOverride = nil
             }
         }
