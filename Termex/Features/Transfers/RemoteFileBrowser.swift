@@ -138,8 +138,8 @@ final class RemoteFileBrowserViewModel {
     private let draftStore: RemoteEditorDraftStore
     /// Unsaved text from an earlier visit, offered before its file is opened again.
     var draftOffer: RemoteEditorDraft?
-    /// Editors whose text is in `draftStore`. A draft of another window is left alone.
-    private var editorsWithDraft: Set<UUID> = []
+    /// What each editor stored last. `draftStore` has one draft per file, so another window may have replaced it since.
+    private var keptDrafts: [UUID: RemoteEditorDraft] = [:]
     /// Files in the demo sandbox are simulated; the browser says so.
     var isDemo: Bool { backend is DemoRemoteFileBrowserBackend }
 
@@ -697,30 +697,36 @@ final class RemoteFileBrowserViewModel {
         }
     }
 
-    /// Stores the text of an editor that has unsaved changes, and removes it once there are none.
+    /// Stores the text of an editor that has unsaved changes, and removes it once there are none. When two windows edit
+    /// the same file, the text that was changed last is the one that stays.
     func updateDraft(of editor: RemoteFileEditorViewModel) {
         guard editor.hasUnsavedChanges, let originalHash = editor.draft.originalHash else {
             discardDraft(of: editor)
             return
         }
+        if let stored = draftStore.load(serverID: serverID, remotePath: editor.draft.remotePath),
+           stored.storedFile != keptDrafts[editor.id]?.storedFile, stored.lastEdit > editor.textEditedAt {
+            return
+        }
+        let draft = RemoteEditorDraft(
+            serverID: serverID,
+            remotePath: editor.draft.remotePath,
+            originalHash: originalHash,
+            originalContents: editor.draft.contents,
+            text: editor.text,
+            savedAt: Date(),
+            editedAt: editor.textEditedAt
+        )
         do {
-            try draftStore.save(RemoteEditorDraft(
-                serverID: serverID,
-                remotePath: editor.draft.remotePath,
-                originalHash: originalHash,
-                originalContents: editor.draft.contents,
-                text: editor.text,
-                savedAt: Date()
-            ))
-            editorsWithDraft.insert(editor.id)
+            keptDrafts[editor.id] = try draftStore.save(draft)
         } catch {
             Log.general.error("Failed to keep an editor draft: \(error.localizedDescription, privacy: .private)")
         }
     }
 
     func discardDraft(of editor: RemoteFileEditorViewModel) {
-        guard editorsWithDraft.remove(editor.id) != nil else { return }
-        draftStore.remove(serverID: serverID, remotePath: editor.draft.remotePath)
+        guard let kept = keptDrafts.removeValue(forKey: editor.id) else { return }
+        draftStore.remove(kept)
     }
 
     func removeExpiredDrafts() {
@@ -741,13 +747,15 @@ final class RemoteFileBrowserViewModel {
         await restored.load()
         guard editor == nil else { return }
         restored.text = draft.text
-        editorsWithDraft.insert(restored.id)
+        // Showing the text again is not an edit.
+        restored.textEditedAt = draft.lastEdit
+        keptDrafts[restored.id] = draft
         editor = restored
     }
 
     /// Drops the draft and opens the file as it is on the server.
     func discard(_ draft: RemoteEditorDraft) {
-        draftStore.remove(serverID: serverID, remotePath: draft.remotePath)
+        draftStore.remove(draft)
         guard editor == nil else { return }
         editor = editorViewModel(forPath: draft.remotePath)
     }

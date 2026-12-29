@@ -575,6 +575,198 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertNil(drafts.load(serverID: serverID, remotePath: "/srv/f"))
     }
 
+    private struct TwoWindows {
+        let root: URL
+        let backend: GatedListingBackend
+        let drafts: RemoteEditorDraftStore
+        let older: RemoteFileBrowserViewModel
+        let newer: RemoteFileBrowserViewModel
+        let olderEditor: RemoteFileEditorViewModel
+        let newerEditor: RemoteFileEditorViewModel
+    }
+
+    private func makeWindow(_ backend: GatedListingBackend, _ drafts: RemoteEditorDraftStore) async -> RemoteFileBrowserViewModel {
+        let model = RemoteFileBrowserViewModel(
+            serverID: serverID, initialPath: "/srv", backend: backend,
+            offlineCache: OfflineRemoteFileCache(rootURL: drafts.rootURL.deletingLastPathComponent().appendingPathComponent("cache")),
+            draftStore: drafts
+        )
+        await model.load()
+        return model
+    }
+
+    /// Two windows with the same file open and different unsaved text. Nothing is stored yet.
+    private func makeTwoWindows() async throws -> TwoWindows {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermexDrafts-\(UUID().uuidString)", isDirectory: true)
+        let drafts = RemoteEditorDraftStore(rootURL: root.appendingPathComponent("drafts"))
+        let backend = GatedListingBackend(listings: ["/srv": [entry("f", in: "/srv")]])
+        let older = await makeWindow(backend, drafts)
+        let newer = await makeWindow(backend, drafts)
+        await older.open(older.entries[0])
+        await newer.open(newer.entries[0])
+        let olderEditor = try XCTUnwrap(older.editor)
+        let newerEditor = try XCTUnwrap(newer.editor)
+        await olderEditor.load()
+        await newerEditor.load()
+        olderEditor.text = "older text"
+        olderEditor.textEditedAt = Date(timeIntervalSinceNow: -20)
+        newerEditor.text = "newer text"
+        newerEditor.textEditedAt = Date(timeIntervalSinceNow: -10)
+        return TwoWindows(
+            root: root, backend: backend, drafts: drafts,
+            older: older, newer: newer, olderEditor: olderEditor, newerEditor: newerEditor
+        )
+    }
+
+    /// What the next launch offers for the file.
+    private func recoveredText(_ windows: TwoWindows) async throws -> String? {
+        let model = await makeWindow(windows.backend, windows.drafts)
+        await model.open(model.entries[0])
+        guard let offer = model.draftOffer else { return nil }
+        await model.restore(offer)
+        return try XCTUnwrap(model.editor).text
+    }
+
+    func testNewestTextStaysWhenAnotherWindowIsDoneWithTheSameFile() async throws {
+        for newerStoresFirst in [false, true] {
+            for ending in ["discard", "save", "undo", "close"] {
+                let windows = try await makeTwoWindows()
+                defer { try? FileManager.default.removeItem(at: windows.root) }
+                let (older, editor) = (windows.older, windows.olderEditor)
+                if newerStoresFirst {
+                    windows.newer.keepDrafts()
+                    older.keepDrafts()
+                } else {
+                    older.keepDrafts()
+                    windows.newer.keepDrafts()
+                }
+
+                switch ending {
+                case "discard":
+                    older.discardDraft(of: editor)
+                case "save":
+                    await older.finishSave(in: editor) { await editor.save() }
+                    XCTAssertNil(older.editor)
+                case "undo":
+                    editor.text = "text"
+                    older.updateDraft(of: editor)
+                default:
+                    older.editor = nil
+                    older.updateDraft(of: editor)
+                }
+
+                let recovered = try await recoveredText(windows)
+                XCTAssertEqual(recovered, "newer text", "\(ending), newer window stored first: \(newerStoresFirst)")
+            }
+        }
+    }
+
+    func testLateSaveOfAClosedEditorKeepsTheDraftOfAnotherWindow() async throws {
+        let windows = try await makeTwoWindows()
+        defer { try? FileManager.default.removeItem(at: windows.root) }
+        let (older, editor) = (windows.older, windows.olderEditor)
+        older.keepDrafts()
+        await windows.backend.hold("save /srv/f")
+        let save = Task { await older.finishSave(in: editor) { await editor.save() } }
+        await windows.backend.waitUntilRequested("save /srv/f")
+        older.editor = nil
+        windows.newer.keepDrafts()
+        await windows.backend.release("save /srv/f")
+        await save.value
+
+        XCTAssertEqual(older.transferNotice, "Saved f.")
+        let recovered = try await recoveredText(windows)
+        XCTAssertEqual(recovered, "newer text")
+    }
+
+    func testTextIsKeptAgainOnceItIsTheNewestOrTheOnlyOne() async throws {
+        let windows = try await makeTwoWindows()
+        defer { try? FileManager.default.removeItem(at: windows.root) }
+        func stored() -> String? { windows.drafts.load(serverID: serverID, remotePath: "/srv/f")?.text }
+        windows.newer.keepDrafts()
+        windows.older.keepDrafts()
+        XCTAssertEqual(stored(), "newer text")
+
+        // The other text was given up, so this one is all that is left.
+        windows.newer.discardDraft(of: windows.newerEditor)
+        XCTAssertNil(stored())
+        windows.older.keepDrafts()
+        XCTAssertEqual(stored(), "older text")
+
+        // Typing makes a text the newest.
+        windows.newer.keepDrafts()
+        XCTAssertEqual(stored(), "newer text")
+        windows.olderEditor.text = "typed last"
+        windows.older.keepDrafts()
+        windows.newer.keepDrafts()
+        XCTAssertEqual(stored(), "typed last")
+    }
+
+    func testStaleOfferLeavesTheDraftThatReplacedIt() async throws {
+        for restores in [false, true] {
+            let windows = try await makeTwoWindows()
+            defer { try? FileManager.default.removeItem(at: windows.root) }
+            windows.older.keepDrafts()
+            let third = await makeWindow(windows.backend, windows.drafts)
+            await third.open(third.entries[0])
+            let offer = try XCTUnwrap(third.draftOffer)
+            XCTAssertEqual(offer.text, "older text")
+            windows.newer.keepDrafts()
+
+            if restores {
+                await third.restore(offer)
+                let restored = try XCTUnwrap(third.editor)
+                XCTAssertEqual(restored.text, "older text")
+                // Showing the old text again does not make it the newest.
+                third.keepDrafts()
+                third.discardDraft(of: restored)
+            } else {
+                third.discard(offer)
+            }
+
+            let recovered = try await recoveredText(windows)
+            XCTAssertEqual(recovered, "newer text", "restored: \(restores)")
+        }
+    }
+
+    func testSaveThatEndsWhileTheDeviceIsLockedLeavesNoDraftInTheWay() async throws {
+        let windows = try await makeTwoWindows()
+        defer { try? FileManager.default.removeItem(at: windows.root) }
+        windows.newer.keepDrafts()
+        // Stands in for the lock: the contents can't be read, the attributes can.
+        let folder = windows.drafts.rootURL.appendingPathComponent(serverID.uuidString)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        XCTAssertNil(windows.drafts.load(serverID: serverID, remotePath: "/srv/f"))
+
+        await windows.newer.finishSave(in: windows.newerEditor) { await windows.newerEditor.save() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "What was saved must not stay on the device")
+        windows.older.keepDrafts()
+        let recovered = try await recoveredText(windows)
+        XCTAssertEqual(recovered, "older text")
+    }
+
+    func testDraftFileOfAnOlderVersionIsOfferedAndRemoved() async throws {
+        let windows = try await makeTwoWindows()
+        defer { try? FileManager.default.removeItem(at: windows.root) }
+        windows.older.keepDrafts()
+        // Older versions did not store when the text was changed.
+        let folder = windows.drafts.rootURL.appendingPathComponent(serverID.uuidString)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertNotNil(json.removeValue(forKey: "editedAt"))
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+
+        let model = await makeWindow(windows.backend, windows.drafts)
+        await model.open(model.entries[0])
+        let offer = try XCTUnwrap(model.draftOffer)
+        XCTAssertEqual(offer.text, "older text")
+        XCTAssertEqual(offer.lastEdit, offer.savedAt)
+        model.discard(offer)
+        XCTAssertNil(windows.drafts.load(serverID: serverID, remotePath: "/srv/f"))
+    }
+
     func testFileThatCannotBeEditedIsDownloadedWithItsKnownSize() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
