@@ -6,10 +6,16 @@ import UIKit
 
 @MainActor
 final class TerminalThemeTests: XCTestCase {
-    private let terminalColorSchemeKey = "terminalColorScheme"
+    private let terminalColorSchemeKey = SavedTheme.key
+    private var savedTheme: SavedTheme!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        savedTheme = SavedTheme()
+    }
 
     override func tearDown() async throws {
-        UserDefaults.standard.removeObject(forKey: terminalColorSchemeKey)
+        savedTheme.restore()
         TerminalScreenAwakeCoordinator.shared.resetForTesting()
         try await super.tearDown()
     }
@@ -93,6 +99,25 @@ final class TerminalThemeTests: XCTestCase {
         XCTAssertEqual(AppSettingsDefaultsStore.live.load().terminalColorScheme, .whiteOnBlack)
     }
 
+    func testThemeTestsLeaveTheSettingsAsTheyWere() {
+        for stored in [nil, "paper", "unknown-theme"] {
+            for writesFirst in [true, false] {
+                // What is selected and what is stored can differ.
+                AppSettings.shared.terminalColorScheme = .ocean
+                SavedTheme.store(stored)
+                let before = SavedTheme()
+
+                if writesFirst { testSavingThemeWritesRawValueToDefaults() }
+                testUnknownThemeRawValueFallsBackToWhiteOnBlack()
+                if !writesFirst { testSavingThemeWritesRawValueToDefaults() }
+                before.restore()
+
+                XCTAssertEqual(AppSettings.shared.terminalColorScheme, .ocean)
+                XCTAssertEqual(UserDefaults.standard.string(forKey: SavedTheme.key), stored)
+            }
+        }
+    }
+
     func testDetectedFontsAreMonospaced() {
         let fonts = AppSettings.detectedMonospacedFonts()
         XCTAssertTrue(fonts.contains("Menlo-Regular"), "\(fonts)")
@@ -119,5 +144,27 @@ final class TerminalThemeTests: XCTestCase {
 
         TerminalScreenAwakeCoordinator.shared.setActive(false, for: second)
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+}
+
+/// The theme that the app shows and the one that its preferences hold.
+@MainActor
+private struct SavedTheme {
+    static let key = "terminalColorScheme"
+    private let selected = AppSettings.shared.terminalColorScheme
+    private let stored = UserDefaults.standard.string(forKey: key)
+
+    /// Selecting a theme also stores it, so the stored one comes last.
+    func restore() {
+        AppSettings.shared.terminalColorScheme = selected
+        Self.store(stored)
+    }
+
+    static func store(_ rawValue: String?) {
+        if let rawValue {
+            UserDefaults.standard.set(rawValue, forKey: key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 }
