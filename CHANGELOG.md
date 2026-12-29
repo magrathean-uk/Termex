@@ -78,6 +78,10 @@ release metadata, not here.
   that still needs a value is not sent, and the app says which value is missing.
 - Leaving Demo Mode removes only samples that still have every value they came with. A changed forward, order, tmux or
   snippet setting now keeps the sample, and an edited sample workspace keeps its servers.
+- Disconnecting a shell that no tmux session keeps asks first, in the terminal, the workspace and the server list. A
+  startup snippet that still needs a value is not sent, and the app says which value is missing.
+- Demo mode keeps your edits and uploads when setting up its sample files was interrupted, and adds only what is missing.
+  If that fails, the demo terminal, Files and transfers say so and try again.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
 

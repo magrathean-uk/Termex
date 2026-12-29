@@ -1,3 +1,4 @@
+import os
 import SSHCore
 import SwiftData
 import XCTest
@@ -259,6 +260,60 @@ final class DemoServerTests: XCTestCase {
         XCTAssertEqual(verification, .verified)
     }
 
+    func testBackendsReportAFailedPreparationAndTryAgain() async throws {
+        let sandbox = try makeSandbox()
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let prepare: @Sendable () throws -> Void = {
+            let attempt = attempts.withLock { count in
+                count += 1
+                return count
+            }
+            if attempt == 1 { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+
+        let browser = DemoRemoteFileBrowserBackend(sandbox: sandbox, prepareSandbox: prepare)
+        do {
+            _ = try await browser.listDirectory("/home/demo")
+            XCTFail("The failed preparation was hidden")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        let names = try await browser.listDirectory("/home/demo").map(\.filename)
+        XCTAssertTrue(names.contains("README.md"))
+
+        attempts.withLock { $0 = 0 }
+        let transfers = DemoTransferBackend(sandbox: sandbox, prepareSandbox: prepare)
+        do {
+            _ = try await transfers.remoteExists("/home/demo/README.md")
+            XCTFail("The failed preparation was hidden")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        let exists = try await transfers.remoteExists("/home/demo/README.md")
+        XCTAssertTrue(exists)
+    }
+
+    func testTerminalSaysWhenPreparationFailed() async throws {
+        func firstOutput(of session: LocalTerminalTransportSession) async -> String {
+            for await chunk in session.output {
+                return String(decoding: chunk, as: UTF8.self)
+            }
+            return ""
+        }
+
+        let sandbox = try makeSandbox()
+        let failed = DemoServer.makeTerminalSession(in: sandbox, prepare: { throw CocoaError(.fileWriteOutOfSpace) })
+        let failedText = await firstOutput(of: failed)
+        await failed.close()
+        XCTAssertTrue(failedText.contains("Some sample files are missing"))
+        XCTAssertTrue(failedText.contains(CocoaError(.fileWriteOutOfSpace).localizedDescription))
+
+        let prepared = DemoServer.makeTerminalSession(in: sandbox)
+        let preparedText = await firstOutput(of: prepared)
+        await prepared.close()
+        XCTAssertFalse(preparedText.contains("Some sample files are missing"))
+    }
+
     func testForwardServerServesDemoPageOnLoopback() async throws {
         let port = Int.random(in: 20_000...40_000)
         let server = try XCTUnwrap(DemoForwardServer(port: port))
@@ -412,7 +467,7 @@ final class DemoServerTests: XCTestCase {
     /// The demo files in a folder of this test, apart from those of the app.
     private func makeSandbox() throws -> DemoSandbox {
         let sandbox = DemoSandbox(rootURL: try makeOwnedFolder().appendingPathComponent("root", isDirectory: true))
-        sandbox.prepare()
+        try sandbox.prepare()
         return sandbox
     }
 
