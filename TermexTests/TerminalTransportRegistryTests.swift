@@ -98,6 +98,32 @@ final class TerminalTransportRegistryTests: XCTestCase {
         XCTAssertTrue(String(decoding: bytes, as: UTF8.self).hasSuffix("\r\néx 東京y\r\n~$ "))
     }
 
+    func testInputAfterExitIsNotHandled() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var commands: [String] = []
+        let session = LocalTerminalTransportSession(
+            shell: LocalTerminalSession(rootURL: root, username: "tester"),
+            banner: "",
+            prompt: { _ in "$ " },
+            commandHandler: { _, command in
+                commands.append(command)
+                return command == "exit" ? .exit("logout\n") : .output("")
+            }
+        )
+
+        try await session.send("exit\rtouch late\r")
+        try await session.send("pwd\r")
+
+        // The stream ends, so the loop does too.
+        var bytes: [UInt8] = []
+        for await chunk in session.output {
+            bytes.append(contentsOf: chunk)
+        }
+        XCTAssertEqual(commands, ["exit"])
+        XCTAssertEqual(String(decoding: bytes, as: UTF8.self), "$ exit\r\nlogout\r\n")
+    }
+
     func testServerSavedWithEternalTerminalSaysThatItIsNotSupported() async {
         let server = ServerProfile(name: "ET", hostname: "example.com", username: "deploy")
         server.connectionTransport = .eternalTerminal

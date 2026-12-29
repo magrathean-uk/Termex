@@ -74,8 +74,12 @@ final class LocalTerminalSession {
                 return "\(shellName): \(command): command not found\n"
             }
         } catch {
-            return "\(shellName): \(error.localizedDescription)\n"
+            return diagnostic(for: error)
         }
+    }
+
+    private func diagnostic(for error: Error) -> String {
+        "\(shellName): \(error.localizedDescription)\n"
     }
 
     private func help() -> String {
@@ -106,19 +110,28 @@ final class LocalTerminalSession {
 
     private func cat(_ args: [String]) throws -> String {
         guard !args.isEmpty else { throw LocalTerminalError.missingOperand("cat") }
+        // As in a real shell, a file that fails is reported in its place and the others are still read.
         var output = ""
         for arg in args {
-            let url = try resolve(arg)
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-                throw LocalTerminalError.noSuchFile(arg)
+            do {
+                output += try contents(of: arg)
+            } catch {
+                output += diagnostic(for: error)
             }
-            if isDirectory.boolValue {
-                throw LocalTerminalError.isDirectory(arg)
-            }
-            output += String(decoding: try Data(contentsOf: url), as: UTF8.self)
         }
         return output
+    }
+
+    private func contents(of arg: String) throws -> String {
+        let url = try resolve(arg)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            throw LocalTerminalError.noSuchFile(arg)
+        }
+        if isDirectory.boolValue {
+            throw LocalTerminalError.isDirectory(arg)
+        }
+        return String(decoding: try Data(contentsOf: url), as: UTF8.self)
     }
 
     private func mkdir(_ args: [String]) throws -> String {

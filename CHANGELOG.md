@@ -126,6 +126,8 @@ release metadata, not here.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
   keeps growing can be downloaded.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
+- In the local terminal and the demo, `cat` shows the files that it can read when another one fails, and nothing that
+  follows `exit` runs.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane.
