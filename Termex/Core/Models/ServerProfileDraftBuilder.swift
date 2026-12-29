@@ -48,6 +48,7 @@ struct ServerProfileDraftBuilder {
     var keepAliveIntervalOverride: Int?
     var sshfpCheckOverride: Bool?
     var agentForwardingOverride: Bool?
+    var configForwards: [PortForwardConfig] = []
 
     func makeDraft() -> OnboardingServerDraft? {
         let trimmedHost = hostname.trimmedForDraft
@@ -86,6 +87,7 @@ struct ServerProfileDraftBuilder {
             keepAliveIntervalOverride: keepAliveIntervalOverride,
             sshfpCheckOverride: sshfpCheckOverride,
             agentForwardingOverride: agentForwardingOverride,
+            configForwards: configForwards,
             customJumpHost: customJumpHost
         )
     }

@@ -27,6 +27,7 @@ release metadata, not here.
   `no` in small letters did. Yes and no are read in any letter case for `IdentitiesOnly`, `PasswordAuthentication` and
   `PubkeyAuthentication` too. A `ForwardAgent` with the path of an agent socket is off, because Termex cannot use that
   agent.
+- A port forward from an SSH config entry that you remove in the first-run setup stays away.
 - A tmux session is still found after the host or user name of its server changes. A lost session keeps retrying while
   the app is in front, and a memory warning ends only sessions that had already stopped.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra

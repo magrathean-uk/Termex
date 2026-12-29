@@ -102,6 +102,8 @@ struct OnboardingView: View {
     @State private var identitiesOnly = false
 
     @State private var portForwards: [PortForwardConfig] = []
+    /// The forwards that the last applied SSH config entry offered.
+    @State private var configForwards: [PortForwardConfig] = []
 
     /// Set by an unresolved ProxyJump import; cleared only by an explicit jump-host choice (D35).
     @State private var jumpHostChoiceMessage: String?
@@ -1354,7 +1356,8 @@ struct OnboardingView: View {
             jumpHost: jumpHost,
             usePersistentTmux: usePersistentTmux,
             tmuxWorkingDirectory: tmuxWorkingDirectory,
-            startupCommand: startupCommand
+            startupCommand: startupCommand,
+            configForwards: configForwards
         )
     }
 
@@ -1399,6 +1402,7 @@ struct OnboardingView: View {
             availableServers: availableJumpHosts,
             keys: keys
         )
+        configForwards = SSHConfigImportSupport.portForwards(from: host)
         name = result.fields.name
         hostname = result.fields.hostname
         port = result.fields.port

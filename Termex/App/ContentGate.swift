@@ -199,11 +199,7 @@ struct ContentGate: View {
         guard let draft = pendingOnboardingServer else { return nil }
 
         do {
-            let serverID = try ServerProfileWriter.save(
-                draft,
-                mode: .insert,
-                context: modelContext
-            )
+            let serverID = try OnboardingCompletionPolicy.save(draft, context: modelContext)
             pendingOnboardingServer = nil
             Log.sessionDebug("onboarding createPendingOnboardingServerIfNeeded created server id=\(serverID.uuidString)")
             return serverID
@@ -262,6 +258,22 @@ enum OnboardingCompletionPolicy {
             return .enterRoot(serverID: savedServerID)
         }
         return hasPendingDraft ? .stayOnboarding : .enterRoot(serverID: nil)
+    }
+
+    @MainActor
+    static func save(
+        _ draft: OnboardingServerDraft,
+        context: ModelContext,
+        secureStore: SecureStoreAdapter = .live,
+        defaults: UserDefaults = .standard,
+        commit: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws -> UUID {
+        let serverID = try ServerProfileWriter.save(
+            draft, mode: .insert, context: context, secureStore: secureStore, commit: commit
+        )
+        // One that was removed in the setup must not come back from the SSH config.
+        ForwardingCoordinator.noteForwardsTakenOver(draft.configForwards, serverID: serverID, defaults: defaults)
+        return serverID
     }
 
     static func saveErrorMessage(for error: any Error) -> String {
