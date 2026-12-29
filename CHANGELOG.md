@@ -172,6 +172,8 @@ release metadata, not here.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
 - When transfers with two servers finish in the background, Termex gives the rest of its background time back to iOS after
   the last one.
+- In the local terminal and the demo, `cat` shows the files that it can read when another one fails. In the demo, nothing
+  that follows `exit` in the same input runs.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - A new folder is created only in the folder where you confirmed it. If you open another folder while Termex refreshes a
   cached one, New Folder, Rename, Delete and Mode are cancelled with a message.

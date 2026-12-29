@@ -373,6 +373,8 @@ final class LocalTerminalTransportSession: TerminalTransportSession, @unchecked 
             let decoded = inputDecoder.decode(Array(data)[...])
             for scalar in String(decoding: decoded, as: UTF8.self).unicodeScalars {
                 handle(scalar)
+                // A command such as `exit` ends the session. What follows it in the input has no shell.
+                if isClosed { break }
             }
         }
     }
