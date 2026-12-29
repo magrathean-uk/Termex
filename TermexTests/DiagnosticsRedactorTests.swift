@@ -445,18 +445,17 @@ final class DiagnosticsRedactorTests: XCTestCase {
     /// The log is cut at a byte count, which can fall inside a character of a server name.
     @MainActor
     func testScopedArchiveLeavesOutOtherServersWhenTheLogStartsInsideACharacter() throws {
-        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
         let wanted = UUID()
         let other = UUID()
-        try Log.flushMirroredLogs()
         var log = Data([0xA9])
         log.append(Data("rest [server:\(other.uuidString)] other.example.com\n".utf8))
         log.append(Data("[INFO] [SSH] [server:\(wanted.uuidString)] wanted.example.com\n".utf8))
         log.append(Data("[INFO] [SSH] [server:\(other.uuidString)] other.example.com\n".utf8))
-        try log.write(to: Log.liveLogFileURL, options: .atomic)
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(scopeName: "one", serverID: wanted, connectionReport: nil, transcript: nil)
+            for: DiagnosticsArchiveRequest(scopeName: "one", serverID: wanted, connectionReport: nil, transcript: nil),
+            in: try makeOwnedFolder(),
+            inputs: .init(readMirroredLog: { [log] in log })
         )
         let written = try String(contentsOf: archiveURL.appendingPathComponent("app-log.txt"), encoding: .utf8)
         XCTAssertTrue(written.contains("wanted.example.com"), written)
@@ -482,12 +481,12 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     @MainActor
     func testReadmeNamesEveryFileOfTheArchive() throws {
-        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
-        Log.sessionInfo("a line for the app log")
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
             for: DiagnosticsArchiveRequest(
                 scopeName: "readme", serverID: nil, connectionReport: nil, transcript: Data("$ ls\n".utf8)
-            )
+            ),
+            in: try makeOwnedFolder(),
+            inputs: .init(readMirroredLog: { Data("a line for the app log\n".utf8) })
         )
         let readme = try String(contentsOf: archiveURL.appendingPathComponent("README.txt"), encoding: .utf8)
         let files = try FileManager.default.contentsOfDirectory(atPath: archiveURL.path)
@@ -527,12 +526,12 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let folder = makeExportFolder()
         let now = Date(timeIntervalSince1970: 1_700_000_000.1)
         let first = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(scopeName: "app", transcript: Data("$ ls\n".utf8)), in: folder, now: now
+            for: DiagnosticsArchiveRequest(scopeName: "app", transcript: Data("$ ls\n".utf8)), in: folder, inputs: .init(), now: now
         )
         let firstFiles = try files(of: first)
 
         let second = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(scopeName: "app"), in: folder, now: now
+            for: DiagnosticsArchiveRequest(scopeName: "app"), in: folder, inputs: .init(), now: now
         )
         let secondFiles = try files(of: second)
 
@@ -556,11 +555,11 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let folder = makeExportFolder()
         let now = Date(timeIntervalSince1970: 1_700_000_000.1)
         let request = DiagnosticsArchiveRequest(scopeName: "app")
-        let first = try DiagnosticsArchiveBuilder.buildArchive(for: request, in: folder, now: now)
+        let first = try DiagnosticsArchiveBuilder.buildArchive(for: request, in: folder, inputs: .init(), now: now)
         let firstFiles = try files(of: first)
 
         let cancelled = Task {
-            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: request, in: folder, now: now)
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(for: request, in: folder, inputs: .init(), now: now)
         }
         cancelled.cancel()
         do {
@@ -572,7 +571,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
-        XCTAssertThrowsError(try DiagnosticsArchiveBuilder.buildArchive(for: request, in: folder, now: now))
+        XCTAssertThrowsError(try DiagnosticsArchiveBuilder.buildArchive(for: request, in: folder, inputs: .init(), now: now))
         XCTAssertEqual(try files(of: first), firstFiles)
     }
 
@@ -580,20 +579,17 @@ final class DiagnosticsRedactorTests: XCTestCase {
     /// JSON on its own, so text redaction alone would mask past the closing quote.
     @MainActor
     func testPrettyPrintedCrashPayloadStaysValidJSON() throws {
-        defer {
-            CrashDiagnosticsStore.shared.clear()
-            try? DiagnosticsArchiveBuilder.clearStoredDiagnostics()
-        }
         let payload: [String: Any] = [
             "exceptionReason": "failed Cookie: sid=Cr4sH9; theme=dark",
             "command": "deploy --token Tk7pQ2 -v",
             "count": 3,
         ]
         let blob = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-        UserDefaults.standard.set([blob], forKey: "termex.crashDiagnostics")
 
         let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(scopeName: "crash", serverID: nil, connectionReport: nil, transcript: nil)
+            for: DiagnosticsArchiveRequest(scopeName: "crash", serverID: nil, connectionReport: nil, transcript: nil),
+            in: try makeOwnedFolder(),
+            inputs: .init(readCrashDiagnostics: { [blob] })
         )
         let written = try Data(contentsOf: archiveURL.appendingPathComponent("crash-diagnostics.json"))
         let text = String(decoding: written, as: UTF8.self)
@@ -606,7 +602,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     @MainActor
     func testArchiveTranscriptIsRedacted() throws {
-        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
         let keyBody = ["b3Blbn", "NzaC1r", "ZXkt", "djEAAAAA"].joined()
         let transcript = """
         $ cat config.json
@@ -621,7 +616,9 @@ final class DiagnosticsRedactorTests: XCTestCase {
                 serverID: nil,
                 connectionReport: nil,
                 transcript: Data(transcript.utf8)
-            )
+            ),
+            in: try makeOwnedFolder(),
+            inputs: .init()
         )
         let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
 
@@ -632,14 +629,15 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     @MainActor
     func testArchiveBuiltInBackgroundIsRedacted() async throws {
-        defer { try? DiagnosticsArchiveBuilder.clearStoredDiagnostics() }
         let archiveURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
             for: DiagnosticsArchiveRequest(
                 scopeName: "background",
                 serverID: nil,
                 connectionReport: nil,
                 transcript: Data("$ env\r\npassword=hunter2\r\n".utf8)
-            )
+            ),
+            in: try makeOwnedFolder(),
+            inputs: .init()
         )
         let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
 

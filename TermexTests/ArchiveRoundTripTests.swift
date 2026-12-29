@@ -21,9 +21,8 @@ final class ArchiveRoundTripTests: XCTestCase {
         _ source: ModelContext, store sourceStore: ArchiveImportMemoryStore
     ) throws -> (context: ModelContext, store: ArchiveImportMemoryStore, summary: TermexImportSummary) {
         let url = try TermexArchiveTransfer.exportArchive(
-            from: source, password: Self.password, secureStore: sourceStore.adapter
+            from: source, password: Self.password, secureStore: sourceStore.adapter, in: try makeOwnedFolder()
         )
-        defer { try? FileManager.default.removeItem(at: url) }
         let context = try ArchiveImportFixture.makeContext()
         let store = ArchiveImportMemoryStore()
         let summary = try TermexArchiveTransfer.importArchive(
@@ -359,9 +358,9 @@ final class ArchiveRoundTripTests: XCTestCase {
         source.insert(Snippet(name: "Disk", command: "df -h"))
         try source.save()
         let url = try TermexArchiveTransfer.exportArchive(
-            from: source, password: Self.password, secureStore: ArchiveImportMemoryStore().adapter
+            from: source, password: Self.password, secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeOwnedFolder()
         )
-        defer { try? FileManager.default.removeItem(at: url) }
 
         let (document, payload) = try ArchiveImportFixture.readExport(from: url, password: Self.password)
         let manifest = try XCTUnwrap(document["manifest"] as? [String: Any])
@@ -398,9 +397,10 @@ final class ArchiveRoundTripTests: XCTestCase {
 
     func testShortPasswordIsRefusedForAnExportButStillOpensAnOldArchive() throws {
         let context = try ArchiveImportFixture.makeContext()
+        let folder = try makeOwnedFolder()
         for password in ["short", "elevenchars", "  elevenchars  "] {
             XCTAssertThrowsError(try TermexArchiveTransfer.exportArchive(
-                from: context, password: password, secureStore: ArchiveImportMemoryStore().adapter
+                from: context, password: password, secureStore: ArchiveImportMemoryStore().adapter, in: folder
             )) { error in
                 guard case .passwordTooShort(minimum: 12) = error as? TermexArchiveTransferError else {
                     return XCTFail("Wrong error: \(error)")
@@ -445,8 +445,7 @@ final class ArchiveRoundTripTests: XCTestCase {
     }
 
     func testEveryExportImportsAgainAndATooLargeOneLeavesNoFile() async throws {
-        TermexArchiveTransfer.removeLeftoverArchives()
-        defer { TermexArchiveTransfer.removeLeftoverArchives() }
+        let folder = try makeOwnedFolder()
 
         // 6 MiB is below the limit before the encryption and its Base64 text, and above it after them.
         let mebibyte = 1024 * 1024
@@ -461,14 +460,17 @@ final class ArchiveRoundTripTests: XCTestCase {
             // The same path as the share sheet.
             let url: URL
             do {
-                url = try await TermexArchiveTransfer.exportArchiveInBackground(from: source, password: Self.password)
+                url = try await TermexArchiveTransfer.exportArchiveInBackground(
+                    from: source, password: Self.password, in: folder
+                )
             } catch TermexArchiveTransferError.exportTooLarge(let maximumBytes) {
                 XCTAssertFalse(isExported, "\(length)")
                 XCTAssertEqual(maximumBytes, TermexArchiveTransfer.maximumArchiveBytes)
-                XCTAssertEqual(try archiveFiles(), [], "\(length)")
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [], "\(length)")
                 continue
             }
-            defer { try? FileManager.default.removeItem(at: url) }
+            // With the folder of the export, so that only a failed one can leave something.
+            defer { ExportFolder.remove(url) }
             XCTAssertTrue(isExported, "\(length)")
 
             let target = try ArchiveImportFixture.makeContext()
@@ -480,15 +482,6 @@ final class ArchiveRoundTripTests: XCTestCase {
             // Not XCTAssertEqual, which would print megabytes.
             XCTAssertTrue(imported == [command], "\(length)")
         }
-    }
-
-    /// The names in the folder where exports wait for the share sheet, hidden ones included.
-    private func archiveFiles() throws -> [String] {
-        let folder = try XCTUnwrap(
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ).appendingPathComponent("TermexServerArchives", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(atPath: folder.path)
     }
 
     // MARK: Background work and leftovers
@@ -520,19 +513,51 @@ final class ArchiveRoundTripTests: XCTestCase {
     }
 
     func testLeftoverArchiveStaysOutOfBackupsAndIsRemovedAtLaunch() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        let url = try TermexArchiveTransfer.exportArchive(
-            from: context, password: Self.password, secureStore: ArchiveImportMemoryStore().adapter
-        )
+        let base = makeExportFolder()
+        let url = try export(in: base)
         let folder = url.deletingLastPathComponent()
         XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         let unfinished = folder.appendingPathComponent(".unfinished")
         try Data("synthetic".utf8).write(to: unfinished)
 
-        TermexArchiveTransfer.removeLeftoverArchives()
+        TermexArchiveTransfer.removeLeftoverArchives(in: base)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: unfinished.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base.path))
+    }
+
+    /// The host app may hold archives of its own, in the folder of today or in the one of earlier versions.
+    func testExportAndCleanupInAnotherFolderLeaveTheAppsFilesAlone() throws {
+        let ownFiles = try [FileManager.SearchPathDirectory.applicationSupportDirectory, .cachesDirectory].map {
+            try makeOwnedFile(in: $0)
+        }
+        let folder = makeExportFolder()
+
+        _ = try export(in: folder)
+        TermexArchiveTransfer.removeLeftoverArchives(in: folder)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        for file in ownFiles {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), file.path)
+        }
+    }
+
+    /// A file of this test in an archive folder of the app. Only this file goes afterwards, and the folder when the
+    /// test had to create it.
+    private func makeOwnedFile(in directory: FileManager.SearchPathDirectory) throws -> URL {
+        let folder = try XCTUnwrap(FileManager.default.urls(for: directory, in: .userDomainMask).first)
+            .appendingPathComponent("TermexServerArchives", isDirectory: true)
+        let isNew = !FileManager.default.fileExists(atPath: folder.path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("ArchiveRoundTripTests-\(UUID().uuidString)")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: file)
+            // Refuses a folder that is not empty.
+            if isNew { rmdir(folder.path) }
+        }
+        try Data("synthetic".utf8).write(to: file)
+        return file
     }
 
     // MARK: Exports at the same moment
