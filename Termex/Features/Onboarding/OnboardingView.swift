@@ -211,7 +211,6 @@ struct OnboardingView: View {
             switch request {
             case let .key(target):
                 DocumentImportSheet(
-                    title: "Import Key",
                     contentTypes: [.data, .plainText],
                     onPick: { url in
                         importKeyFile(url, target: target)
@@ -219,7 +218,6 @@ struct OnboardingView: View {
                 )
             case let .certificate(target):
                 DocumentImportSheet(
-                    title: "Import Certificate",
                     contentTypes: [.data, .plainText],
                     onPick: { url in
                         importCertificateFile(url, target: target)
