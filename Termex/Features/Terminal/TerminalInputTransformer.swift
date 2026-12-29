@@ -37,6 +37,9 @@ struct TerminalInputModifierState: Equatable {
     /// The held text as bytes, for a preview only: it does not say what was pasted.
     var heldBytes: [UInt8] { pendingLine.bytes }
 
+    /// Tells the held line from the next one (`PendingLine.id`).
+    var heldLineID: UUID? { pendingLine.id }
+
     /// Takes the held text without a Return, for text that is left after Force Line Mode was switched off.
     mutating func takeHeldLine(bracketedPaste: Bool) -> [UInt8] {
         droppedKeyWhileHolding = false
@@ -296,7 +299,19 @@ struct PendingLine: Equatable {
         var isPasted: Bool
     }
 
-    private var runs: [Run] = []
+    private var runs: [Run] = [] {
+        didSet {
+            if runs.isEmpty {
+                id = nil
+            } else if id == nil {
+                id = UUID()
+            }
+        }
+    }
+
+    /// One value from the first character until the line is empty again, and nil while it is empty. The next
+    /// line gets another one, also when it starts in the same input as the Return before it.
+    private(set) var id: UUID?
 
     var isEmpty: Bool { runs.isEmpty }
 

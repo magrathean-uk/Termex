@@ -177,7 +177,8 @@ final class TerminalInputSession {
             droppedKeyHint: state.droppedKeyWhileHoldingLine,
             notSentHint: state.keptLineWhileDisconnected,
             heldLines: TerminalInputPreview.lineCount(of: held),
-            heldText: held.isEmpty ? nil : TerminalInputPreview.text(for: held)
+            heldText: held.isEmpty ? nil : TerminalInputPreview.text(for: held),
+            heldLineID: state.heldLineID
         )
     }
 

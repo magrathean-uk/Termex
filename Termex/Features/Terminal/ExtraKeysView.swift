@@ -15,6 +15,8 @@ struct ExtraKeyLineModeStatus: Equatable {
     /// The first part of the held text (`TerminalInputPreview`). The tray shows it only on request, because
     /// it can be a password that the server does not echo.
     var heldText: String?
+    /// The line that `heldText` belongs to.
+    var heldLineID: UUID?
 
     var message: String? {
         guard isEnabled else { return nil }
@@ -30,6 +32,20 @@ struct ExtraKeyLineModeStatus: Equatable {
         return isHolding
             ? "Line mode: holding input, sent on Return"
             : "Line mode: input sent on Return"
+    }
+}
+
+/// The user's request to see the held text. It counts for the line it was made for: the next one can be the
+/// password that this one asks for, so it starts hidden.
+struct HeldTextReveal {
+    private var lineID: UUID?
+
+    func shows(_ status: ExtraKeyLineModeStatus) -> Bool {
+        status.heldText != nil && lineID != nil && lineID == status.heldLineID
+    }
+
+    mutating func toggle(for status: ExtraKeyLineModeStatus) {
+        lineID = shows(status) ? nil : status.heldLineID
     }
 }
 
@@ -186,7 +202,7 @@ struct ExtraKeysView: View {
     @State private var repeatTask: Task<Void, Never>?
     @State private var repeatingPress = RepeatingKeyPress()
     @State private var modifierTaps = ModifierTapTracker()
-    @State private var showsHeldText = false
+    @State private var heldTextReveal = HeldTextReveal()
     @Environment(\.scenePhase) private var scenePhase
     private var settings = AppSettings.shared
     private var theme: TerminalColorScheme { settings.terminalColorScheme }
@@ -246,9 +262,9 @@ struct ExtraKeysView: View {
                     .accessibilityIdentifier("terminal.extraKeys.lineMode")
                 if lineMode.heldText != nil {
                     Button {
-                        showsHeldText.toggle()
+                        heldTextReveal.toggle(for: lineMode)
                     } label: {
-                        Text(showsHeldText ? "Hide Text" : "Show Text")
+                        Text(heldTextReveal.shows(lineMode) ? "Hide Text" : "Show Text")
                             .font(TermexDesign.Typography.caption)
                             // Easier to hit than one line of small text.
                             .contentShape(Rectangle().inset(by: -12))
@@ -258,7 +274,7 @@ struct ExtraKeysView: View {
                     .accessibilityIdentifier("terminal.extraKeys.heldTextToggle")
                 }
             }
-            if showsHeldText, let heldText = lineMode.heldText {
+            if heldTextReveal.shows(lineMode), let heldText = lineMode.heldText {
                 Text(verbatim: heldText.replacingOccurrences(of: "\n", with: " "))
                     .font(TermexDesign.Typography.caption.monospaced())
                     .lineLimit(2)
