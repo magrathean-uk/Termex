@@ -30,6 +30,8 @@ release metadata, not here.
 - A port forward from an SSH config entry that you remove in the first-run setup stays away.
 - A tmux session is still found after the host or user name of its server changes. A lost session keeps retrying while
   the app is in front, and a memory warning ends only sessions that had already stopped.
+- A new snippet is not saved in the wrong place when the order of the others cannot be read: Termex reports the error and
+  keeps what you typed. Adding or duplicating a snippet also works when the last one has the highest possible order number.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
   keys act at once and repeat while held.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
