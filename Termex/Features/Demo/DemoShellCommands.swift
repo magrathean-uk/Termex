@@ -270,7 +270,7 @@ final class DemoShellCommands {
         guard !files.isEmpty else { throw DemoShellError.missingOperand("wc") }
         return try files.map { file in
             let text = try readText(file, in: shell)
-            let lines = text.filter { $0 == "\n" }.count
+            let lines = text.count { $0 == "\n" }
             if args.contains("-l") { return "\(lines) \(file)" }
             let words = text.split(whereSeparator: \.isWhitespace).count
             return "\(lines) \(words) \(text.utf8.count) \(file)"
