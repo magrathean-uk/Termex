@@ -63,6 +63,8 @@ final class SFTPFolderTransferTests: XCTestCase {
         XCTAssertEqual(try files(in: destination), ["kept": "one", "newer": "TWO", "timeless": "abc"])
         XCTAssertEqual(second.filesTransferred, 3)
         XCTAssertEqual(second.bytesTransferred, first.bytesTransferred)
+        let fresh = try await sftp.downloadFolder(remotePath: "/data", localURL: scratchFolder())
+        XCTAssertEqual(second.manifestHash, fresh.manifestHash)
     }
 
     func testSecondRunDropsWhatIsGoneFromTheServer() async throws {
@@ -194,34 +196,67 @@ final class SFTPFolderTransferTests: XCTestCase {
     }
 
     func testCancelledDownloadClosesEveryHandle() async throws {
-        let names = (10..<20).map { "f\($0)" }
-        let server = FolderServer(
-            files: Dictionary(uniqueKeysWithValues: names.map { ("/data/\($0)", Data(repeating: 1, count: 40_000)) }),
-            folders: ["/data": names.map { .file($0) }],
-            delay: 1_000_000
-        )
-        let sftp = await server.client()
-        let destination = try scratchFolder()
-        let task = Task { try await sftp.downloadFolder(remotePath: "/data", localURL: destination, chunkSize: 4) }
-        for _ in 0..<500 {
-            if await server.openHandles > 1 { break }
-            try await Task.sleep(nanoseconds: 2_000_000)
-        }
-        task.cancel()
+        let probe: FolderOwnershipProbe
         do {
-            _ = try await task.value
-            XCTFail("Expected cancellation")
-        } catch {
-            XCTAssertTrue(error is CancellationError, "\(error)")
+            let names = (10..<20).map { "f\($0)" }
+            let server = FolderServer(
+                files: Dictionary(uniqueKeysWithValues: names.map { ("/data/\($0)", Data(repeating: 1, count: 40_000)) }),
+                folders: ["/data": names.map { .file($0) }],
+                delay: 1_000_000
+            )
+            let sftp = await server.client()
+            probe = await FolderOwnershipProbe(server: server, session: server.session)
+            let destination = try scratchFolder()
+            let concurrentHandles = expectation(description: "two file handles are open at the same time")
+            await server.holdReadReplies { concurrentHandles.fulfill() }
+            let task = Task { try await sftp.downloadFolder(remotePath: "/data", localURL: destination, chunkSize: 4) }
+            defer {
+                task.cancel()
+                Task { await server.releaseReadReplies() }
+            }
+            await fulfillment(of: [concurrentHandles], timeout: 2)
+            let openBeforeCancellation = await server.openHandles
+            XCTAssertGreaterThan(openBeforeCancellation, 1)
+
+            task.cancel()
+            let result = await task.result
+            XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+            await server.releaseReadReplies()
+
+            // An OPEN whose reply was already on its way also needs a CLOSE.
+            for _ in 0..<500 {
+                if await server.isDrained { break }
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            let drained = await server.isDrained
+            XCTAssertTrue(drained, "a handle or in-flight reply outlived the transfer")
+            XCTAssertEqual(try files(in: destination), [:])
         }
-        // A handle whose OPEN was cancelled is closed when it arrives.
+        try await assertReleased(probe)
+    }
+
+    func testFolderServerAndSessionAreReleasedAfterASuccessfulDownload() async throws {
+        let probe: FolderOwnershipProbe
+        do {
+            let server = FolderServer(
+                files: ["/data/one": Data("one".utf8)], folders: ["/data": [.file("one")]],
+                delay: 1_000_000
+            )
+            let sftp = await server.client()
+            probe = await FolderOwnershipProbe(server: server, session: server.session)
+            let result = try await sftp.downloadFolder(remotePath: "/data", localURL: scratchFolder())
+            XCTAssertEqual(result.filesTransferred, 1)
+        }
+        try await assertReleased(probe)
+    }
+
+    private func assertReleased(_ probe: FolderOwnershipProbe) async throws {
         for _ in 0..<500 {
-            if await server.openHandles == 0 { break }
+            if probe.server == nil && probe.session == nil { return }
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        let open = await server.openHandles
-        XCTAssertEqual(open, 0)
-        XCTAssertEqual(try files(in: destination), [:])
+        XCTAssertNil(probe.server)
+        XCTAssertNil(probe.session)
     }
 
     func testUploadGoesOnPastRefusedItemsAndNamesWhatIsMissing() async throws {
@@ -555,15 +590,20 @@ private actor FolderServer: SFTPWriter {
     private let refused: Set<String>
     private let lostPath: String?
     private let delay: UInt64
-    private var session: SFTPSession?
+    private(set) weak var session: SFTPSession?
     private var handles: [Data: (path: String, listed: Bool)] = [:]
     private var nextHandle: UInt32 = 0
     private var dataRequests = 0
+    private var activeWrites = 0
+    private var holdsReadReplies = false
+    private var heldReadReplies: [CheckedContinuation<Void, Never>] = []
+    private var reportConcurrentHandles: (@Sendable () -> Void)?
     private(set) var mostOpenHandles = 0
     private(set) var openedFiles: [String] = []
     private(set) var mostDataRequests = 0
 
     var openHandles: Int { handles.count }
+    var isDrained: Bool { handles.isEmpty && activeWrites == 0 }
 
     func exists(_ path: String) -> Bool { folders[path] != nil || files[path] != nil }
 
@@ -592,7 +632,23 @@ private actor FolderServer: SFTPWriter {
         folders[folder] = entries
     }
 
+    func holdReadReplies(reportConcurrentHandles: @escaping @Sendable () -> Void) {
+        holdsReadReplies = true
+        self.reportConcurrentHandles = reportConcurrentHandles
+    }
+
+    func releaseReadReplies() {
+        holdsReadReplies = false
+        reportConcurrentHandles = nil
+        for waiter in heldReadReplies {
+            waiter.resume()
+        }
+        heldReadReplies.removeAll()
+    }
+
     func write(_ packet: SFTPPacket) async throws {
+        activeWrites += 1
+        defer { activeWrites -= 1 }
         let isData = switch packet {
         case .read, .write: true
         default: false
@@ -605,6 +661,9 @@ private actor FolderServer: SFTPWriter {
             // A request that was sent is answered, even when it is given up.
             let delay = delay
             await Task.detached { try? await Task.sleep(nanoseconds: delay) }.value
+        }
+        if case .read = packet, holdsReadReplies {
+            await withCheckedContinuation { heldReadReplies.append($0) }
         }
         if isData { dataRequests -= 1 }
         let reply = answer(packet)
@@ -647,7 +706,12 @@ private actor FolderServer: SFTPWriter {
                 return status(id, .noSuchFile)
             }
             openedFiles.append(path)
-            return open(id, path)
+            let reply = open(id, path)
+            if handles.count > 1 {
+                reportConcurrentHandles?()
+                reportConcurrentHandles = nil
+            }
+            return reply
         case .fstat(let id, let handle):
             guard let path = handles[handle]?.path, let data = files[path] else { return status(id, .failure) }
             return .attrs(requestID: id, attrs: .init(size: UInt64(data.count), permissions: 0o100644))
@@ -688,6 +752,11 @@ private actor FolderServer: SFTPWriter {
             return .version(version: 3)
         }
     }
+}
+
+private struct FolderOwnershipProbe {
+    weak var server: FolderServer?
+    weak var session: SFTPSession?
 }
 
 private final class FolderProgressLog: @unchecked Sendable {
