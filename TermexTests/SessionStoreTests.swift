@@ -294,6 +294,77 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(moved)
     }
 
+    /// The window became active while the device was locked, and left before the Keychain could be read.
+    func testAWindowThatLeftWhileWaitingForProtectedDataResumesNothing() async throws {
+        for closes in [false, true] {
+            let protectedData = ProtectedData()
+            let store = makeStore(protectedData: protectedData)
+            let context = ModelContext(try makeContainer())
+            let server = try makeServer(in: context, local: true)
+            let viewModel = try XCTUnwrap(store.viewModel(for: server))
+            store.registerScene(id: "A", sessionIdentifier: "session-A")
+            store.registerScene(id: "B", sessionIdentifier: "session-B")
+            store.noteSceneActive("A")
+            viewModel.connect(using: context)
+            store.sceneDidEnterBackground("A")
+            XCTAssertEqual(viewModel.connectionPhase, .suspended)
+
+            protectedData.isAvailable = false
+            store.sceneDidBecomeActive("A", using: context)
+            if closes {
+                store.sceneSessionDidDisconnect(sessionIdentifier: "session-A")
+            } else {
+                store.sceneDidEnterBackground("A")
+            }
+            protectedData.isAvailable = true
+            store.protectedDataDidBecomeAvailable()
+            let resumed = await eventually(timeout: 0.3) { viewModel.connectionPhase != .suspended }
+            XCTAssertFalse(resumed, "closes: \(closes)")
+
+            // The window that left does not count as active: B is the last one and suspends the session.
+            store.sceneDidBecomeActive("B", using: context)
+            let connected = await eventually { viewModel.connectionPhase == .connected }
+            XCTAssertTrue(connected)
+            store.sceneDidEnterBackground("B")
+            XCTAssertEqual(viewModel.connectionPhase, .suspended, "closes: \(closes)")
+        }
+    }
+
+    func testOnlyWindowsThatAreStillActiveResumeAfterProtectedDataReturns() async throws {
+        let protectedData = ProtectedData()
+        let store = makeStore(protectedData: protectedData)
+        let context = ModelContext(try makeContainer())
+        let servers = try (0..<3).map { _ in try makeServer(in: context, local: true) }
+        let viewModels = try servers.map { try XCTUnwrap(store.viewModel(for: $0)) }
+        for (server, scene) in zip(servers, ["A", "B", "A"]) {
+            store.noteSceneActive(scene)
+            _ = store.claimSurface(for: server.id, scene: scene, using: context)
+        }
+        viewModels.forEach { $0.connect(using: context) }
+        store.sceneDidEnterBackground("A")
+        store.sceneDidEnterBackground("B")
+
+        protectedData.isAvailable = false
+        store.sceneDidBecomeActive("A", using: context)
+        store.sceneDidBecomeActive("B", using: context)
+        store.moveSurface(for: servers[2].id, to: "B", using: context)
+        store.sceneDidEnterBackground("A")
+        protectedData.isAvailable = true
+        store.protectedDataDidBecomeAvailable()
+        let resumed = await eventually { viewModels[1].connectionPhase == .connected && viewModels[2].connectionPhase == .connected }
+        XCTAssertTrue(resumed, "the windows that stayed must not lose their wait")
+        XCTAssertEqual(viewModels[0].connectionPhase, .suspended)
+
+        // A new visit to the window waits and resumes again.
+        protectedData.isAvailable = false
+        store.sceneDidBecomeActive("A", using: context)
+        XCTAssertEqual(viewModels[0].connectionPhase, .suspended)
+        protectedData.isAvailable = true
+        store.protectedDataDidBecomeAvailable()
+        let returned = await eventually { viewModels[0].connectionPhase == .connected }
+        XCTAssertTrue(returned)
+    }
+
     /// An unchanged write once kept the launch layout loop running forever.
     func testRepeatedSceneRegistrationNotifiesNobody() {
         let store = makeStore()

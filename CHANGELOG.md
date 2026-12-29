@@ -165,6 +165,8 @@ release metadata, not here.
 - Duplicate Server copies a server with its settings and password. Quick Connect accepts user names with an @ sign.
 - While App Lock is on, Siri and Shortcuts show only names. Turning App Lock off needs Face ID, Touch ID or your
   passcode, and VoiceOver can no longer read a sheet behind the lock.
+- A window that closed or went to the background while the device was locked no longer brings its sessions back when
+  the device is unlocked.
 
 ### Keys, archives and your data
 
