@@ -36,6 +36,10 @@ release metadata, not here.
   the app is in front, and a memory warning ends only sessions that had already stopped.
 - A new snippet is not saved in the wrong place when the order of the others cannot be read: Termex reports the error and
   keeps what you typed. Adding or duplicating a snippet also works when the last one has the highest possible order number.
+- When the server cannot attach the tmux session, a return to the app no longer connects again by itself and hides why,
+  and a port forward that does not stop no longer blocks Reconnect. Retry starts a failed forward once, and one that
+  starts after its shell has ended is closed again. A plain shell that is lost while the app was away reconnects also
+  when its last output arrives late.
 - Pasted text loses its control characters, and keys and snippets go only to panes that this window shows. The extra
   keys act at once and repeat while held.
 - VoiceOver and Switch Control name each switch in the Extra Keys settings and skip the preview, whose keys do nothing.

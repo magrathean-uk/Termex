@@ -638,6 +638,138 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// A forward that could not be restored starts again by itself once its port is free. The placeholder
+    /// of its row names the same port, so stopping it for a Retry looked like that.
+    private func engineWithAFailedForward() async throws -> (TerminalSessionEngine, ForwardCheckTransport, ForwardSession) {
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, _, context) = try makeSSHEngine(portForwards: [config])
+        await transport.failNextStart()
+        engine.start(using: context)
+        let failed = await eventually { engine.isConnected && engine.activeForwards.first?.status == .error }
+        XCTAssertTrue(failed)
+        return (engine, transport, try XCTUnwrap(engine.activeForwards.first))
+    }
+
+    func testRetryOfAFailedForwardStartsItOnce() async throws {
+        let (engine, transport, row) = try await engineWithAFailedForward()
+        await transport.gateStarts(onPort: 8080)
+        let retry = Task { await engine.retryForward(row) }
+        let starting = await eventually { await transport.gatedStartCount() == 1 }
+        XCTAssertTrue(starting)
+        let again = await engine.retryForward(row)
+        XCTAssertNil(again, "a second tap started the forward again")
+        let startedTwice = await eventually(timeout: 0.2) { await transport.startedHandles().count > 0 }
+        XCTAssertFalse(startedTwice)
+
+        await transport.releaseStarts()
+        let result = await retry.value
+        XCTAssertNotNil(result)
+        XCTAssertEqual(engine.activeForwards.map(\.status), [.active])
+        let handles = await transport.startedHandles()
+        XCTAssertEqual(handles.count, 1)
+        engine.disconnect()
+    }
+
+    /// The port can still be taken when the user presses Retry. The row then goes on waiting for it.
+    func testRetryThatComesTooEarlyStillStartsTheForwardOnceItsPortIsFree() async throws {
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config])
+        await transport.setBindConflicts(true)
+        engine.forwardStopWaitLimit = .milliseconds(100)
+        engine.start(using: context)
+        let restored = await eventually { engine.activeForwards.first?.status == .active }
+        XCTAssertTrue(restored)
+
+        // Only the stop of the old listener hangs.
+        let oldStop = Gate()
+        await transport.holdStops(until: oldStop)
+        engine.disconnect()
+        engine.start(using: context)
+        let blocked = await eventually {
+            engine.isConnected && driver.openCount() == 2 && engine.activeForwards.first?.status == .error
+        }
+        XCTAssertTrue(blocked)
+        let open = Gate()
+        await open.open()
+        await transport.holdStops(until: open)
+        let row = try XCTUnwrap(engine.activeForwards.first)
+        let retried = await engine.retryForward(row)
+        XCTAssertNil(retried, "the old listener still holds the port")
+
+        await oldStop.open()
+        let started = await eventually { engine.activeForwards.map(\.status) == [.active] }
+        XCTAssertTrue(started, "after the early Retry nothing waited for the port any more")
+        engine.disconnect()
+    }
+
+    func testDismissingAFailedForwardDoesNotStartIt() async throws {
+        let (engine, transport, row) = try await engineWithAFailedForward()
+        await engine.stopForward(row)
+        let started = await eventually(timeout: 0.2) { await !transport.startedHandles().isEmpty }
+        XCTAssertFalse(started)
+        XCTAssertTrue(engine.activeForwards.isEmpty)
+        let events = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
+        XCTAssertFalse(events.contains("forward.retry"), "a start was already under way when the row went")
+        engine.disconnect()
+    }
+
+    /// A web preview starts a forward each time it opens, so a long session can stop very many.
+    func testStoppedForwardsAreForgottenOnceTheirRowsAreGone() async throws {
+        let (engine, transport, _, _) = try await connectedSSHEngine()
+        for _ in 0 ..< 10 {
+            let started = await engine.startForward(firstForward, source: .preview)
+            await engine.stopForward(try XCTUnwrap(started))
+        }
+        XCTAssertTrue(engine.activeForwards.isEmpty)
+        XCTAssertLessThanOrEqual(engine.stopsByHandle.count, 1)
+        let stopped = await transport.stoppedHandleIDs()
+        XCTAssertEqual(stopped.count, 10)
+        engine.disconnect()
+    }
+
+    func testForwardStartThatFinishesAfterTheShellHasEndedIsStopped() async throws {
+        let (engine, transport, driver, _) = try await connectedSSHEngine()
+        await transport.gateStarts(onPort: 8080)
+        let pending = Task { await engine.startForward(firstForward, source: .manual) }
+        let starting = await eventually { await transport.gatedStartCount() == 1 }
+        XCTAssertTrue(starting)
+        driver.session(attempt: 0)?.endOutput(.exited(status: 0))
+        let ended = await eventually { !engine.isConnected }
+        XCTAssertTrue(ended)
+
+        await transport.releaseStarts()
+        let result = await pending.value
+        XCTAssertNil(result, "a forward without a shell was handed back as live")
+        XCTAssertTrue(engine.activeForwards.isEmpty)
+        let started = await transport.startedHandles().map(\.id)
+        let stopped = await transport.stoppedHandleIDs()
+        XCTAssertEqual(started.count, 1)
+        XCTAssertEqual(stopped, started)
+        engine.disconnect()
+    }
+
+    /// The row of a forward added by hand is all that remembers it.
+    func testRetryCutShortByTheEndOfTheShellLeavesTheForwardForTheReconnect() async throws {
+        let (engine, transport, driver, context) = try await connectedSSHEngine()
+        let startedForward = await engine.startForward(firstForward, source: .manual)
+        let row = try XCTUnwrap(startedForward)
+        await transport.gateStarts(onPort: 8080)
+        let retry = Task { await engine.retryForward(row) }
+        let starting = await eventually { await transport.gatedStartCount() == 1 }
+        XCTAssertTrue(starting)
+        driver.session(attempt: 0)?.endOutput(.connectionLost)
+        let lost = await eventually { !engine.isConnected }
+        XCTAssertTrue(lost)
+        await transport.releaseStarts()
+        let result = await retry.value
+        XCTAssertNil(result)
+
+        engine.requestReconnect(using: context)
+        let restored = await eventually(timeout: 5) { engine.isConnected && engine.activeForwards.map(\.status) == [.active] }
+        XCTAssertTrue(restored)
+        engine.disconnect()
+    }
+
     // MARK: - Session kind and recovery state (#59)
 
     func testConnectWithoutTmuxEstablishesPlainShellThatCannotResume() async throws {
@@ -1048,6 +1180,104 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    /// The server has answered. A return to the app must neither ask again nor hide the answer,
+    /// whichever comes first.
+    func testDefinitiveAttachFailureIsNotRetriedByAReturnToTheApp() async throws {
+        enum Order: CaseIterable { case returnFirst, failureInTheBackground, backgroundWhileClosing }
+        for order in Order.allCases {
+            for result in [TmuxAttachResult.tmuxMissing, .tmuxTooOld, .attachFailed, .workingDirectoryMissing, .sessionGone] {
+                let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+                let closeGate = Gate()
+                driver.holdClose(attempt: 0, until: closeGate)
+                engine.start(using: context)
+                let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
+                XCTAssertTrue(attaching)
+                let fail = {
+                    driver.session(attempt: 0)?.emit(result.marker + "\r\n")
+                    return await self.eventually { engine.pendingTmuxFailure == result }
+                }
+                let failed: Bool
+                switch order {
+                case .returnFirst:
+                    suspendAndReturn(engine, context)
+                    failed = await fail()
+                    await closeGate.open()
+                case .failureInTheBackground:
+                    engine.applicationDidEnterBackground()
+                    failed = await fail()
+                    await closeGate.open()
+                    try? await Task.sleep(for: .milliseconds(100))
+                    engine.applicationDidBecomeActive(using: context)
+                case .backgroundWhileClosing:
+                    failed = await fail()
+                    suspendAndReturn(engine, context)
+                    await closeGate.open()
+                }
+                XCTAssertTrue(failed, "\(order), \(result)")
+                let retried = await eventually(timeout: 0.2) {
+                    driver.openCount() > 1 || engine.lifecycleState != .failed || engine.pendingTmuxFailure != result
+                }
+                XCTAssertFalse(retried, "\(order), \(result)")
+                XCTAssertTrue(engine.showReconnectPrompt, "\(order), \(result)")
+                XCTAssertNotNil(engine.connectionReport.lastError)
+
+                engine.requestReconnect(using: context)
+                let reopened = await eventually { driver.openCount() == 2 }
+                XCTAssertTrue(reopened, "\(order), \(result): the user's Reconnect did nothing")
+                engine.disconnect()
+            }
+        }
+    }
+
+    func testAttachTimeoutDoesNotCountTheTimeInTheBackground() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
+        engine.persistentTmuxAttachTimeout = .milliseconds(300)
+        driver.holdLoader(attempt: 0)
+        engine.start(using: context)
+        let attaching = await eventually { driver.session(attempt: 0) != nil && engine.lifecycleState == .attachingTmux }
+        XCTAssertTrue(attaching)
+        engine.applicationDidEnterBackground()
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertNil(engine.pendingTmuxFailure)
+
+        engine.applicationDidBecomeActive(using: context)
+        XCTAssertNil(engine.pendingTmuxFailure)
+        let failed = await eventually { engine.pendingTmuxFailure == .attachFailed }
+        XCTAssertTrue(failed)
+        let retried = await eventually(timeout: 0.3) { driver.openCount() > 1 }
+        XCTAssertFalse(retried)
+        engine.disconnect()
+    }
+
+    func testStuckForwardStopDoesNotKeepAFailedTmuxShellOpen() async throws {
+        let config = PortForwardConfig(type: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetAddress: "127.0.0.1", targetPort: 3000)
+        let (engine, transport, driver, context) = try makeSSHEngine(portForwards: [config], persistentTmux: true)
+        engine.forwardStopWaitLimit = .milliseconds(200)
+        engine.start(using: context)
+        let started = await eventually { engine.activeForwards.first?.status == .active }
+        XCTAssertTrue(started)
+        let old = try XCTUnwrap(engine.activeForwards.first)
+        let stopGate = Gate()
+        await transport.holdStops(until: stopGate)
+
+        driver.session(attempt: 0)?.emit(TmuxAttachResult.tmuxMissing.marker + "\r\n")
+        let failed = await eventually { engine.pendingTmuxFailure == .tmuxMissing }
+        XCTAssertTrue(failed)
+        engine.requestReconnectWithoutTmux(using: context)
+        let connected = await eventually { engine.isConnected && driver.openCount() == 2 }
+        XCTAssertTrue(connected, "the shell stayed open behind a forward that did not stop")
+        let restored = await eventually { engine.activeForwards.map(\.status) == [.active] }
+        XCTAssertTrue(restored)
+
+        await stopGate.open()
+        let stopped = await eventually { await transport.stoppedHandleIDs().contains(old.handle.id) }
+        XCTAssertTrue(stopped)
+        try? await Task.sleep(for: .milliseconds(100))
+        let stops = await transport.stoppedHandleIDs().filter { $0 == old.handle.id }
+        XCTAssertEqual(stops.count, 1, "the forward was released twice")
+        engine.disconnect()
+    }
+
     // MARK: Idle timeout
 
     func testTmuxOutputDoesNotCountAsActivityButPlainShellOutputDoes() async throws {
@@ -1207,6 +1437,32 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         await gate.open()
         let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
         XCTAssertTrue(reopened, "old output took the dead connection for a live one")
+        engine.disconnect()
+    }
+
+    /// The probe has failed, but the shell still delivers what it received before.
+    func testOutputThatDrainsAfterAFailedCheckKeepsTheReconnect() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        let closeGate = Gate()
+        driver.holdClose(attempt: 0, until: closeGate)
+        engine.start(using: context)
+        let connected = await eventually { engine.terminalController.transcriptText().contains("~$") }
+        XCTAssertTrue(connected)
+        let session = try XCTUnwrap(driver.session(attempt: 0))
+        session.livenessAnswer = false
+
+        suspendAndReturn(engine, context)
+        let checked = await eventually { engine.connectionPhase == .reconnecting }
+        XCTAssertTrue(checked)
+        session.emit("last words\r\n")
+        let drained = await eventually { engine.terminalController.transcriptText().contains("last words") }
+        XCTAssertTrue(drained)
+        await closeGate.open()
+
+        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 && engine.isConnected }
+        XCTAssertTrue(reopened, "the last output took the dead connection for a live one")
+        let reopenedAgain = await eventually(timeout: 0.3) { driver.openCount() > 2 }
+        XCTAssertFalse(reopenedAgain)
         engine.disconnect()
     }
 
@@ -1538,6 +1794,35 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.connectionError = nil
         engine.savesTypedPassword = saving
         engine.connectWithPassword(password, using: context)
+    }
+
+    func testFailedReconnectDoesNotNameTheKeysSkippedBefore() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        let key = KeyRecord(name: "Lost key", keyType: "ssh-ed25519", keychainID: "lifecycle-lost-key")
+        context.insert(key)
+        engine.server.authMode = .auto
+        engine.server.preferredKeyIDs = [key.keychainID]
+        try context.save()
+        engine.start(using: context)
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(engine.connectionReport.skippedKeys?.count, 1)
+        driver.session(attempt: 0)?.endOutput()
+        let lost = await eventually { !engine.isConnected }
+        XCTAssertTrue(lost)
+
+        // Without a key and a password, the next attempt fails before it has a report.
+        context.delete(key)
+        engine.server.preferredKeyIDs = []
+        try context.save()
+        secureStore.adapter.delete(savedPasswordID)
+        engine.requestReconnect(using: context)
+        let failed = await eventually { engine.connectionError != nil }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(driver.openCount(), 1)
+        XCTAssertNil(engine.connectionReport.skippedKeys)
+        XCTAssertNotNil(engine.connectionReport.lastError)
+        engine.disconnect()
     }
 
     func testPassphraseEnteredInAnotherPaneAnswersThisPrompt() async throws {
@@ -2309,6 +2594,8 @@ private actor ForwardCheckTransport {
     private var gatedStarts = 0
     private var stopGate: Gate?
     private var heldStops = 0
+    private var failsNextStart = false
+    func failNextStart() { failsNextStart = true }
 
     nonisolated var adapter: SSHTransportAdapter {
         SSHTransportAdapter(
@@ -2352,6 +2639,10 @@ private actor ForwardCheckTransport {
             if !startGateAfterBind { await startGate.wait() }
         }
         if bindConflicts, heldPorts[forward.bindPort] != nil {
+            throw ForwardBindConflict()
+        }
+        if failsNextStart {
+            failsNextStart = false
             throw ForwardBindConflict()
         }
         let handle = SSHForwardHandle(id: UUID(), boundAddress: forward.bindAddress, boundPort: forward.bindPort)
