@@ -221,6 +221,15 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         let h = makeHarness(forceLineMode: true, bracketedPaste: false)
         h.input.handleSnippet("uptime\n")
         XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
+        XCTAssertTrue(h.input.state.isHoldingLine)
+
+        // The line break of the snippet, then Return itself.
+        type([0x0D], h)
+        XCTAssertEqual(h.sink.sent, Array("uptime\r\r".utf8))
+        XCTAssertFalse(h.input.state.isHoldingLine)
+
+        type([0x0D], h)
+        XCTAssertEqual(h.sink.sent, Array("uptime\r\r\r".utf8), "the snippet went out a second time")
     }
 
     func testSnippetIsSentAtOnceOutsideForceLineMode() {
