@@ -258,10 +258,12 @@ struct SSHConfigHostsView: View {
         do {
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("TermexExports", isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let url = directory.appendingPathComponent("ssh_config")
-            try SSHConfigImportSupport.exportConfig(servers: servers).write(to: url, atomically: true, encoding: .utf8)
-            exportURL = url
+            let text = SSHConfigImportSupport.exportConfig(servers: servers)
+            exportURL = try ExportFolder.write(in: directory) { folder in
+                let url = folder.appendingPathComponent("ssh_config")
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                return url
+            }
         } catch {
             viewModel.errorMessage = error.localizedDescription
         }
@@ -269,7 +271,7 @@ struct SSHConfigHostsView: View {
 
     private func cleanupExportURL() {
         if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
+            ExportFolder.remove(exportURL)
         }
         exportURL = nil
     }

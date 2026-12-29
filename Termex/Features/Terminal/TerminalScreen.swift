@@ -751,7 +751,7 @@ struct TerminalSessionScreen: View {
 
     private func cleanupExportURL() {
         if let exportURL {
-            try? FileManager.default.removeItem(at: exportURL)
+            ExportFolder.remove(exportURL)
         }
         exportURL = nil
     }

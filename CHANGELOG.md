@@ -248,6 +248,8 @@ release metadata, not here.
 - With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - A server in the list keeps its warning about a missing password or key when its record is loaded again.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
+- Two windows can export a Termex archive, a diagnostics bundle, a transcript, known hosts or the SSH config at the same
+  moment. Closing one share sheet no longer removes the file of the other.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
 - In the demo shell, `cp` and `mv` refuse a target that is the source, lies inside it or contains it. Before, the source
   could be deleted. A copy or move that fails leaves the existing target as it was.
