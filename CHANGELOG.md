@@ -120,17 +120,20 @@ release metadata, not here.
 - Downloads are saved in a Downloads folder that you can open in the Files app. Finished downloads can be opened with
   Quick Look, shared, saved elsewhere or deleted from Transfers.
 - Folder transfers copy several files at a time. One unreadable file no longer ends the transfer, and Transfers names what
-  is missing. A paused folder download keeps the files that have arrived.
+  is missing. A paused folder download keeps the files that have arrived, also when the
+  server gives no answer about the folder.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
+  One that you chose while another address was set stops as well when you change the address back.
 - If the server cannot check a download, Replace keeps your existing file and saves the new one beside it. A log that
   keeps growing can be downloaded.
 - Unsaved text in the remote editor survives when iOS ends Termex in the background.
 - File names with hidden or direction-changing characters show them, and Mode keeps the setuid, setgid and sticky bits.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
   the current pane.
-- Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
-  failed transfers of servers that are not connected.
+- Replacing a downloaded folder no longer mixes old and new files when it is interrupted or when a file cannot be
+  replaced. Transfers lists unfinished and failed transfers of servers that are not connected, and never lists demo
+  transfers whose removal could not be saved.
 
 ### Servers, forwards and first run
 

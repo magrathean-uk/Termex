@@ -962,6 +962,43 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["new"])
     }
 
+    func testDirectoryOverwriteThatFailsHalfWayPutsTheFirstFilesBack() async throws {
+        let harness = try makeHarness()
+        let files = FileManager.default
+        harness.backend.directories.insert("/remote/dir")
+        harness.backend.folderFiles = ["added": "a2", "changed": "c2", "locked/file": "l2"]
+        let destination = harness.directory.appendingPathComponent("dir")
+        let locked = destination.appendingPathComponent("locked")
+        try files.createDirectory(at: locked, withIntermediateDirectories: true)
+        try Data("c1".utf8).write(to: destination.appendingPathComponent("changed"))
+        try Data("l1".utf8).write(to: locked.appendingPathComponent("file"))
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        harness.policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
+
+        harness.engine.enqueueDownload(remotePath: "/remote/dir", to: destination)
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        let record = try XCTUnwrap(harness.engine.recent.first)
+        XCTAssertEqual(record.state, .failed)
+        XCTAssertTrue(record.isResumable)
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: destination.path).sorted(), ["changed", "locked"])
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("changed")), Data("c1".utf8))
+        XCTAssertEqual(try Data(contentsOf: locked.appendingPathComponent("file")), Data("l1".utf8))
+        let staging = URL(fileURLWithPath: try XCTUnwrap(record.temporaryPath), isDirectory: true)
+        XCTAssertEqual(try Data(contentsOf: staging.appendingPathComponent("added")), Data("a2".utf8))
+        XCTAssertEqual(try Data(contentsOf: staging.appendingPathComponent("changed")), Data("c2".utf8))
+
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+        harness.engine.retry(record)
+        try await harness.waitUntil { record.state == .completedUnverified }
+
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("added")), Data("a2".utf8))
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("changed")), Data("c2".utf8))
+        XCTAssertEqual(try Data(contentsOf: locked.appendingPathComponent("file")), Data("l2".utf8))
+    }
+
     func testFolderThatLeftSomethingOutSaysWhatAndAnEmptyOneFails() async throws {
         let failure = SFTPFolderTransferResult.FailedItem(path: "/remote/dir/x", message: "Permission denied.")
         for (count, expected) in [(1, TransferRecord.State.completedUnverified), (0, .failed)] {
@@ -2378,6 +2415,33 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(state("/remote/chosen.bin"), .completedVerified)
     }
 
+    func testTransferChosenForAnotherServerNeverRunsOnTheFirstOne() async throws {
+        let harness = try makeHarness()
+        harness.backend.hold("upload:/remote/running.txt")
+        let running = try harness.makeLocalFile(named: "running.txt", contents: "abcdef")
+        let waiting = try harness.makeLocalFile(named: "waiting.txt", contents: "abcdef")
+        let chosen = try harness.makeLocalFile(named: "chosen.txt", contents: "abcdef")
+        harness.engine.enqueueUpload(localFiles: [running, waiting], to: "/remote")
+        try await harness.backend.waitUntilReached("upload:/remote/running.txt")
+
+        harness.updateHost("192.0.2.7")
+        harness.engine.enqueueUpload(localFiles: [chosen], to: "/remote")
+        harness.updateHost("example.com")
+        harness.backend.release("upload:/remote/running.txt")
+        try await harness.waitForRecentCount(3)
+        try await harness.waitForIdle()
+
+        func record(_ path: String) throws -> TransferRecord {
+            try XCTUnwrap(harness.engine.recent.first { $0.remotePath == path })
+        }
+        XCTAssertEqual(try record("/remote/running.txt").state, .completedVerified)
+        XCTAssertEqual(try record("/remote/waiting.txt").state, .completedVerified, "its server is back")
+        XCTAssertEqual(try record("/remote/chosen.txt").state, .failed, "it was meant for the other server")
+        XCTAssertTrue(try record("/remote/chosen.txt").canRetry)
+        XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/running.txt", "/remote/waiting.txt"])
+        XCTAssertEqual(Set(harness.backendHosts.names), ["example.com"])
+    }
+
     func testNewLoginForTheSameServerLeavesPausedTransfersAlone() throws {
         let harness = try makeHarness(autoStart: false)
         let local = try harness.makeLocalFile(named: "same-server.txt", contents: "abcdef")
@@ -2421,6 +2485,42 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(record.state, .completedUnverified)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["new"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    func testPausedFolderSurvivesAFailedLookupOfWhatItIs() async throws {
+        for (error, retriesByItself) in [(TestTransferError.boom as Error, false), (SFTPError.connectionLost, true)] {
+            let harness = try makeHarness(backgroundRetryDelay: -1)
+            harness.backend.directories.insert("/remote/dir")
+            harness.backend.hold("folder-file:/remote/dir")
+            let destination = harness.directory.appendingPathComponent("dir")
+            harness.engine.enqueueDownload(remotePath: "/remote/dir", to: destination)
+            try await harness.backend.waitUntilReached("folder-file:/remote/dir")
+            try await harness.waitForActiveRecord { $0.isResumable }
+            harness.engine.pauseForBackgroundExpiration()
+            harness.backend.release("folder-file:/remote/dir")
+            try await harness.waitForWorkerToStop()
+            let record = try XCTUnwrap(harness.engine.active.first)
+            let arrived = URL(fileURLWithPath: try XCTUnwrap(record.temporaryPath), isDirectory: true)
+                .appendingPathComponent("new")
+            // As after a run that was cut off before its first file.
+            record.bytesTransferred = 0
+            record.resumeOffset = 0
+
+            harness.backend.transientDirectoryErrors = [error]
+            harness.engine.retryResumableTransfersIfNetworkAvailable()
+            try await harness.waitUntil {
+                harness.backend.transientDirectoryErrors.isEmpty && record.state == (retriesByItself ? .retrying : .failed)
+            }
+
+            XCTAssertTrue(record.isResumable)
+            XCTAssertEqual(FileManager.default.contents(atPath: arrived.path), Data("done".utf8))
+            XCTAssertEqual(harness.backend.downloadAttempts.count, 1, "nothing may be downloaded as a file")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+            if !retriesByItself { harness.engine.retry(record) }
+            try await harness.waitUntil { record.state == .completedUnverified }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["new"])
+        }
     }
 
     func testCancelledFolderDownloadRemovesWhatArrived() async throws {
@@ -2474,6 +2574,35 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertTrue(demo.recent.isEmpty)
         XCTAssertEqual(try harness.container.mainContext.fetchCount(FetchDescriptor<TransferRecord>()), 0)
         XCTAssertTrue(TransferMemos(defaults: harness.defaults).demoTransfers.isEmpty)
+    }
+
+    func testDemoTransfersKeepTheirMarkUntilTheirDeletionIsSaved() async throws {
+        let harness = try makeHarness()
+        harness.backend.uploadError = TestTransferError.boom
+        let saveSwitch = SaveSwitch()
+        let demo = makeEngine(harness, serverID: "user-server", isDemo: true, saveSwitch: saveSwitch)
+        demo.enqueueUpload(localFiles: [try harness.makeLocalFile(named: "demo.txt", contents: "a")], to: "/home/demo")
+        try await harness.waitUntil { demo.recent.first?.state == .failed && !demo.isWorkerRunning }
+        let id = try XCTUnwrap(demo.recent.first?.id)
+        let memos = TransferMemos(defaults: harness.defaults)
+
+        saveSwitch.fails = true
+        await demo.endDemo()
+        XCTAssertEqual(memos.demoTransfers, [id])
+        // The next engine tidies the notes while the deletion is still waiting.
+        harness.engine.removeAbandonedPartialDownloads()
+        XCTAssertEqual(memos.demoTransfers, [id])
+
+        // After a relaunch the record is back.
+        let context = ModelContext(harness.container)
+        let survivors = try context.fetch(FetchDescriptor<TransferRecord>())
+        XCTAssertEqual(survivors.map(\.id), [id])
+        XCTAssertTrue(TransferEngineRegistry().transfersWithoutEngine(in: survivors, defaults: harness.defaults).isEmpty)
+        let real = makeEngine(harness, serverID: "user-server", context: context)
+        defer { real.testTearDown() }
+        XCTAssertTrue((real.active + real.recent).isEmpty)
+        XCTAssertEqual(try ModelContext(harness.container).fetchCount(FetchDescriptor<TransferRecord>()), 0)
+        XCTAssertTrue(memos.demoTransfers.isEmpty)
     }
 
     func testDemoAndRealTransfersOfOneServerNeverMix() async throws {
@@ -2535,17 +2664,27 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertEqual(listed.map(\.id), saved.prefix(2).map(\.id))
     }
 
-    private func makeEngine(_ harness: EngineHarness, serverID: String, isDemo: Bool = false) -> TransferEngine {
+    private func makeEngine(
+        _ harness: EngineHarness,
+        serverID: String,
+        isDemo: Bool = false,
+        context: ModelContext? = nil,
+        saveSwitch: SaveSwitch = SaveSwitch()
+    ) -> TransferEngine {
         let backend = harness.backend
         return TransferEngine(
             serverID: serverID,
             host: SSHHost(hostname: "example.com", username: "user"),
             auth: .none,
-            modelContext: harness.container.mainContext,
+            modelContext: context ?? harness.container.mainContext,
             backendFactory: { _ in backend },
             livenessGuard: LivenessGuard(),
             isDemo: isDemo,
-            defaults: harness.defaults
+            defaults: harness.defaults,
+            saveContext: { context in
+                try saveSwitch.check()
+                try context.save()
+            }
         )
     }
 
@@ -2919,8 +3058,12 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     var isReachableForCleanUp = true
     var verifyStartOutcome: IntegrityVerifier.Outcome = .toolUnavailable
     var verifiedStartLengths: [UInt64] = []
-    /// Thrown after the first file of a folder has arrived.
+    /// Thrown after the files of a folder have arrived.
     var folderError: Error?
+    /// What a downloaded folder holds, by path in the folder.
+    var folderFiles = ["new": "done"]
+    /// Thrown by the first lookups of whether a path is a folder.
+    var transientDirectoryErrors: [Error] = []
     var folderResult: SFTPFolderTransferResult?
     var canVerifyFiles = true
     var remoteMetadata: [String: RemoteFileMetadata] = [:]
@@ -2981,7 +3124,10 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func remoteIsDirectory(_ path: String) async throws -> Bool {
-        directories.contains(path)
+        if !transientDirectoryErrors.isEmpty {
+            throw transientDirectoryErrors.removeFirst()
+        }
+        return directories.contains(path)
     }
 
     func remoteFileSize(_ path: String) async throws -> UInt64? {
@@ -3060,8 +3206,13 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         if let downloadError { throw downloadError }
         if directories.contains(remote) {
             await pass("directory:\(remote)")
-            try FileManager.default.createDirectory(at: localFinal, withIntermediateDirectories: true)
-            try Data("done".utf8).write(to: localFinal.appendingPathComponent("new"))
+            for (path, contents) in folderFiles {
+                let file = localFinal.appendingPathComponent(path)
+                try FileManager.default.createDirectory(
+                    at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try Data(contents.utf8).write(to: file)
+            }
             if let folderError { throw folderError }
             progress(1, 1)
             await pass("folder-file:\(remote)")
