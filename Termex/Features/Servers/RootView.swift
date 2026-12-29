@@ -1231,6 +1231,12 @@ struct RootView: View {
                     pendingAutoOpenTask = nil
                     if let envelope {
                         pendingShortcut = nil
+                        // Another window may have taken a newer request, which now decides what opens.
+                        if TermexShortcutRequestStore().isSuperseded(envelope) {
+                            shortcutExpiryTask?.cancel()
+                            feedback.dismiss(requestID: envelope.id)
+                            return
+                        }
                         if envelope.request.snippetID != nil {
                             // Hand over before navigating so the target terminal finds it.
                             TermexShortcutRequestStore().activate(envelope)

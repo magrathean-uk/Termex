@@ -45,7 +45,8 @@ struct ShortcutSnippetDelivery {
         guard store.claim(requestID: envelope.id, serverID: serverID) != nil else { return }
 
         let descriptor = FetchDescriptor<Snippet>(
-            predicate: #Predicate { $0.id == snippetID }
+            predicate: #Predicate { $0.id == snippetID },
+            sortBy: ShortcutRecords.snippetOrder
         )
         guard let snippet = try? modelContext.fetch(descriptor).first else {
             feedback.show(.failure, "The snippet for this shortcut no longer exists. Nothing was sent to \(serverName).", requestID: envelope.id)

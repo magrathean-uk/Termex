@@ -58,6 +58,7 @@ struct TermexShortcutRequestStore {
 
     private static let pendingRequestKey = "shortcut.pendingRequestEnvelope"
     private static let activeRequestKey = "shortcut.activeSnippetEnvelope"
+    private static let latestRequestIDKey = "shortcut.latestRequestID"
 
     private let defaults: UserDefaults
 
@@ -72,6 +73,7 @@ struct TermexShortcutRequestStore {
         if let data = try? JSONEncoder().encode(envelope) {
             defaults.set(data, forKey: Self.pendingRequestKey)
         }
+        defaults.set(envelope.id.uuidString, forKey: Self.latestRequestIDKey)
         defaults.removeObject(forKey: Self.activeRequestKey)
         return envelope
     }
@@ -92,9 +94,17 @@ struct TermexShortcutRequestStore {
         return envelope.isExpired(at: now) ? .expired(envelope) : .request(envelope)
     }
 
-    /// Hands a snippet request over to the terminal of its target server.
+    /// Whether a newer request was made since. It stays true after the newer one has been delivered.
+    func isSuperseded(_ envelope: ShortcutRequestEnvelope) -> Bool {
+        // A request that an earlier version stored has no record here.
+        guard let latest = defaults.string(forKey: Self.latestRequestIDKey) else { return false }
+        return latest != envelope.id.uuidString
+    }
+
+    /// Hands a snippet request over to the terminal of its target server, unless a newer request was made.
     func activate(_ envelope: ShortcutRequestEnvelope) {
         guard envelope.request.snippetID != nil,
+              !isSuperseded(envelope),
               let data = try? JSONEncoder().encode(envelope)
         else { return }
         defaults.set(data, forKey: Self.activeRequestKey)
@@ -158,7 +168,12 @@ final class ShortcutFeedbackCenter {
 
     private(set) var current: Message?
 
+    /// Progress that is on show already keeps its message, so a wait can report as often as it checks.
     func show(_ kind: Kind, _ text: String, requestID: UUID?) {
+        if kind == .progress, let requestID, let current,
+           current.kind == kind, current.requestID == requestID, current.text == text {
+            return
+        }
         current = Message(requestID: requestID, kind: kind, text: text)
     }
 
