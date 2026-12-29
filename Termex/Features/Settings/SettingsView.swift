@@ -845,7 +845,7 @@ struct SettingsView: View {
             Text("Demo Mode")
         } footer: {
             if appModeManager.isDemoMode {
-                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. A sample you edited stays but will not connect until you change its host.")
+                Text("Exiting removes the sample servers, workspace and snippets you have not changed. Your own items stay. Samples you edited stay too, and so can samples that they or your own items use. A sample server will not connect until you change its host.")
             } else {
                 Text(demoModeBlocker ?? "Demo Mode adds sample servers, a workspace and snippets that work without a server. Live connections and iCloud sync are off until you exit it.")
             }
