@@ -2,6 +2,7 @@ import Foundation
 
 /// A line of the retained transcript that contains the query.
 public struct TranscriptSearchMatch: Identifiable, Hashable, Sendable {
+    /// The line, or the part around its first hit when it is long. "…" marks each end that was cut off.
     public let preview: String
     /// Absolute byte offset of the start of the line in everything ever recorded. It does not change
     /// when older output is trimmed or new output arrives, so it identifies the match across refreshes.
@@ -283,8 +284,36 @@ struct TranscriptSearchIndex: Sendable {
     }
 
     private func match(in text: String, offset: Int) -> TranscriptSearchMatch? {
-        guard Self.fold(text).contains(needle) else { return nil }
-        return TranscriptSearchMatch(preview: String(text.prefix(Self.maxPreviewCharacters)), offset: offset)
+        let folded = Self.fold(text)
+        guard let hit = folded.range(of: needle) else { return nil }
+        return TranscriptSearchMatch(preview: excerpt(of: text, folded: folded, hit: hit), offset: offset)
+    }
+
+    /// At most `maxPreviewCharacters` of the line, with the same amount of text on both sides of the hit where
+    /// there is enough. A hit that is longer than that is shown from its start.
+    private func excerpt(of text: String, folded: String, hit: Range<String.Index>) -> String {
+        let limit = Self.maxPreviewCharacters
+        guard text.utf8.count > limit, case let count = text.count, count > limit else { return text }
+        let hitLength = folded.distance(from: hit.lowerBound, to: hit.upperBound)
+        let hitStart = Self.position(in: text, count: count, folded: folded, index: hit.lowerBound)
+        let start = min(max(0, hitStart - max(0, limit - hitLength) / 2), count - limit)
+        let part = text.dropFirst(start).prefix(limit)
+        return (start > 0 ? "…" : "") + part + (start + limit < count ? "…" : "")
+    }
+
+    /// The character of `text` that `index` in its folded copy came from. Folding can change the number of
+    /// characters: it makes two out of some ligatures, for example.
+    private static func position(in text: String, count: Int, folded: String, index: String.Index) -> Int {
+        let target = folded.distance(from: folded.startIndex, to: index)
+        guard folded.count != count else { return target }
+        // The longest start of the text that folds to no more than what is before the hit.
+        var low = 0
+        var high = count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fold(String(text.prefix(middle))).count <= target { low = middle } else { high = middle - 1 }
+        }
+        return low
     }
 }
 
@@ -319,14 +348,60 @@ public enum TranscriptRevealResolver {
         let needle = TranscriptSearchIndex.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !needle.isEmpty, laterIdenticalMatches >= 0 else { return nil }
         let foldedPreview = TranscriptSearchIndex.fold(preview)
-        var remaining = laterIdenticalMatches
+        let excerpt = Excerpt(preview: preview, needle: needle)
+        var firstHitsRemaining = laterIdenticalMatches
+        var fallbackMatchesRemaining = laterIdenticalMatches
+        var foundFirstHit = false
+        var fallback: Int?
         for index in rows.indices.reversed() {
             let text = TranscriptSearchIndex.fold(rows[index].trimmingCharacters(in: .whitespacesAndNewlines))
-            // A row is a whole line, or one wrapped fragment of the matched line.
-            guard !text.isEmpty, text.contains(needle), foldedPreview.contains(text) else { continue }
-            if remaining == 0 { return index }
-            remaining -= 1
+            guard !text.isEmpty, let hit = text.range(of: needle) else { continue }
+            if excerpt?.showsFirstHit(of: text, at: hit.lowerBound) == true {
+                if firstHitsRemaining == 0 { return index }
+                firstHitsRemaining -= 1
+                foundFirstHit = true
+            }
+            // A row may have the later part of a wrapped line when its first hit is split across rows.
+            if !foundFirstHit, fallback == nil, foldedPreview.contains(text) {
+                if fallbackMatchesRemaining == 0 {
+                    if excerpt == nil { return index }
+                    fallback = index
+                } else {
+                    fallbackMatchesRemaining -= 1
+                }
+            }
         }
-        return nil
+        return foundFirstHit ? nil : fallback
+    }
+
+    /// A folded preview without the marks at its cut ends, and the place of its first hit.
+    private struct Excerpt {
+        var characters: [Character]
+        var firstHit: Int
+        var isCutAtStart = false
+        var isCutAtEnd = false
+
+        init?(preview: String, needle: String) {
+            var text = Substring(preview)
+            if text.count > TranscriptSearchIndex.maxPreviewCharacters {
+                isCutAtStart = text.first == "…"
+                isCutAtEnd = text.last == "…"
+                text = text.dropFirst(isCutAtStart ? 1 : 0).dropLast(isCutAtEnd ? 1 : 0)
+            }
+            let folded = TranscriptSearchIndex.fold(String(text))
+            guard let hit = folded.range(of: needle) else { return nil }
+            characters = Array(folded)
+            firstHit = folded.distance(from: folded.startIndex, to: hit.lowerBound)
+        }
+
+        /// Whether the row, laid over the excerpt so that its first hit is on the first hit there, says the same.
+        /// It may only reach past an end that was cut off.
+        func showsFirstHit(of row: String, at hit: String.Index) -> Bool {
+            let start = firstHit - row.distance(from: row.startIndex, to: hit)
+            guard start >= 0 || isCutAtStart, start + row.count <= characters.count || isCutAtEnd else { return false }
+            return zip(start..., row).allSatisfy { place, character in
+                !characters.indices.contains(place) || characters[place] == character
+            }
+        }
     }
 }

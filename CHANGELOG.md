@@ -46,6 +46,7 @@ release metadata, not here.
   Settings counts only the keys that the terminal shows.
 - When two synced records share an identifier, the command palette lists only the first one, also before you type a
   search. The command in a snippet row is always the one that is sent.
+- Search in the terminal shows the part of a long line that holds the hit, and finds its row in the terminal again.
 - Terminal output can no longer crash the app or use up its memory with images, compressed data, unfinished control
   strings or row operations. Images are drawn the right way up, and new output no longer clears the selection.
   Narrowing the window after certain output no longer reads outside a line, and only common picture formats are drawn.
