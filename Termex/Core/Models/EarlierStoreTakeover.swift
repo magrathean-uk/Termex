@@ -107,7 +107,8 @@ struct EarlierStoreTakeover {
     /// Call before the present stores are opened, and do not open them when it throws. Returns true
     /// when this version has not opened them before.
     func prepareToOpen() throws -> Bool {
-        guard exists(syncedStore) else { return true }
+        // One present store without the other, as after a partial restore, was in use too.
+        guard exists(syncedStore) else { return !exists(localStore) }
         // Without a local store, the synced one still has the 3.0.0 shape. Opening it
         // drops the trusted hosts, so a complete copy is set aside first. Opening it also makes the
         // local store, and then nothing would tell the next launch to try again.
