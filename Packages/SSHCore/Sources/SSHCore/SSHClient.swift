@@ -213,7 +213,7 @@ public actor SSHClient {
             let holder = beginHolder(on: connection, key: key)
             do {
                 progress?(.openingShell)
-                return try await openSFTPSession(on: connection, key: key, holder: holder, timeout: timeouts.shellChannelOpen)
+                return try await openSFTPSession(on: connection, holder: holder, timeout: timeouts.shellChannelOpen)
             } catch {
                 await releaseHolder(holder)
                 throw error
@@ -938,7 +938,7 @@ public actor SSHClient {
             }
     }
 
-    private func openSFTPSession(on connection: SSHConnection, key: ConnectionKey, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
+    private func openSFTPSession(on connection: SSHConnection, holder: UUID, timeout: TimeInterval) async throws -> SFTPSession {
         guard let channel = connection.channel, channel.isActive else {
             throw SSHCoreError.connectionLost
         }
