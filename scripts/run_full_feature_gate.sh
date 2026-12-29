@@ -261,6 +261,8 @@ scripts/preflight_vm_fixtures.sh
 
 TERMEX_XCODE_DERIVED_DATA_PATH="$XCODE_DERIVED_DATA_PATH" \
 TERMEX_XCODEBUILD_QUIET="${TERMEX_XCODEBUILD_QUIET:-0}" \
+TERMEX_VM_ROOT="$TERMEX_VM_ROOT" \
+TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
 TERMEX_VM_LIST="$VM_LIST" \
 TERMEX_UI_TEST_SET=full \
 TERMEX_VM_UI_ARTIFACTS_DIR="$ARTIFACTS_DIR/vm-ui" \
@@ -298,6 +300,7 @@ PY
 eval "$sftp_exports"
 
 echo "==> SFTP live matrix"
+TERMEX_VM_LOGIN_JSON="$LOGIN_JSON" \
 TERMEX_VM_LIST="$VM_LIST" TERMEX_SFTP_MATRIX_REQUIRED="${TERMEX_SFTP_MATRIX_REQUIRED:-1}" \
   run_package_tests SSHCore --force-resolved-versions --filter "SFTPMatrixLiveTests|LiveSFTPIntegrationTests" \
   | tee "$ARTIFACTS_DIR/sftp-live.log"

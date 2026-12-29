@@ -2,6 +2,7 @@
 """Checks the UI test scripts with a stand-in for xcodebuild. Needs no Xcode."""
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -20,7 +21,15 @@ root = pathlib.Path(os.environ["STUB_ROOT"])
 with open(root / "calls", "a") as f:
     f.write("call\\n")
 calls = (root / "calls").read_text().count("call")
-(root / "environment.json").write_text(json.dumps(dict(os.environ)))
+settings = {k: os.environ.get(k) for k in (
+    "TEST_RUNNER_TERMEX_UI_TEST_LIVE_HOST",
+    "TEST_RUNNER_TERMEX_UI_TEST_LIVE_PORT",
+    "TEST_RUNNER_TERMEX_UI_TEST_LIVE_JUMP_HOST",
+    "TEST_RUNNER_TERMEX_UI_TEST_JUMP_HOST",
+)}
+(root / "environment.json").write_text(json.dumps(settings))
+with open(root / "runner-settings.jsonl", "a") as f:
+    f.write(json.dumps(settings) + "\\n")
 tests = [a.split(":", 1)[1] for a in args if a.startswith("-only-testing:")]
 failures = os.environ.get("STUB_LOG", "")
 print("Signing TermexUITests.xctrunner")
@@ -37,14 +46,33 @@ bundle.mkdir()
 
 SWIFT = """#!/usr/bin/env python3
 import json, os, pathlib, sys
-log = pathlib.Path(os.environ["STUB_ROOT"]) / "swift-calls"
+root = pathlib.Path(os.environ["STUB_ROOT"])
+log = root / "swift-calls"
 with open(log, "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
-sys.exit(3 if len(log.read_text().splitlines()) == int(os.environ.get("STUB_SWIFT_FAIL_CALL", "0")) else 0)
+if len(log.read_text().splitlines()) == int(os.environ.get("STUB_SWIFT_FAIL_CALL", "0")):
+    sys.exit(3)
+if "--filter" in sys.argv:
+    login_matrix = os.environ.get("TERMEX_VM_LOGIN_JSON", "")
+    (root / "package-login-json").write_text(login_matrix + "\\n")
+    if os.environ.get("TERMEX_SFTP_MATRIX_REQUIRED") != "1" or not pathlib.Path(login_matrix).is_file():
+        sys.exit(1)
 """
 
 XCRUN = """#!/usr/bin/env bash
 if [[ "$1" == xcresulttool ]]; then cat "${@: -1}/tests.json"; fi
+"""
+
+
+PREFLIGHT = """#!/usr/bin/env bash
+if [[ ! -f "$TERMEX_VM_LOGIN_JSON" ]]; then
+  echo "fixture preflight: missing login matrix" >&2
+  exit 1
+fi
+"""
+
+MATRIX_RECORDER = """#!/usr/bin/env bash
+printf '%s\\n' "${TERMEX_VM_LOGIN_JSON:-}" > "$STUB_ROOT/matrix-login-json"
 """
 
 
@@ -53,30 +81,63 @@ class UITestScriptTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="termex-ui-scripts-"))
         self.addCleanup(shutil.rmtree, self.root)
         (self.root / "bin").mkdir()
-        for name, text in (("xcodebuild", XCODEBUILD), ("xcrun", XCRUN)):
+        for name, text in (("xcodebuild", XCODEBUILD), ("xcrun", XCRUN), ("swift", SWIFT),
+                           ("sshpass", "#!/usr/bin/env bash\nexit 0\n")):
             (self.root / "bin" / name).write_text(text)
             (self.root / "bin" / name).chmod(0o755)
         (self.root / "build-env.sh").write_text(
             f"XCODE_DERIVED_DATA_PATH='{self.root}/derived'\nSWIFTPM_SHARED_CACHE='{self.root}/packages'\n")
         (self.root / "scripts").mkdir()
-        for name in ("ui_test_common.sh", "ui_test_results.py", "run_live_ui_tests.sh"):
+        for name in ("ui_test_common.sh", "ui_test_results.py", "run_live_ui_tests.sh",
+                     "run_vm_matrix_ui_tests.sh", "run_full_feature_gate.sh"):
             text = (SCRIPTS / name).read_text()
             text = text.replace("/tmp/termex-ui-test-config.plist", f"{self.root}/config.plist")
             (self.root / "scripts" / name).write_text(text)
+        self.write_stub_script("preflight_vm_fixtures.sh", PREFLIGHT)
         self.live = {
             "TERMEX_UI_TEST_LIVE_HOST": "192.0.2.1", "TERMEX_UI_TEST_LIVE_USERNAME": "demo",
             "TERMEX_UI_TEST_PASSWORD_HOST": "192.0.2.1", "TERMEX_UI_TEST_PASSWORD_USERNAME": "demo",
             "TERMEX_UI_TEST_PASSWORD": "example",
         }
 
-    def run_live(self, **extra):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("TERMEX_", "TEST_RUNNER_"))}
+    def write_stub_script(self, name, text):
+        path = self.root / "scripts" / name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def run_script(self, script, **extra):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("TERMEX_", "TEST_RUNNER_")) and k != "BOLYKI_DEV_LIBS"}
         env.update({"PATH": f"{self.root}/bin:{env['PATH']}", "STUB_ROOT": str(self.root), "TMPDIR": str(self.root),
                     "TERMEX_BUILD_ENV": str(self.root / "build-env.sh"), "TERMEX_UI_TEST_SET": "smoke",
                     "TERMEX_UI_TEST_DESTINATION": "platform=iOS Simulator,id=TEST"})
         env.update(extra)
-        return subprocess.run(["bash", str(self.root / "scripts" / "run_live_ui_tests.sh")],
+        return subprocess.run(["bash", str(self.root / "scripts" / script)],
                               env=env, capture_output=True, text=True)
+
+    def run_live(self, **extra):
+        return self.run_script("run_live_ui_tests.sh", **extra)
+
+    def make_vm_login(self, login_path):
+        login_path.parent.mkdir(parents=True, exist_ok=True)
+        key = self.root / "fixture-key"
+        certificate = self.root / "fixture-cert"
+        key.write_text("synthetic key")
+        certificate.write_text("synthetic certificate")
+        login_path.write_text(json.dumps({
+            vm: {
+                "host": host, "port": port, "name": vm, "guest_ssh_port": 22,
+                "password_logins": [
+                    {"username": "root", "password": "synthetic password"},
+                    {"username": "test", "password": "synthetic password"},
+                ],
+                "cert_logins": [
+                    {"username": "cert", "key": str(key), "cert": str(certificate)},
+                    {"username": "key", "key": str(key)},
+                ],
+            }
+            for vm, host, port in (("first", "192.0.2.1", 2201), ("second", "192.0.2.2", 2202))
+        }))
 
     def calls(self):
         path = self.root / "calls"
@@ -87,32 +148,20 @@ class UITestScriptTests(unittest.TestCase):
                                "test", *map(str, arguments), str(root or REPO_ROOT)], capture_output=True, text=True)
 
     def run_gate(self, **extra):
-        """Runs a copy of the full gate in which every tool, machine and live script is a stand-in."""
-        for name, text in (("swift", SWIFT), ("xcodebuild", XCODEBUILD), ("xcrun", XCRUN)):
-            (self.root / "bin" / name).write_text(text)
-            (self.root / "bin" / name).chmod(0o755)
-        shutil.copy(SCRIPTS / "run_full_feature_gate.sh", self.root / "scripts")
-        for name in ("preflight_vm_fixtures.sh", "run_vm_matrix_ui_tests.sh"):
-            (self.root / "scripts" / name).write_text("#!/usr/bin/env bash\n")
-            (self.root / "scripts" / name).chmod(0o755)
+        """Runs the full gate using stand-ins for Xcode, Swift and the live matrix."""
+        self.write_stub_script("run_vm_matrix_ui_tests.sh", MATRIX_RECORDER)
         shutil.copytree(REPO_ROOT / "TermexUITests", self.root / "TermexUITests", dirs_exist_ok=True)
-        (self.root / "key").write_text("example")
-        login = {"key": str(self.root / "key"), "username": "demo"}
-        (self.root / "login.json").write_text(json.dumps(
-            {"debian": {"host": "192.0.2.1", "port": 22, "cert_logins": [login, login]}}))
+        login = self.root / "login.json"
+        self.make_vm_login(login)
         for name in ("swift-calls", "calls"):
             (self.root / name).unlink(missing_ok=True)
-
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("TERMEX_", "TEST_RUNNER_")) and k != "BOLYKI_DEV_LIBS"}
-        env.update({"PATH": f"{self.root}/bin:{env['PATH']}", "STUB_ROOT": str(self.root), "TMPDIR": str(self.root),
-                    "TERMEX_BUILD_ENV": str(self.root / "build-env.sh"), "TERMEX_VM_LIST": "debian",
-                    "TERMEX_VM_LOGIN_JSON": str(self.root / "login.json"), "TERMEX_START_VM_FIXTURES": "0",
-                    "TERMEX_FEATURE_GATE_ARTIFACTS_DIR": str(self.root / "artifacts"),
-                    "TERMEX_UI_TEST_BATCH": "1", "TERMEX_UI_TEST_SHUTDOWN_BETWEEN": "0"})
-        env.update(extra)
-        result = subprocess.run(["bash", str(self.root / "scripts" / "run_full_feature_gate.sh")],
-                                env=env, capture_output=True, text=True)
+        settings = {
+            "TERMEX_VM_LIST": "first", "TERMEX_VM_LOGIN_JSON": str(login), "TERMEX_START_VM_FIXTURES": "0",
+            "TERMEX_FEATURE_GATE_ARTIFACTS_DIR": str(self.root / "artifacts"),
+            "TERMEX_UI_TEST_BATCH": "1", "TERMEX_UI_TEST_SHUTDOWN_BETWEEN": "0",
+        }
+        settings.update(extra)
+        result = self.run_script("run_full_feature_gate.sh", **settings)
         log = self.root / "swift-calls"
         return result, [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
@@ -196,6 +245,63 @@ class UITestScriptTests(unittest.TestCase):
         failed = self.run_live(STUB_LOG="Test Case '-[TermexUITests.TermexUITests testA]' failed (1.0 seconds).", **self.live)
         self.assertEqual(failed.returncode, 65)
         self.assertEqual(self.calls(), 1)
+
+    def test_matrix_uses_only_each_machine_settings_and_preserves_the_standalone_fixture(self):
+        vm_root = self.root / "vms"
+        self.make_vm_login(vm_root / "login.json")
+        config_path = self.root / "config.plist"
+        original = plistlib.dumps({"TERMEX_UI_TEST_LIVE_HOST": "192.0.2.3"})
+        settings = {
+            "TERMEX_VM_ROOT": str(vm_root), "TERMEX_VM_LIST": "first second",
+            "TERMEX_VM_PREPARE_PLAIN_KEYS": "0", "TERMEX_VM_PREPARE_TMUX": "0",
+            "TERMEX_UI_TEST_ONLY": f"{CLASS}/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured",
+            "TERMEX_UI_TEST_STRICT": "1",
+            "TEST_RUNNER_TERMEX_UI_TEST_LIVE_HOST": "192.0.2.4",
+            "TEST_RUNNER_TERMEX_UI_TEST_LIVE_JUMP_HOST": "192.0.2.4",
+        }
+        for failure in ("", "Test Case '-[TermexUITests.TermexUITests testA]' failed (1.0 seconds)."):
+            with self.subTest(failure=failure):
+                (self.root / "calls").unlink(missing_ok=True)
+                (self.root / "runner-settings.jsonl").unlink(missing_ok=True)
+                config_path.write_bytes(original)
+                result = self.run_script("run_vm_matrix_ui_tests.sh", STUB_LOG=failure, **settings)
+                self.assertEqual(result.returncode, 65 if failure else 0, result.stdout + result.stderr)
+                self.assertTrue(config_path.is_file(), "The matrix removed the standalone login configuration")
+                self.assertEqual(config_path.read_bytes(), original)
+                records = [json.loads(line) for line in (self.root / "runner-settings.jsonl").read_text().splitlines()]
+                expected = [("192.0.2.1", "2201")] if failure else [("192.0.2.1", "2201"), ("192.0.2.2", "2202")]
+                self.assertEqual([
+                    (record["TEST_RUNNER_TERMEX_UI_TEST_LIVE_HOST"], record["TEST_RUNNER_TERMEX_UI_TEST_LIVE_PORT"])
+                    for record in records
+                ], expected)
+                self.assertTrue(all(record["TEST_RUNNER_TERMEX_UI_TEST_LIVE_JUMP_HOST"] is None for record in records))
+                self.assertEqual([record["TEST_RUNNER_TERMEX_UI_TEST_JUMP_HOST"] for record in records],
+                                 [host for host, _ in expected])
+
+    def test_feature_gate_passes_the_resolved_login_matrix_to_both_live_lanes(self):
+        shutil.copytree(REPO_ROOT / "TermexUITests", self.root / "TermexUITests")
+        self.write_stub_script("run_vm_matrix_ui_tests.sh", MATRIX_RECORDER)
+        vm_root = self.root / "vms"
+        settings = {
+            "TERMEX_VM_ROOT": str(vm_root), "TERMEX_VM_LIST": "first second",
+            "TERMEX_START_VM_FIXTURES": "0", "TERMEX_UI_TEST_BATCH": "1",
+            "TERMEX_UI_TEST_SHUTDOWN_BETWEEN": "0",
+        }
+        for override in (None, self.root / "custom path" / "custom.json"):
+            with self.subTest(override=override):
+                login = override or vm_root / "login.json"
+                self.make_vm_login(login)
+                environment = {"TERMEX_VM_LOGIN_JSON": str(override)} if override else {}
+                result = self.run_script("run_full_feature_gate.sh", **settings, **environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for filename in ("matrix-login-json", "package-login-json"):
+                    self.assertEqual((self.root / filename).read_text().strip(), str(login))
+        (vm_root / "login.json").unlink()
+        (self.root / "package-login-json").unlink()
+        result = self.run_script("run_full_feature_gate.sh", **settings)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("fixture preflight: missing login matrix", result.stderr)
+        self.assertFalse((self.root / "package-login-json").exists())
 
     def test_a_failed_test_in_the_log_is_never_a_launch_failure(self):
         log = self.root / "log"

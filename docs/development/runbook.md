@@ -138,7 +138,9 @@ TERMEX_VM_ROOT=/absolute/path/to/termex-vms TERMEX_VM_LIST="debian fedora alma o
 
 `scripts/preflight_vm_fixtures.sh` checks the machines without starting them. The machines keep their Colima and Docker state in `COLIMA_HOME` and `DOCKER_CONFIG`, which must be set.
 
-The live file transfer tests run as part of the full gate. `swift test --package-path Packages/SSHCore --force-resolved-versions --filter LiveSFTPIntegrationTests` skips them when the server settings are not exported.
+The full gate uses the same login matrix for UI and live file transfer tests. Set `TERMEX_VM_LOGIN_JSON` to use a file other than `login.json` under `TERMEX_VM_ROOT`. The VM UI runner passes each machine's settings directly to Xcode and leaves the standalone live UI fixture file intact.
+
+`swift test --package-path Packages/SSHCore --force-resolved-versions --filter LiveSFTPIntegrationTests` skips live file transfer tests when the server settings are not exported.
 
 ## Screenshots
 

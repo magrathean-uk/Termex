@@ -219,26 +219,20 @@ run_vm_ui_group() {
   ui_require_passed "$LAST_RESULT_BUNDLE" "$@"
 }
 
-# The file holds the login of one machine. Without it no later run can use old settings.
-CONFIG_PLIST="/tmp/termex-ui-test-config.plist"
-trap 'rm -f "$CONFIG_PLIST"' EXIT
-
 for vm in $VM_LIST; do
   echo "=== Termex VM UI matrix: $vm ==="
   # Nothing of the previous machine may reach this one. The settings are assigned
   # before eval, because a failure inside eval's argument does not stop the script.
-  rm -f "$CONFIG_PLIST"
   unset ${!TERMEX_UI_TEST_LIVE_@} ${!TERMEX_UI_TEST_KEY_@} ${!TERMEX_UI_TEST_PASSWORD@} \
-    ${!TERMEX_UI_TEST_CERT_@} ${!TERMEX_UI_TEST_JUMP_@} ${!TERMEX_VM_KEY_@} TERMEX_VM_ROOT_PASSWORD
+    ${!TERMEX_UI_TEST_CERT_@} ${!TERMEX_UI_TEST_JUMP_@} ${!TEST_RUNNER_TERMEX_UI_TEST_@} \
+    ${!TERMEX_VM_KEY_@} TERMEX_VM_ROOT_PASSWORD
   vm_exports="$(
-    python3 - "$LOGIN_JSON" "$vm" "$CONFIG_PLIST" <<'PY'
+    python3 - "$LOGIN_JSON" "$vm" <<'PY'
 import json
-import os
-import plistlib
 import shlex
 import sys
 
-login_json, vm, config_plist = sys.argv[1:4]
+login_json, vm = sys.argv[1:3]
 with open(login_json, encoding="utf-8") as f:
     matrix = json.load(f)
 
@@ -283,12 +277,12 @@ values = {
     "TERMEX_VM_ROOT_PASSWORD": root["password"],
 }
 
-for k, v in values.items():
-    print(f"export {k}={shlex.quote(v)}")
-
-fd = os.open(config_plist, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "wb") as f:
-    plistlib.dump(values, f)
+for name, value in values.items():
+    quoted = shlex.quote(value)
+    print(f"export {name}={quoted}")
+    # Xcode forwards these to the test process. Keep VM-only preparation settings in the shell.
+    if name.startswith("TERMEX_UI_TEST_"):
+        print(f"export TEST_RUNNER_{name}={quoted}")
 PY
   )"
   eval "$vm_exports"
