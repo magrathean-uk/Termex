@@ -165,7 +165,7 @@ final class SFTPMatrixLiveTests: XCTestCase {
         data.withUnsafeMutableBytes { buffer in
             guard let bytes = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
             for index in 0..<byteCount {
-                bytes[index] = UInt8((index * 31 + 17) & 0xff)
+                bytes[index] = UInt8(truncatingIfNeeded: (index * 31 + 17) ^ (index >> 8) ^ (index >> 16) ^ (index >> 24))
             }
         }
         return data

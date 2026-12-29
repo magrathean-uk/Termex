@@ -95,24 +95,40 @@ final class SFTPPipeliningTests: XCTestCase {
         }
         await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 1_000)))
 
-        // Answer every READ but the first, for as long as new ones arrive.
-        var requested = 0
-        while let packet = try await writer.nextPacketIfAny() {
-            guard case .read(let id, _, let offset, _) = packet else {
-                return XCTFail("Expected READ, got \(packet)")
+        // Both slots must be filled before a reply, regardless of wire order.
+        var initial: [UInt64: UInt32] = [:]
+        for _ in 0..<2 {
+            guard case .read(let id, _, let offset, 1) = try await writer.nextPacket() else {
+                return XCTFail("Expected two concurrent one-byte READs")
             }
-            requested += 1
-            if offset > 0 {
-                await session.receive(.data(requestID: id, data: Data([1])))
-            }
+            XCTAssertNil(initial.updateValue(id, forKey: offset))
         }
-        XCTAssertLessThan(requested, 100)
+        XCTAssertEqual(initial.keys.sorted(), [0, 1])
+        let ahead = try XCTUnwrap(initial[1])
+        await session.receive(.data(requestID: ahead, data: Data([1])))
+
+        // The unanswered offset zero allows only four windows of read-ahead.
+        for offset in UInt64(2)..<8 {
+            guard case .read(let id, _, let received, 1) = try await writer.nextPacket() else {
+                return XCTFail("Expected READ at offset \(offset)")
+            }
+            XCTAssertEqual(received, offset)
+            await session.receive(.data(requestID: id, data: Data([UInt8(offset)])))
+        }
+        if let extra = try await writer.nextPacketIfAny() {
+            task.cancel()
+            return XCTFail("Unexpected packet while the first READ is unanswered: \(extra)")
+        }
 
         task.cancel()
-        if case .close(let closeID, _)? = try await writer.nextPacketIfAny() {
-            await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        guard case .close(let closeID, let handle) = try await writer.nextPacket() else {
+            return XCTFail("Expected CLOSE after cancellation")
         }
-        _ = try? await task.value
+        XCTAssertEqual(handle, Data([1]))
+        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+        let result = await task.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
     func testPipelinedUploadKeepsMultipleWritesInFlight() async throws {

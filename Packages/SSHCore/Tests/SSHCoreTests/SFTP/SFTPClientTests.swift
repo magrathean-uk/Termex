@@ -119,7 +119,9 @@ final class SFTPClientTests: XCTestCase {
         let writer = ManualSFTPWriter()
         let session = SFTPSession(writer: writer)
         let sftp = SFTPClient(session: session)
-        let source = try makePayload(size: 96 * 1024)
+        let chunkSize = 32 * 1024
+        let source = try makePayload(size: 3 * chunkSize)
+        let sourceData = try Data(contentsOf: source)
         let progress = ProgressRecorder()
 
         endWithTest(session)
@@ -127,7 +129,7 @@ final class SFTPClientTests: XCTestCase {
             try await sftp.upload(
                 localURL: source,
                 remotePath: "/remote/file.bin",
-                chunkSize: 32 * 1024,
+                chunkSize: chunkSize,
                 inFlightWindow: 2
             ) { event in
                 progress.append(event)
@@ -141,24 +143,25 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertTrue(path.hasPrefix("/remote/.termex-tmp-"))
         await session.receive(.handle(requestID: openID, handle: Data([7])))
 
-        let firstWrite = try await writer.nextPacket()
-        let secondWrite = try await writer.nextPacket()
-        guard case .write(let firstID, _, let firstOffset, _) = firstWrite,
-              case .write(let secondID, _, let secondOffset, _) = secondWrite
-        else {
-            return XCTFail("Expected two pipelined WRITEs")
+        var inFlight: [UInt64: UInt32] = [:]
+        for _ in 0..<2 {
+            guard case .write(let id, _, let offset, let bytes) = try await writer.nextPacket() else {
+                return XCTFail("Expected two pipelined WRITEs")
+            }
+            XCTAssertNil(inFlight.updateValue(id, forKey: offset), "Duplicate write offset")
+            XCTAssertEqual(bytes, Data(sourceData.dropFirst(Int(clamping: offset)).prefix(chunkSize)))
         }
-        XCTAssertEqual(firstOffset, 0)
-        XCTAssertEqual(secondOffset, 32 * 1024)
-
-        await session.receive(.status(requestID: firstID, code: .ok, message: "", language: ""))
-        await session.receive(.status(requestID: secondID, code: .ok, message: "", language: ""))
+        XCTAssertEqual(inFlight.keys.sorted(), [0, UInt64(chunkSize)])
+        for id in inFlight.values {
+            await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
+        }
 
         let thirdWrite = try await writer.nextPacket()
-        guard case .write(let thirdID, _, let thirdOffset, _) = thirdWrite else {
+        guard case .write(let thirdID, _, let thirdOffset, let lastBytes) = thirdWrite else {
             return XCTFail("Expected third WRITE")
         }
-        XCTAssertEqual(thirdOffset, 64 * 1024)
+        XCTAssertEqual(thirdOffset, UInt64(2 * chunkSize))
+        XCTAssertEqual(lastBytes, Data(sourceData.suffix(chunkSize)))
         await session.receive(.status(requestID: thirdID, code: .ok, message: "", language: ""))
 
         let close = try await writer.nextPacket()
@@ -181,7 +184,7 @@ final class SFTPClientTests: XCTestCase {
         await session.receive(.status(requestID: renameID, code: .ok, message: "", language: ""))
 
         let hash = try await task.value
-        XCTAssertEqual(hash, SHA256.hash(data: try Data(contentsOf: source)).hexString)
+        XCTAssertEqual(hash, SHA256.hash(data: sourceData).hexString)
         let events = progress.events
         let transferred = events.map(\.bytesTransferred)
         let totals = events.map(\.bytesTotal)
@@ -693,6 +696,7 @@ final class SFTPClientTests: XCTestCase {
         let (sftp, session, writer, destination, temporary) = try makeResumableDownloadFixture()
         let mebibytes4 = 4 * 1024 * 1024
         let opened = OpenedLog()
+        let attributes = SFTPFileAttributes(mtime: 300)
 
         endWithTest(session)
         let task = Task {
@@ -705,17 +709,19 @@ final class SFTPClientTests: XCTestCase {
                 onOpened: { opened.append($0) }
             )
         }
-        try await answerOpen(session, writer: writer, fstat: .init(mtime: 300))
+        try await answerOpen(session, writer: writer, fstat: attributes)
         for (index, byte) in [UInt8(7), UInt8(8)].enumerated() {
             guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
                 return XCTFail("Expected READ \(index)")
             }
             XCTAssertEqual(offset, UInt64(index * mebibytes4))
+            XCTAssertEqual(opened.values, [attributes])
             await session.receive(.data(requestID: readID, data: Data(repeating: byte, count: mebibytes4)))
         }
-        guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else {
+        guard case .read(let eofID, _, let eofOffset, _) = try await writer.nextPacket() else {
             return XCTFail("Expected READ up to EOF")
         }
+        XCTAssertEqual(eofOffset, UInt64(2 * mebibytes4))
         await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
         guard case .close(let closeID, _) = try await writer.nextPacket() else {
             return XCTFail("Expected CLOSE")
@@ -723,8 +729,11 @@ final class SFTPClientTests: XCTestCase {
         await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
 
         _ = try await task.value
-        XCTAssertEqual(try Data(contentsOf: destination).count, 2 * mebibytes4)
-        XCTAssertNil(opened.values.first?.size)
+        let downloaded = try Data(contentsOf: destination)
+        XCTAssertEqual(downloaded.count, 2 * mebibytes4)
+        XCTAssertEqual(downloaded.prefix(mebibytes4), Data(repeating: 7, count: mebibytes4))
+        XCTAssertEqual(downloaded.suffix(mebibytes4), Data(repeating: 8, count: mebibytes4))
+        XCTAssertEqual(opened.values, [attributes])
     }
 
     /// A partial longer than the opened file (left by an older build, or
@@ -1184,7 +1193,9 @@ final class SFTPClientTests: XCTestCase {
     private func makePayload(size: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("termex-sftp-test-\(UUID().uuidString).bin")
-        let bytes = Data((0..<size).map { UInt8($0 & 0xff) })
+        let bytes = Data((0..<size).map { index in
+            UInt8(truncatingIfNeeded: index ^ (index >> 8) ^ (index >> 16) ^ (index >> 24))
+        })
         try bytes.write(to: url)
         addTeardownBlock {
             try? FileManager.default.removeItem(at: url)
