@@ -29,7 +29,7 @@ def python_seeds():
         stub.parent.mkdir()
         stub.write_text(SSH_KEYGEN)
         stub.chmod(0o755)
-        env = {**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}
+        env = {**os.environ, "PATH": f"{stub.parent}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
         subprocess.run([sys.executable, "-I", str(FUZZ / "seedgen.py"), tmp], env=env, check=True, capture_output=True)
         return seeds_in(Path(tmp, "seeds"))
 
