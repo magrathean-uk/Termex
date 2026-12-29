@@ -321,6 +321,9 @@ final class TransferEngine {
     /// What the engine remembers about a record between its runs. In memory
     /// only, except for the consent to overwrite, which `memos` keeps as well.
     private struct RunMemory {
+        /// The server that the user chose it for; nil for a record from an
+        /// earlier launch, which belongs to the server that the engine has.
+        var server: String?
         /// The user chose Overwrite for this record's target.
         var overwriteConsented = false
         /// The question said that the existing file stays, whatever a later check finds.
@@ -335,9 +338,6 @@ final class TransferEngine {
         /// The user pressed Retry, so an earlier Skip All does not apply to
         /// this record any more.
         var retriedByUser = false
-        /// The server that the user chose it for; nil for a record from an
-        /// earlier launch, which belongs to the server that the engine has.
-        var server: String?
     }
     private var runMemory: [UUID: RunMemory] = [:]
     /// Deleted records whose deletion is not saved yet. After a relaunch they
