@@ -217,6 +217,27 @@ final class ServerFormSupportTests: XCTestCase {
         )
     }
 
+    /// The first-run setup keeps the keys as sets. "gone" is a key that is no longer listed.
+    func testTheDraftsOfTheFirstRunSetupHaveTheKeysInListOrder() throws {
+        let listed = (0..<20).map { "key-\($0)" }
+        for _ in 0..<20 {
+            func fields(_ keys: [String]) -> ServerProfileDraftBuilder.JumpHostFields {
+                .init(
+                    name: "", hostname: "jump.example.com", port: "22", username: "jump", password: "", authMode: .key,
+                    selectedKeyIDs: keys, selectedCertificateIDs: [], identitiesOnly: false
+                )
+            }
+            let builder = ServerProfileDraftBuilder(
+                name: "", hostname: "server.example.com", port: "22", username: "root", password: "", authMode: .key,
+                selectedKeyIDs: (listed + ["gone"]).shuffled(), selectedCertificateIDs: [], identitiesOnly: false,
+                portForwards: [], jumpHost: .custom(fields(Array(listed.prefix(10)).shuffled()))
+            )
+            let draft = try XCTUnwrap(builder.orderingKeys(listed: listed).makeDraft())
+            XCTAssertEqual(draft.preferredKeyIDs, listed + ["gone"])
+            XCTAssertEqual(draft.customJumpHost?.preferredKeyIDs, Array(listed.prefix(10)))
+        }
+    }
+
     func testDefaultKeyIsTickedOnlyForANewServerWithoutKeys() {
         func ticked(
             _ selected: Set<String> = [], mode: AuthMode = .key, isNew: Bool = true, defaultKeyID: String? = "default"

@@ -218,6 +218,9 @@ release metadata, not here.
 - Closing Port Forwards while several previews are starting no longer lets one of them open later.
 - The first screen has "I already use Termex", to import an archive or turn on iCloud sync.
 - The file picker for a key or certificate in a server form closes also when the file provider returns no file.
+- The first-run setup saves chosen keys in a fixed order, respects Reduce Motion, no longer moves the cursor out of a
+  field that you tapped, and Done closes the keyboard for every field. Going back ends a running connection test, and
+  importing another SSH config drops an earlier result, also in Edit Server.
 - Importing known_hosts pins every name on a line, refuses damaged keys and says why entries were skipped.
 - Installing the shell integration again replaces an older version in place.
 - Starting or stopping a remote forward no longer waits for ever for a server that does not answer. A port that the server

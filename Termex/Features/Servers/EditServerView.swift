@@ -475,6 +475,8 @@ struct EditServerView: View {
                     do {
                         // Names what the config changes for saved servers and what Termex does not use.
                         errorMessage = try ConfigStore.importConfig(from: url, in: modelContext)
+                        // The new config can send the same details elsewhere, so an earlier result says nothing now.
+                        connectionTest.cancel()
                         sshConfig.refresh()
                     } catch {
                         errorMessage = UserFacingMessage.config(error)

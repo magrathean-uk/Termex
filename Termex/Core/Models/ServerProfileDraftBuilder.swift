@@ -50,6 +50,21 @@ struct ServerProfileDraftBuilder {
     var agentForwardingOverride: Bool?
     var configForwards: [PortForwardConfig] = []
 
+    /// The first-run setup keeps the ticked keys as sets, which have no order. The keys are offered to the server in
+    /// the saved order, so both the server and its jump host get the order of the list.
+    func orderingKeys(listed: [String]) -> Self {
+        func ordered(_ ids: [String]) -> [String] {
+            ServerKeySelection.ordered(Set(ids), stored: [], listed: listed)
+        }
+        var builder = self
+        builder.selectedKeyIDs = ordered(selectedKeyIDs)
+        if case var .custom(fields) = jumpHost {
+            fields.selectedKeyIDs = ordered(fields.selectedKeyIDs)
+            builder.jumpHost = .custom(fields)
+        }
+        return builder
+    }
+
     func makeDraft() -> OnboardingServerDraft? {
         let trimmedHost = hostname.trimmedForDraft
         let trimmedUser = username.trimmedForDraft
