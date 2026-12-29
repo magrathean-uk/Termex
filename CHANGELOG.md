@@ -165,6 +165,8 @@ release metadata, not here.
 - With iCloud sync on, changes from your other devices also arrive while Termex is open.
 - Shared diagnostics hide secrets also when a terminal row ends inside their name, and the bundle describes what it holds.
 - Termex no longer claims to be available in French, German, Spanish, Japanese and Chinese, because it has no translations.
+- When a new Tailscale API token cannot be saved, the saved tailnet name stays with its old token, and Termex says so when
+  a saved token cannot be deleted.
 
 ## 2027.1.1 (build 34), in App Review
 
