@@ -401,6 +401,91 @@ final class SFTPClientTests: XCTestCase {
         }
     }
 
+    func testResumableUploadBoundsWritesBehindAnUnacknowledgedOffset() async throws {
+        let data = Data((0..<41).map(UInt8.init))
+        let source = try makeScratchDirectory().appendingPathComponent("payload")
+        try data.write(to: source)
+        let chunkSize = 4
+        let window = 4
+        let resumeOffset: UInt64 = 4
+        let offsets = stride(from: Int(resumeOffset), to: data.count, by: chunkSize).map(UInt64.init)
+
+        for cancel in [false, true] {
+            let writer = ManualSFTPWriter()
+            let session = SFTPSession(writer: writer)
+            endWithTest(session)
+            let sftp = SFTPClient(session: session)
+            let progress = ProgressRecorder()
+            let pending = expectation(description: "later writes were acknowledged without advancing the resume offset")
+            pending.expectedFulfillmentCount = window - 1
+            let task = Task {
+                try await sftp.uploadResumable(
+                    localURL: source, remotePath: "/remote/file", temporaryRemotePath: "/remote/partial",
+                    resumeOffset: resumeOffset, chunkSize: chunkSize, inFlightWindow: window, renameToFinal: false
+                ) { event in
+                    progress.append(event)
+                    if event.bytesTransferred == resumeOffset {
+                        pending.fulfill()
+                    }
+                }
+            }
+            guard case .open(let openID, "/remote/partial", _, _) = try await writer.nextPacket() else {
+                return XCTFail("Expected OPEN of the partial upload")
+            }
+            await session.receive(.handle(requestID: openID, handle: Data([1])))
+
+            var writes: [UInt64: UInt32] = [:]
+            for _ in 0..<window {
+                guard case .write(let id, _, let offset, let chunk) = try await writer.nextPacket() else {
+                    return XCTFail("Expected a window of concurrent writes")
+                }
+                XCTAssertNil(writes.updateValue(id, forKey: offset))
+                XCTAssertEqual(chunk, Data(data.dropFirst(Int(offset)).prefix(chunkSize)))
+            }
+            XCTAssertEqual(writes.keys.sorted(), Array(offsets.prefix(window)))
+            let frontier = try XCTUnwrap(writes.removeValue(forKey: resumeOffset))
+            for id in writes.values {
+                await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
+            }
+            await fulfillment(of: [pending], timeout: 2)
+            XCTAssertEqual(progress.events.map(\.bytesTransferred), Array(repeating: resumeOffset, count: window - 1))
+            if let extra = try await writer.nextPacketIfAny() {
+                task.cancel()
+                return XCTFail("A writer crossed the unacknowledged window: \(extra)")
+            }
+
+            if cancel {
+                task.cancel()
+            } else {
+                await session.receive(.status(requestID: frontier, code: .ok, message: "", language: ""))
+                var remaining = Set(offsets.dropFirst(window))
+                for _ in offsets.dropFirst(window) {
+                    guard case .write(let id, _, let offset, let chunk) = try await writer.nextPacket() else {
+                        return XCTFail("Expected remaining writes after acknowledging the frontier")
+                    }
+                    XCTAssertNotNil(remaining.remove(offset))
+                    XCTAssertEqual(chunk, Data(data.dropFirst(Int(offset)).prefix(chunkSize)))
+                    await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
+                }
+                XCTAssertTrue(remaining.isEmpty)
+            }
+            guard case .close(let closeID, Data([1])) = try await writer.nextPacket() else {
+                return XCTFail("Expected CLOSE of the open upload handle")
+            }
+            await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
+
+            let result = await task.result
+            if cancel {
+                XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+                XCTAssertEqual(progress.events.last?.bytesTransferred, resumeOffset)
+            } else {
+                XCTAssertEqual(try result.get(), SHA256.hash(data: data).hexString)
+                XCTAssertEqual(progress.events.dropFirst(window - 1).first?.bytesTransferred, offsets[window])
+                XCTAssertEqual(progress.events.last?.bytesTransferred, UInt64(data.count))
+            }
+        }
+    }
+
     func testResumableDownloadReadsFromProvidedOffset() async throws {
         let writer = ManualSFTPWriter()
         let session = SFTPSession(writer: writer)
@@ -1121,6 +1206,10 @@ private actor ManualSFTPWriter: SFTPWriter {
 
     func nextPacket() async throws -> SFTPPacket {
         try await queue.next()
+    }
+
+    func nextPacketIfAny() async throws -> SFTPPacket? {
+        try await queue.nextIfAny(within: 0.1)
     }
 
     func didSeeRename() -> Bool {

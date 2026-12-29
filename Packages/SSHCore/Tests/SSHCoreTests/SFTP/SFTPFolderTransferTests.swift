@@ -257,6 +257,37 @@ final class SFTPFolderTransferTests: XCTestCase {
         ])
     }
 
+    func testFolderUploadSkipsPerFileDigestsAndKeepsManifestAndProgress() async throws {
+        let source = try scratchFolder()
+        let nested = source.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let payload = nested.appendingPathComponent("data")
+        let bytes = Data("hello".utf8)
+        try bytes.write(to: payload)
+        let server = FolderServer(files: [:], folders: ["/up": []])
+        let digestCount = ReadCounter()
+        var client = await server.client()
+        client.onUploadDigestFinalized = { digestCount.count() }
+        let progress = FolderProgressLog()
+
+        let result = try await client.uploadFolder(localURL: source, remotePath: "/up", chunkSize: 2) {
+            progress.append($0)
+        }
+
+        XCTAssertEqual(digestCount.total, 0)
+        XCTAssertTrue(result.isComplete)
+        XCTAssertEqual(result.manifestHash, hash("nested/data:5\n"))
+        XCTAssertEqual(result.filesTransferred, 1)
+        XCTAssertEqual(result.bytesTransferred, 5)
+        XCTAssertEqual(progress.events.last, .init(bytesTransferred: 5, bytesTotal: 5, filesTransferred: 1))
+        let saved = await server.files
+        XCTAssertEqual(saved, ["/up/nested/data": bytes])
+
+        let singleHash = try await client.upload(localURL: payload, remotePath: "/up/single", chunkSize: 2)
+        XCTAssertEqual(singleHash, hash(bytes))
+        XCTAssertEqual(digestCount.total, 1)
+    }
+
     func testUploadOfAFolderThatIsGoneFailsBeforeAnyRemoteWork() async throws {
         let server = FolderServer(files: [:], folders: [:])
         let sftp = await server.client()

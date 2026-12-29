@@ -93,6 +93,8 @@ public struct SFTPClient: Sendable {
     public var cleanupTimeoutNanoseconds: UInt64 = sftpDefaultCleanupTimeoutNanoseconds
     /// Called after each read of a file on this device that is checked again. For tests.
     var onVerificationRead: @Sendable () -> Void = {}
+    /// Called when a single upload digest is finalized. For tests.
+    var onUploadDigestFinalized: @Sendable () -> Void = {}
     /// Removes an item from private folder staging. Overridden for filesystem error tests.
     var removeStagedItem: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
     /// Files and folders of one folder transfer that are handled at once.
@@ -117,6 +119,25 @@ public struct SFTPClient: Sendable {
         overwrite: Bool = false,
         progress: @Sendable (Progress) -> Void = { _ in }
     ) async throws -> String {
+        var hasher = SHA256()
+        try await uploadFile(
+            localURL: localURL, remotePath: remotePath, chunkSize: chunkSize, inFlightWindow: inFlightWindow,
+            overwrite: overwrite, onChunk: { hasher.update(data: $0) }, progress: progress
+        )
+        let hash = hasher.finalize().hexString
+        onUploadDigestFinalized()
+        return hash
+    }
+
+    private func uploadFile(
+        localURL: URL,
+        remotePath: String,
+        chunkSize: Int,
+        inFlightWindow: Int = Self.defaultInFlightWindow,
+        overwrite: Bool,
+        onChunk: (Data) -> Void = { _ in },
+        progress: @Sendable (Progress) -> Void
+    ) async throws {
         // Local file first: a failure here must not leave a remote handle open.
         let file = try FileHandle(forReadingFrom: localURL)
         let total: UInt64
@@ -132,7 +153,6 @@ public struct SFTPClient: Sendable {
             try? file.close()
             throw error
         }
-        var hasher = SHA256()
         var offset: UInt64 = 0
         var closedHandle = false
 
@@ -146,7 +166,7 @@ public struct SFTPClient: Sendable {
                     if chunk.isEmpty { break }
                     let chunkOffset = offset
                     offset += UInt64(chunk.count)
-                    hasher.update(data: chunk)
+                    onChunk(chunk)
                     group.addTask {
                         try await write(to: handle, offset: chunkOffset, data: chunk)
                     }
@@ -166,7 +186,6 @@ public struct SFTPClient: Sendable {
             try await session.close(handle: handle)
             closedHandle = true
             try await moveIntoPlace(tmpPath, remotePath: remotePath, target: target)
-            return hasher.finalize().hexString
         } catch {
             try? file.close()
             if !closedHandle {
@@ -243,6 +262,11 @@ public struct SFTPClient: Sendable {
 
                 while true {
                     try Task.checkCancellation()
+                    // A write acknowledged beyond a gap still occupies a slot
+                    // until the contiguous resume offset catches up to it.
+                    while inFlight + ackedChunks.count >= window {
+                        try await drainOne()
+                    }
                     let chunk = try file.read(upToCount: chunkSize) ?? Data()
                     if chunk.isEmpty { break }
                     let chunkOffset = readOffset
@@ -252,9 +276,6 @@ public struct SFTPClient: Sendable {
                         return (chunkOffset, chunk.count)
                     }
                     inFlight += 1
-                    if inFlight >= window {
-                        try await drainOne()
-                    }
                 }
                 while inFlight > 0 {
                     try await drainOne()
@@ -782,7 +803,7 @@ public struct SFTPClient: Sendable {
             atOnce: Self.folderItemsAtOnce,
             run: { file -> FolderUploadOutcome in
                 do {
-                    try await client.upload(
+                    try await client.uploadFile(
                         localURL: file.local,
                         remotePath: file.remote,
                         chunkSize: chunkSize,

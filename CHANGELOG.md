@@ -63,6 +63,8 @@ release metadata, not here.
   sends its replies out of order.
 - Resuming a folder download handles entries that changed between files and folders. A failure removing an obsolete
   staged item leaves the existing destination intact.
+- Large resumable uploads bound the data queued beyond an unanswered write. Folder uploads compute the folder
+  manifest without hashing each file.
 - Termex no longer opens the store of 3.0.0 when it could not copy it first, for example on a full disk. It says so and
   offers another try, because opening it would lose the trusted hosts.
 - A file or folder called `.partial` can be uploaded, and a copy of it that was cut off is not taken for the whole file.
