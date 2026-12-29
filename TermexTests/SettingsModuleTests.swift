@@ -315,21 +315,33 @@ final class SettingsModuleTests: XCTestCase {
             "caches/RemoteFileCache/server/listing.json",
             "caches/TermexExports/transcript.txt",
             "tmp/TermexExports/known_hosts",
-            "downloads/.termex-tmp-\(UUID().uuidString)-report.txt",
+            "earlier/.termex-tmp-\(UUID().uuidString)-report.txt",
+            "earlier/.termex-tmp-\(UUID().uuidString)-folder.\(UUID().uuidString)/part.txt",
         ].map { try makeFile($0) }
-        let finished = try makeFile("downloads/report.txt")
+        // Everything in the present downloads folder is the user's, whatever its name.
+        let kept = try [
+            "downloads/report.txt",
+            "downloads/.termex-tmp-notes",
+            "downloads/.termex-tmp-\(UUID().uuidString)-report.txt",
+            "downloads/.termex-tmp-\(UUID().uuidString)-folder/report.txt",
+            "earlier/report.txt",
+            "earlier/.termex-tmp-notes",
+            "earlier/.termex-tmp-folder/report.txt",
+        ].map { try makeFile($0) }
 
         XCTAssertTrue(AppDataWipePolicy.removeLocalFiles(
             applicationSupport: root.appendingPathComponent("support"),
             caches: root.appendingPathComponent("caches"),
             temporary: root.appendingPathComponent("tmp"),
-            downloads: [root.appendingPathComponent("downloads")]
+            downloads: [root.appendingPathComponent("downloads"), root.appendingPathComponent("earlier")]
         ))
 
         for url in removed {
             XCTAssertFalse(fileManager.fileExists(atPath: url.path), url.lastPathComponent)
         }
-        XCTAssertTrue(fileManager.fileExists(atPath: finished.path))
+        for url in kept {
+            XCTAssertTrue(fileManager.fileExists(atPath: url.path), url.path)
+        }
     }
 
     func testDemoModeWaitsUntilNothingLiveCanEnd() {

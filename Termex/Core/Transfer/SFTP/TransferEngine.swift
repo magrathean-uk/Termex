@@ -1860,7 +1860,7 @@ final class TransferEngine {
     }
 
     /// The identifier in the name of a temporary file, or nil for any other name.
-    nonisolated private static func temporaryID(in name: String) -> UUID? {
+    nonisolated static func temporaryID(in name: String) -> UUID? {
         guard name.hasPrefix(temporaryPrefix) else { return nil }
         return UUID(uuidString: String(name.dropFirst(temporaryPrefix.count).prefix(36)))
     }

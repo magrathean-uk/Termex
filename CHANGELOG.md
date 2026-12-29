@@ -38,8 +38,9 @@ release metadata, not here.
   readable for more accounts while it is being replaced. Uploads continue from the last confirmed byte, one dropped
   connection no longer fails the queue, and waiting or paused transfers can be cancelled.
 - Wipe All App Data names every device that it reaches, stops transfers first and removes transcripts and temporary
-  files. Deleting a key asks first and names the servers that use it. An archive import leaves out, and names, servers
-  with an impossible port and keys that do not match the ones on this device.
+  files. A finished download stays, even when its name looks like that of a temporary file. Deleting a key asks first
+  and names the servers that use it. An archive import leaves out, and names, servers with an impossible port and keys
+  that do not match the ones on this device.
 - Nothing connects before App Lock is unlocked. Diagnostics are redacted from the text without its colour codes, and
   preparing them no longer freezes the app.
 - A password that an archive import brings for a changed destination no longer shares its Keychain entry with the old
