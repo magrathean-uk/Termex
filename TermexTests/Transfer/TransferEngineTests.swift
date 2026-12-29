@@ -966,12 +966,17 @@ final class TransferEngineTests: XCTestCase {
         let harness = try makeHarness()
         let files = FileManager.default
         harness.backend.directories.insert("/remote/dir")
-        harness.backend.folderFiles = ["added": "a2", "changed": "c2", "locked/file": "l2"]
         let destination = harness.directory.appendingPathComponent("dir")
         let locked = destination.appendingPathComponent("locked")
         try files.createDirectory(at: locked, withIntermediateDirectories: true)
-        try Data("c1".utf8).write(to: destination.appendingPathComponent("changed"))
-        try Data("l1".utf8).write(to: locked.appendingPathComponent("file"))
+        try Data("old".utf8).write(to: locked.appendingPathComponent("file"))
+        // Enough files that some come before the locked folder in any order.
+        let changed = (1...8).map { "changed-\($0)" }
+        for name in changed {
+            try Data("old".utf8).write(to: destination.appendingPathComponent(name))
+        }
+        let arriving = changed + ["added", "locked/file"]
+        harness.backend.folderFiles = Dictionary(uniqueKeysWithValues: arriving.map { ($0, "new") })
         try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
         defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
         harness.policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
@@ -983,20 +988,21 @@ final class TransferEngineTests: XCTestCase {
         let record = try XCTUnwrap(harness.engine.recent.first)
         XCTAssertEqual(record.state, .failed)
         XCTAssertTrue(record.isResumable)
-        XCTAssertEqual(try files.contentsOfDirectory(atPath: destination.path).sorted(), ["changed", "locked"])
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("changed")), Data("c1".utf8))
-        XCTAssertEqual(try Data(contentsOf: locked.appendingPathComponent("file")), Data("l1".utf8))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: destination.path).sorted(), changed + ["locked"])
+        for path in changed + ["locked/file"] {
+            XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent(path)), Data("old".utf8), path)
+        }
         let staging = URL(fileURLWithPath: try XCTUnwrap(record.temporaryPath), isDirectory: true)
-        XCTAssertEqual(try Data(contentsOf: staging.appendingPathComponent("added")), Data("a2".utf8))
-        XCTAssertEqual(try Data(contentsOf: staging.appendingPathComponent("changed")), Data("c2".utf8))
+        for path in arriving {
+            XCTAssertEqual(files.contents(atPath: staging.appendingPathComponent(path).path), Data("new".utf8), path)
+        }
 
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
         harness.engine.retry(record)
         try await harness.waitUntil { record.state == .completedUnverified }
-
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("added")), Data("a2".utf8))
-        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("changed")), Data("c2".utf8))
-        XCTAssertEqual(try Data(contentsOf: locked.appendingPathComponent("file")), Data("l2".utf8))
+        for path in arriving {
+            XCTAssertEqual(files.contents(atPath: destination.appendingPathComponent(path).path), Data("new".utf8), path)
+        }
     }
 
     func testFolderThatLeftSomethingOutSaysWhatAndAnEmptyOneFails() async throws {
@@ -2579,6 +2585,7 @@ final class TransferEngineTests: XCTestCase {
     func testDemoTransfersKeepTheirMarkUntilTheirDeletionIsSaved() async throws {
         let harness = try makeHarness()
         harness.backend.uploadError = TestTransferError.boom
+        harness.container.mainContext.autosaveEnabled = false
         let saveSwitch = SaveSwitch()
         let demo = makeEngine(harness, serverID: "user-server", isDemo: true, saveSwitch: saveSwitch)
         demo.enqueueUpload(localFiles: [try harness.makeLocalFile(named: "demo.txt", contents: "a")], to: "/home/demo")
