@@ -20,10 +20,19 @@ final class AppLockWindowShieldTests: XCTestCase {
         hostController.present(modal, animated: false)
         XCTAssertTrue(hostController.presentedViewController === modal)
 
+        // Lies in front of the host without being key, so that UIKit has another window to choose if it
+        // picks the next key window by itself once the shield is hidden.
+        let otherWindow = UIWindow(windowScene: scene)
+        otherWindow.rootViewController = UIViewController()
+        otherWindow.isHidden = false
+        XCTAssertTrue(hostWindow.isKeyWindow)
+
         let coordinator = AppLockWindowShield.Coordinator()
         defer {
             coordinator.teardown()
             modal.dismiss(animated: false)
+            otherWindow.isHidden = true
+            otherWindow.rootViewController = nil
             hostWindow.isHidden = true
             hostWindow.rootViewController = nil
             originalKeyWindow?.makeKey()
@@ -50,8 +59,15 @@ final class AppLockWindowShieldTests: XCTestCase {
         XCTAssertTrue(shieldWindow.isKeyWindow)
         XCTAssertTrue(hostWindow.accessibilityElementsHidden)
 
+        // The other window was key last before the shield, but the shield took over from the host. Neither
+        // the front window nor the last key window is the host now, so only the shield can restore it.
+        otherWindow.makeKey()
+        shieldWindow.makeKey()
+        XCTAssertTrue(shieldWindow.isKeyWindow)
+
         coordinator.setHostWindow(nil)
 
+        XCTAssertTrue(hostWindow.isKeyWindow, "detaching must give the keyboard back to the window that had it")
         XCTAssertTrue(shieldWindow.isHidden)
         XCTAssertFalse(hostWindow.accessibilityElementsHidden)
     }
