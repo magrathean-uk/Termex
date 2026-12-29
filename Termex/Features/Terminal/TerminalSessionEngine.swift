@@ -189,6 +189,10 @@ final class TerminalSessionEngine {
     /// Without a network a probe can only fail, and its failure closes the connection.
     @ObservationIgnored var isNetworkAvailable: @MainActor () -> Bool = { NetworkMonitor.shared.isConnected }
     @ObservationIgnored var countFeatureUse: @MainActor (TermexTelemetry.Feature) -> Void = { TermexTelemetry.feature($0) }
+    /// How a status that goes away by itself waits for its time, in seconds.
+    @ObservationIgnored var waitToClearStatus: @MainActor (TimeInterval) async -> Void = { delay in
+        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
     /// Set when the idle policy closes the session, so the close that follows is
     /// reported as planned rather than as a transport failure and is not retried.
     private var idleDisconnectMessage: String?
@@ -2574,7 +2578,8 @@ final class TerminalSessionEngine {
         heldNotice = createdNewTmuxSession
             ? "Started a new tmux session."
             : replacedShell ? "Connected again in a new shell. The earlier shell ended." : nil
-        statusText = heldNotice ?? (resumedConnection ? "Reconnected." : nil)
+        let resumedStatus = "Reconnected."
+        statusText = heldNotice ?? (resumedConnection ? resumedStatus : nil)
         if kind == .persistentTmux {
             recordEvent(
                 kind: createdNewTmuxSession ? "tmux.session.created" : "tmux.attach.success",
@@ -2591,7 +2596,7 @@ final class TerminalSessionEngine {
         } else if createdNewTmuxSession {
             clearHeldNotice(after: 3)
         } else if resumedConnection {
-            clearTransientStatus(after: 2.5)
+            clearTransientStatus(resumedStatus, after: 2.5)
         }
         if appInBackground {
             deferReconnectToForeground()
@@ -2950,8 +2955,9 @@ final class TerminalSessionEngine {
 
     private func clearHeldNotice(after delay: TimeInterval) {
         let generation = connectionGeneration
+        let wait = waitToClearStatus
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            await wait(delay)
             guard let self, self.connectionGeneration == generation, let notice = self.heldNotice else { return }
             self.heldNotice = nil
             if self.statusText == notice {
@@ -2960,10 +2966,14 @@ final class TerminalSessionEngine {
         }
     }
 
-    private func clearTransientStatus(after delay: TimeInterval) {
+    /// Clears only the text it was started for. A connection that drops again keeps its badge and,
+    /// until the next attempt, its generation, so neither shows that a newer status took over.
+    private func clearTransientStatus(_ status: String, after delay: TimeInterval) {
+        let generation = connectionGeneration
+        let wait = waitToClearStatus
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard let self, self.sessionBadge == .reconnected else { return }
+            await wait(delay)
+            guard let self, self.connectionGeneration == generation, self.statusText == status else { return }
             self.statusText = nil
         }
     }

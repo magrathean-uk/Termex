@@ -143,6 +143,7 @@ release metadata, not here.
   instead of ending the connection, and a declined host key or a refused login is not repeated after switching apps.
 - Termex notices that tmux has stopped, or that a startup command failed, also when the network delivers that report
   in two pieces. Internal text no longer shows on the screen then.
+- A connection that drops again just after a reconnect keeps its status text, which an older timer could clear.
 
 ### Terminal
 

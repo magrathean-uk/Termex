@@ -1941,6 +1941,96 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertTrue(lost)
     }
 
+    // MARK: Statuses that go away by themselves (#343)
+
+    /// Attaches the given attempt to its tmux session and waits until its clear timer runs.
+    private func resumeTmuxSession(
+        _ engine: TerminalSessionEngine, _ driver: LifecycleDriverState, attempt: Int, _ clock: StatusClock
+    ) async {
+        let attaching = await eventually(timeout: 8) {
+            driver.session(attempt: attempt)?.sentText.contains("attach-session -t") == true
+        }
+        XCTAssertTrue(attaching)
+        let timers = clock.startedCount
+        driver.session(attempt: attempt)?.emit(TmuxAttachResult.attached.marker + "\r\n")
+        let resumed = await eventually { engine.sessionBadge == .reconnected && clock.startedCount == timers + 1 }
+        XCTAssertTrue(resumed)
+    }
+
+    private func dropConnection(_ engine: TerminalSessionEngine, _ driver: LifecycleDriverState, attempt: Int) async {
+        driver.session(attempt: attempt)?.endOutput()
+        let dropped = await eventually { !engine.isConnected }
+        XCTAssertTrue(dropped)
+        XCTAssertEqual(engine.statusText, "Reconnecting")
+    }
+
+    func testReconnectTimerKeepsTheStatusOfALaterDrop() async throws {
+        let (engine, driver, _) = try await connectTmuxEngine()
+        let clock = StatusClock()
+        engine.waitToClearStatus = clock.wait
+        await loseAttachedTmuxSession(engine, driver)
+        await resumeTmuxSession(engine, driver, attempt: 1, clock)
+
+        await dropConnection(engine, driver, attempt: 1)
+        await clock.advance(to: 2.5)
+        XCTAssertEqual(clock.waitingCount, 0)
+        // The next attempt can already show its own progress here, but never nothing.
+        XCTAssertNotNil(engine.statusText, "the timer of the earlier resume cleared the reconnect status")
+        engine.disconnect()
+    }
+
+    func testTimersOfTwoQuickResumesKeepNewerStatuses() async throws {
+        let (engine, driver, context) = try await connectTmuxEngine()
+        let clock = StatusClock()
+        engine.waitToClearStatus = clock.wait
+        await loseAttachedTmuxSession(engine, driver)
+        await resumeTmuxSession(engine, driver, attempt: 1, clock)
+        await clock.advance(to: 1)
+        await dropConnection(engine, driver, attempt: 1)
+        await resumeTmuxSession(engine, driver, attempt: 2, clock)
+        await dropConnection(engine, driver, attempt: 2)
+
+        await clock.advance(to: 2.5)
+        XCTAssertEqual(clock.waitingCount, 1, "only the first timer is due")
+        XCTAssertNotNil(engine.statusText, "the timer of the first resume cleared a newer status")
+
+        engine.disconnect()
+        XCTAssertNil(engine.statusText)
+        engine.start(using: context)
+        let attaching = await eventually { engine.lifecycleState == .attachingTmux }
+        XCTAssertTrue(attaching)
+        let status = try XCTUnwrap(engine.statusText)
+        await clock.advance(to: 3.5)
+        XCTAssertEqual(clock.waitingCount, 0)
+        XCTAssertEqual(engine.statusText, status, "a timer from before the disconnect cleared a newer status")
+        engine.disconnect()
+    }
+
+    func testHeldNoticeOfTheSecondQuickReconnectClearsAtItsOwnDeadline() async throws {
+        let (engine, _, driver, context) = try await connectedSSHEngine()
+        let clock = StatusClock()
+        engine.waitToClearStatus = clock.wait
+        let notice = "Connected again in a new shell. The earlier shell ended."
+        for attempt in 1...2 {
+            driver.session(attempt: attempt - 1)?.livenessAnswer = false
+            suspendAndReturn(engine, context)
+            let reconnected = await eventually(timeout: 5) {
+                clock.startedCount == attempt && engine.statusText == notice
+                    && engine.terminalController.transcriptText().components(separatedBy: "~$").count == attempt + 2
+            }
+            XCTAssertTrue(reconnected)
+            if attempt == 1 { await clock.advance(to: 2) }
+        }
+
+        await clock.advance(to: 6)
+        XCTAssertEqual(clock.waitingCount, 1, "only the first timer is due")
+        XCTAssertEqual(engine.statusText, notice, "the first timer cleared the second notice")
+        await clock.advance(to: 8)
+        XCTAssertEqual(clock.waitingCount, 0)
+        XCTAssertNil(engine.statusText)
+        engine.disconnect()
+    }
+
     func testAutomaticReconnectGoesOnAfterAttemptsThatCannotReachTheServer() async throws {
         let (engine, driver, context) = try await connectTmuxEngine()
         driver.failOpen(attempt: 1, with: ChannelError.ioOnClosedChannel)
@@ -2575,6 +2665,29 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return await condition()
+    }
+}
+
+/// Stands in for the time that a status waits before it clears itself. It moves only when a test says so.
+@MainActor
+private final class StatusClock {
+    private var now: TimeInterval = 0
+    private var waiting: [(deadline: TimeInterval, continuation: CheckedContinuation<Void, Never>)] = []
+    private(set) var startedCount = 0
+    var waitingCount: Int { waiting.count }
+
+    func wait(_ delay: TimeInterval) async {
+        startedCount += 1
+        await withCheckedContinuation { waiting.append((now + delay, $0)) }
+    }
+
+    /// Wakes the timers that are due and gives them time to act.
+    func advance(to time: TimeInterval) async {
+        now = time
+        let due = waiting.filter { $0.deadline <= time }
+        waiting.removeAll { $0.deadline <= time }
+        due.forEach { $0.continuation.resume() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
     }
 }
 
