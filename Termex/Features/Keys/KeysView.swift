@@ -14,6 +14,21 @@ final class KeyImportViewModel {
     var savePassphrase: Bool = false
     var isEncrypted: Bool = false
     var errorMessage: String?
+    /// A file was read, but its text is not in the form yet. Saving now would save the older text. Not observed:
+    /// it changes before the picker has gone, when a new drawing of the form can close the form's sheet.
+    @ObservationIgnored private(set) var isFilePending = false
+    @ObservationIgnored private var fileGeneration = 0
+    @ObservationIgnored private let updateDelay: PickedFileUpdate.Delay
+
+    init(updateDelay: @escaping PickedFileUpdate.Delay = PickedFileUpdate.afterPickerDismissal) {
+        self.updateDelay = updateDelay
+    }
+
+    /// Drops a file whose text is not in the form yet: a newer one was picked, or the form is closing.
+    func discardPendingFile() {
+        fileGeneration += 1
+        isFilePending = false
+    }
 
     func checkEncryption() {
         let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -35,6 +50,7 @@ final class KeyImportViewModel {
     }
 
     func loadFile(url: URL) {
+        discardPendingFile()
         Log.keyImport.debug(" loadFile called for \(url.lastPathComponent)")
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -65,17 +81,19 @@ final class KeyImportViewModel {
         Log.keyImport.debug(" scheduling property update for text length=\(text.count)")
 
         // Delay updates to avoid SwiftUI dismissing the nested import sheet after file selection.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            Log.keyImport.debug(" executing delayed property update")
-            self?.keyText = text
-            if self?.name.isEmpty == true {
-                self?.name = fileName
-            }
-            self?.checkEncryption()
-            self?.errorMessage = nil
-            Log.keyImport.debug(
-                "SUCCESS - loaded key, name=\(self?.name ?? ""), text length=\(text.count), encrypted=\(self?.isEncrypted ?? false)"
-            )
+        let generation = fileGeneration
+        let draft = keyText
+        isFilePending = true
+        updateDelay { [weak self] in
+            guard let self, self.fileGeneration == generation else { return }
+            isFilePending = false
+            // Text that the user has changed meanwhile is newer than the file.
+            guard keyText == draft else { return }
+            keyText = text
+            if name.isEmpty { name = fileName }
+            checkEncryption()
+            errorMessage = nil
+            Log.keyImport.debug(" SUCCESS - loaded text length=\(text.count)")
         }
     }
 }
@@ -542,11 +560,14 @@ struct KeyImportView: View {
             viewModel.filePicked(result)
         }
         // Leaving the screen while the key is still being opened must not import it afterwards.
-        .onDisappear { saveTask?.cancel() }
+        .onDisappear {
+            saveTask?.cancel()
+            viewModel.discardPendingFile()
+        }
     }
 
     private func save() {
-        guard !isSaving else { return }
+        guard !isSaving, !viewModel.isFilePending else { return }
         Log.keyImport.debug(" save() called")
         viewModel.errorMessage = nil
         let trimmed = viewModel.keyText.trimmingCharacters(in: .whitespacesAndNewlines)

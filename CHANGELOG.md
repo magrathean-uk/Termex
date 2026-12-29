@@ -176,6 +176,8 @@ release metadata, not here.
   when the file provider failed.
 - Deleting a server that others use as a jump host no longer switches those servers to a direct connection.
 - Links between servers, keys and workplaces are no longer lost when iCloud sync is switched off too early.
+- Choosing a file in Import Key, Re-import Key or Import Certificate no longer overwrites text that you change right
+  after, or clears a newer error. Save cannot store the older text in that moment.
 - Wipe All App Data shows its result, and says so when a password or key could not be removed.
 - Settings shows when iCloud last synced or why it does not, and names everything that is copied. Demo Mode can be started
   from Settings, no longer uses your network and never sends its samples to your other devices.

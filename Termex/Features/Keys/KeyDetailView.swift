@@ -221,9 +221,11 @@ struct KeyReimportView: View {
         ) { result in
             viewModel.filePicked(result)
         }
+        .onDisappear { viewModel.discardPendingFile() }
     }
 
     private func save() {
+        guard !viewModel.isFilePending else { return }
         viewModel.errorMessage = nil
         guard key.modelContext != nil else {
             viewModel.errorMessage = "This key was deleted. Import the file as a new key instead."
