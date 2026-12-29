@@ -213,12 +213,12 @@ final class Phase0HardeningTests: XCTestCase {
         defer { engine.testTearDown() }
         record.state = .running
 
-        XCTAssertEqual(try StartupMaintenance.run(in: context, transfers: registry).failedStaleRunningTransfers, 0)
+        XCTAssertEqual(try MaintenanceRepairFixture.run(in: context, transfers: registry).failedStaleRunningTransfers, 0)
         XCTAssertEqual(record.state, .running)
 
         // Without an engine that runs it, the record is left over from an earlier launch.
         XCTAssertEqual(
-            try StartupMaintenance.run(in: context, transfers: TransferEngineRegistry()).failedStaleRunningTransfers, 1
+            try MaintenanceRepairFixture.run(in: context, transfers: TransferEngineRegistry()).failedStaleRunningTransfers, 1
         )
         XCTAssertEqual(record.state, .failed)
     }

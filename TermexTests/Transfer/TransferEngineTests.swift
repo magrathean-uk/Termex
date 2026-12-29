@@ -32,6 +32,20 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         return file
     }
 
+    func testStartupUsesTheSuppliedStagingFolder() throws {
+        let context = try makeContext()
+        let orphan = try makeStagedFile(serverID: UUID())
+        let suite = "StartupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        _ = try StartupMaintenance.run(
+            in: context, transfers: TransferEngineRegistry(), secureStore: ArchiveImportMemoryStore().adapter,
+            policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
+            uploadStagingRoot: stagingRoot, draftStore: draftStore
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+    }
+
     func testStartupReclaimsOnlyUnreferencedUploadsAndIsIdempotent() throws {
         let context = try makeContext()
         let server = ServerProfile(name: "Fixture", hostname: "example.test", username: "user")

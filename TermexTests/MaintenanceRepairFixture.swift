@@ -10,6 +10,7 @@ enum MaintenanceRepairFixture {
     /// Without a policy, sync is off and the ledger is empty.
     static func run(
         in context: ModelContext,
+        transfers: TransferEngineRegistry? = nil,
         secureStore: SecureStoreAdapter = ArchiveImportMemoryStore().adapter,
         policy: DanglingReferencePolicy? = nil,
         liveTransferIDs: Set<UUID> = []
@@ -21,16 +22,21 @@ enum MaintenanceRepairFixture {
             defaults.removePersistentDomain(forName: name)
             try? FileManager.default.removeItem(at: root)
         }
+        let policy = policy ?? DanglingReferencePolicy(
+            syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)
+        )
+        let staging = root.appendingPathComponent("UploadStaging", isDirectory: true)
+        let drafts = RemoteEditorDraftStore(rootURL: root.appendingPathComponent("RemoteDrafts", isDirectory: true))
+        if let transfers {
+            return try StartupMaintenance.run(
+                in: context, transfers: transfers, secureStore: secureStore, policy: policy,
+                uploadStagingRoot: staging, draftStore: drafts
+            )
+        }
         return try AppDataMaintenance.repairDanglingReferences(
-            in: context,
-            secureStore: secureStore,
-            policy: policy ?? DanglingReferencePolicy(
-                syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)
-            ),
-            protectedUploadPaths: { [] },
-            liveTransferIDs: { liveTransferIDs },
-            uploadStagingRoot: root.appendingPathComponent("UploadStaging", isDirectory: true),
-            draftStore: RemoteEditorDraftStore(rootURL: root.appendingPathComponent("RemoteDrafts", isDirectory: true))
+            in: context, secureStore: secureStore, policy: policy,
+            protectedUploadPaths: { [] }, liveTransferIDs: { liveTransferIDs },
+            uploadStagingRoot: staging, draftStore: drafts
         )
     }
 }

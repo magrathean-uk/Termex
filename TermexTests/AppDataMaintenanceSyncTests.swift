@@ -452,7 +452,7 @@ final class StartupMaintenanceDuringTransferTests: XCTestCase {
         record.state = .running
 
         let store = ArchiveImportMemoryStore()
-        let result = try StartupMaintenance.run(in: context, transfers: registry, secureStore: store.adapter)
+        let result = try MaintenanceRepairFixture.run(in: context, transfers: registry, secureStore: store.adapter)
 
         XCTAssertEqual(result.missingLocalSecrets.map(\.recordName), ["Synced"])
         XCTAssertFalse(result.didMutate)
@@ -460,7 +460,7 @@ final class StartupMaintenanceDuringTransferTests: XCTestCase {
 
         store.seed("other-device-password", "secret")
         XCTAssertFalse(
-            try StartupMaintenance.run(in: context, transfers: registry, secureStore: store.adapter).hasMissingLocalSecrets
+            try MaintenanceRepairFixture.run(in: context, transfers: registry, secureStore: store.adapter).hasMissingLocalSecrets
         )
     }
 }
