@@ -135,6 +135,8 @@ release metadata, not here.
 - A snippet that you confirm in a workspace skips a session that moved to another window, closed or restarted while the
   question was open, and Termex names it.
 - Keyboard shortcuts no longer act on a terminal behind a prompt or while Termex is locked.
+- When the snippet of a Siri or Shortcuts request cannot be loaded, Termex says so and asks you to run the shortcut
+  again. Before, it said that the snippet no longer exists.
 
 ### Files
 

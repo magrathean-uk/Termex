@@ -1372,6 +1372,124 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    func testShortcutSnippetThatCannotBeReadIsNotReportedAsDeleted() async throws {
+        let (engine, _, _, context) = try await connectedSSHEngine()
+        let snippet = Snippet(name: "Uptime", command: "uptime")
+        context.insert(snippet)
+        try context.save()
+        let store = TermexShortcutRequestStore()
+        let feedback = ShortcutFeedbackCenter.shared
+        defer { feedback.dismiss() }
+        var reads = 0
+        var delivered: [UUID] = []
+        var delivery = ShortcutSnippetDelivery(
+            viewModel: TerminalSessionViewModel(engine: engine),
+            modelContext: context,
+            run: { delivered.append($0.id) },
+            fetchSnippets: { _, _ in
+                reads += 1
+                throw CocoaError(.fileReadUnknown)
+            }
+        )
+
+        let failed = try activateShortcut(.runSnippet(serverID: engine.server.id, snippetID: snippet.id))
+        defer { _ = store.discardActive(requestID: failed.id) }
+        await delivery.deliver()
+        let message = try XCTUnwrap(feedback.current)
+        XCTAssertEqual(message.kind, .failure)
+        XCTAssertEqual(message.requestID, failed.id)
+        XCTAssertTrue(message.text.contains("could not be loaded"), message.text)
+        XCTAssertTrue(message.text.contains("Nothing was sent"), message.text)
+        XCTAssertTrue(message.text.contains("Run the shortcut again"), message.text)
+        XCTAssertFalse(message.text.contains("no longer exists"), message.text)
+
+        // The store works again, but the request was claimed: only a new one sends the snippet.
+        await delivery.deliver()
+        XCTAssertEqual(reads, 1)
+        delivery.fetchSnippets = { try $0.fetch($1) }
+        await delivery.deliver()
+        XCTAssertEqual(delivered, [], "a failed request was replayed")
+
+        let retry = try activateShortcut(.runSnippet(serverID: engine.server.id, snippetID: snippet.id))
+        defer { _ = store.discardActive(requestID: retry.id) }
+        await delivery.deliver()
+        await delivery.deliver()
+        XCTAssertEqual(delivered, [snippet.id])
+        XCTAssertEqual(feedback.current?.kind, .success)
+        XCTAssertEqual(feedback.current?.requestID, retry.id)
+        engine.disconnect()
+    }
+
+    func testShortcutReportsADeletedSnippetOnlyWhenTheReadFindsNone() async throws {
+        let (engine, _, _, context) = try await connectedSSHEngine()
+        // Another snippet exists, so only the id decides.
+        context.insert(Snippet(name: "Other", command: "date"))
+        try context.save()
+        let store = TermexShortcutRequestStore()
+        let feedback = ShortcutFeedbackCenter.shared
+        defer { feedback.dismiss() }
+        let request = try activateShortcut(.runSnippet(serverID: engine.server.id, snippetID: UUID()))
+        defer { _ = store.discardActive(requestID: request.id) }
+
+        await ShortcutSnippetDelivery(
+            viewModel: TerminalSessionViewModel(engine: engine),
+            modelContext: context,
+            run: { _ in XCTFail("the snippet does not exist") }
+        ).deliver()
+
+        let message = try XCTUnwrap(feedback.current)
+        XCTAssertEqual(message.kind, .failure)
+        XCTAssertEqual(message.requestID, request.id)
+        XCTAssertTrue(message.text.contains("no longer exists"), message.text)
+        XCTAssertTrue(message.text.contains("Nothing was sent"), message.text)
+        engine.disconnect()
+    }
+
+    func testExpiredOrSupersededShortcutNeitherReadsNorSendsItsSnippet() async throws {
+        let (engine, _, _, context) = try await connectedSSHEngine()
+        let store = TermexShortcutRequestStore()
+        let feedback = ShortcutFeedbackCenter.shared
+        feedback.dismiss()
+        let delivery = ShortcutSnippetDelivery(
+            viewModel: TerminalSessionViewModel(engine: engine),
+            modelContext: context,
+            run: { _ in XCTFail("an outdated request was sent") },
+            fetchSnippets: { _, _ in
+                XCTFail("an outdated request read the store")
+                return []
+            }
+        )
+
+        let expired = ShortcutRequestEnvelope(
+            request: .runSnippet(serverID: engine.server.id, snippetID: UUID()),
+            createdAt: Date(timeIntervalSinceNow: -TermexShortcutRequestStore.requestExpiry - 1)
+        )
+        store.activate(expired)
+        defer { _ = store.discardActive(requestID: expired.id) }
+        await delivery.deliver()
+
+        let older = try activateShortcut(.runSnippet(serverID: engine.server.id, snippetID: UUID()))
+        defer { _ = store.discardActive(requestID: older.id) }
+        store.request(.openServer(serverID: UUID()))
+        defer { _ = store.consumePending() }
+        await delivery.deliver()
+
+        // The expiry watcher and the newer request report these, not the terminal.
+        XCTAssertNil(feedback.current)
+        engine.disconnect()
+    }
+
+    /// Queues a shortcut request and hands it to its terminal, as the root view does.
+    private func activateShortcut(_ request: PendingShortcutRequest) throws -> ShortcutRequestEnvelope {
+        let store = TermexShortcutRequestStore()
+        store.request(request)
+        guard case .request(let envelope) = store.consumePending() else {
+            throw CocoaError(.coderValueNotFound)
+        }
+        store.activate(envelope)
+        return envelope
+    }
+
     func testTypedPasswordStaysWithItsHostWhenTheServerIsEdited() async throws {
         let (engine, _, driver, context) = try makeSSHEngine()
         driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
