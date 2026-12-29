@@ -83,14 +83,32 @@ final class TranscriptSearchTests: XCTestCase {
         var index = TranscriptSearchIndex(query: "needle")
         let first = "a needle\nb needle\n"
         _ = try index.update(with: snapshot(first), isCancelled: { false })
-        let next = TranscriptSnapshot(
-            chunks: [Data("c needle\n".utf8)], startOffset: first.utf8.count, historyStart: "a needle\n".utf8.count
-        )
+        let next = snapshot("b needle\nc needle\n", start: "a needle\n".utf8.count)
         XCTAssertEqual(try index.update(with: next, isCancelled: { false }).matches.map(\.preview), ["b needle", "c needle"])
 
         // Everything read so far, and output never read, has been trimmed.
         let later = TranscriptSnapshot(chunks: [Data("d needle\n".utf8)], startOffset: 10_000)
         XCTAssertEqual(try index.update(with: later, isCancelled: { false }).matches.map(\.preview), ["d needle"])
+    }
+
+    func testRefreshKeepsMatchesInTrimmedLineSuffixes() throws {
+        let prefix = "discard this prefix "
+        let complete = prefix + "\u{1B}[31mﬁ café\u{1B}[0m\r\nAnother CAFÉ\n"
+        let unfinished = "discard this too café"
+        let all = complete + unfinished
+        var index = TranscriptSearchIndex(query: "CAFE")
+        let initial = try index.update(with: snapshot(all))
+        XCTAssertEqual(initial.matches.count, 3)
+
+        for start in [prefix.utf8.count, complete.utf8.count + "discard this too ".utf8.count] {
+            let retained = String(decoding: all.utf8.dropFirst(start), as: UTF8.self)
+            let trimmed = snapshot(retained, start: start)
+            var fresh = TranscriptSearchIndex(query: "CAFE")
+            let expected = try fresh.update(with: trimmed)
+            let refreshed = try index.update(with: trimmed)
+            XCTAssertEqual(refreshed, expected)
+            XCTAssertEqual(refreshed.matches.first?.offset, start)
+        }
     }
 
     func testOnlyTheNewestMatchesArePublishedWithACountOfTheRest() throws {
@@ -120,23 +138,19 @@ final class TranscriptSearchTests: XCTestCase {
         XCTAssertLessThanOrEqual(storedCount, 2 * limit)
     }
 
-    func testOlderMatchesAreCountedExactlyWhereverTheHistoryIsCut() {
-        // Distances of one, two and three bytes, on both sides of each size step.
-        let distances = [1, 2, 127, 128, 129, 16_383, 16_384, 16_385, 65_536, 2_097_151, 2_097_152]
-        var offsets = [40]
-        for distance in distances + distances.reversed() { offsets.append(offsets[offsets.count - 1] + distance) }
+    func testSnapshotExtendsAnAppendAndReplaysAfterATrim() {
+        var buffer = TranscriptBuffer(maxBytes: 64, trimSlackBytes: 16)
+        buffer.append(Data(repeating: 97, count: 40))
+        buffer.append(Data("needle".utf8))
+        let append = buffer.searchSnapshot(indexedThrough: 40, indexedHistoryStart: 0)
+        XCTAssertEqual(append.chunks, [Data("needle".utf8)])
+        XCTAssertEqual(append.startOffset, 40)
 
-        for cut in offsets.flatMap({ [$0 - 1, $0, $0 + 1] }) {
-            var older = TranscriptOlderMatches()
-            offsets.forEach { older.append($0) }
-            older.removeAll(before: cut)
-            XCTAssertEqual(older.count, offsets.filter { $0 >= cut }.count, "cut at \(cut)")
-
-            // What is left can still be added to and cut again.
-            older.append(offsets[offsets.count - 1] + 300)
-            older.removeAll(before: offsets[offsets.count - 1] + 1)
-            XCTAssertEqual(older.count, 1, "cut at \(cut)")
-        }
+        buffer.append(Data(repeating: 98, count: 24))
+        XCTAssertGreaterThan(buffer.droppedBytes, 0)
+        let trim = buffer.searchSnapshot(indexedThrough: 46, indexedHistoryStart: 0)
+        XCTAssertEqual(trim.startOffset, buffer.droppedBytes)
+        XCTAssertEqual(trim.chunks.reduce(into: Data(), { $0.append($1) }), buffer.flattenedData())
     }
 
     func testRefreshesFindTheSameAsReadingAllLinesAfresh() throws {
@@ -148,9 +162,11 @@ final class TranscriptSearchTests: XCTestCase {
         var end = 0
         var historyStart = 0
         var sawOlderMatches = false
+        var allOutput = Data()
 
         for round in 0..<60 {
             let start = end
+            let previousHistoryStart = historyStart
             if round % 3 == 2 {
                 // Any byte up to the unfinished line, not only the start of a line; once, everything before it.
                 let newestCut = lines[lines.count - 1].offset
@@ -167,11 +183,19 @@ final class TranscriptSearchTests: XCTestCase {
                 lines[lines.count - 1].text += text
                 if isFinished { lines.append((end, "")) }
             }
+            let newBytes = Data(output.utf8)
+            allOutput.append(newBytes)
+            let snapshotStart = historyStart == previousHistoryStart ? start : historyStart
+            let snapshotBytes = historyStart == previousHistoryStart ? newBytes : Data(allOutput.dropFirst(historyStart))
             let results = try index.update(
-                with: TranscriptSnapshot(chunks: [Data(output.utf8)], startOffset: start, historyStart: historyStart),
+                with: TranscriptSnapshot(chunks: [snapshotBytes], startOffset: snapshotStart, historyStart: historyStart),
                 isCancelled: { false }
             )
-            let expected = lines.filter { $0.offset >= historyStart && $0.text.contains("hit") }
+            let expected: [(offset: Int, text: String)] = lines.compactMap { line in
+                let offset = max(line.offset, historyStart)
+                let text = String(line.text.dropFirst(offset - line.offset))
+                return text.contains("hit") ? (offset, text) : nil
+            }
             XCTAssertEqual(results.matches.map(\.offset), expected.suffix(limit).map(\.offset), "round \(round)")
             XCTAssertEqual(results.matches.map(\.preview), expected.suffix(limit).map(\.text), "round \(round)")
             XCTAssertEqual(results.olderMatchCount, max(0, expected.count - limit), "round \(round)")

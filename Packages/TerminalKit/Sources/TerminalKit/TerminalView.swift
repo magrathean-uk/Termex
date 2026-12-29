@@ -146,6 +146,8 @@ public final class TerminalController {
     /// Transcript end offset covered by the published results, 0 before the first ones.
     @ObservationIgnored
     private var indexedThroughOffset = 0
+    @ObservationIgnored
+    private var indexedHistoryStart: Int?
     /// Longest a live-output refresh waits, regardless of how much output keeps arriving.
     @ObservationIgnored
     private let searchRefreshInterval: TimeInterval = 0.5
@@ -467,12 +469,16 @@ public final class TerminalController {
             }
             guard !Task.isCancelled, let self, token == self.searchToken, let searcher = self.searcher else { return }
             // Bounded (at most the history limit) and copy-on-write; splitting, folding and matching
-            // happen off the main actor. After the first pass it holds only what is new.
-            let snapshot = self.transcript.snapshot(from: self.indexedThroughOffset)
+            // happen off the main actor. Appends hold only what is new until the history is trimmed.
+            let snapshot = self.transcript.searchSnapshot(
+                indexedThrough: self.indexedThroughOffset,
+                indexedHistoryStart: self.indexedHistoryStart
+            )
             // Output may arrive while the searcher runs. Only count bytes in this snapshot.
             let snapshotEnd = self.transcript.endOffset
             guard let results = try? await searcher.update(with: snapshot),
                   !Task.isCancelled, token == self.searchToken else { return }
+            self.indexedHistoryStart = snapshot.historyStart
             self.publishSearchResults(results, indexedThrough: snapshotEnd)
         }
     }
@@ -577,6 +583,7 @@ public final class TerminalController {
         searchToken += 1
         searcher = nil
         indexedThroughOffset = 0
+        indexedHistoryStart = nil
         searchState = .idle
         currentSearchResults = []
         olderSearchMatchCount = 0

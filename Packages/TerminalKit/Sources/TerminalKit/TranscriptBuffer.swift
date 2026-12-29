@@ -32,11 +32,13 @@ struct TranscriptBuffer {
     /// Absolute offset just past the newest byte.
     var endOffset: Int { droppedBytes + byteCount }
 
-    /// A cheap copy-on-write copy for background work, of the chunks that hold anything past `offset`.
-    func snapshot(from offset: Int) -> TranscriptSnapshot {
+    /// Shares the retained chunks with the search actor. A trim can change the first line, so
+    /// that pass needs all the retained bytes, including ones the previous pass saw.
+    func searchSnapshot(indexedThrough offset: Int, indexedHistoryStart: Int?) -> TranscriptSnapshot {
+        let resumeAt = indexedHistoryStart == droppedBytes ? offset : droppedBytes
         var first = chunks.endIndex
         var firstOffset = endOffset
-        while first > startIndex, firstOffset > offset {
+        while first > startIndex, firstOffset > resumeAt {
             first -= 1
             firstOffset -= chunks[first].count
         }
