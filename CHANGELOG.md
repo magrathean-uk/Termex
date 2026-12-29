@@ -160,7 +160,8 @@ release metadata, not here.
 - A new folder is created only in the folder where you confirmed it. If you open another folder while Termex refreshes a
   cached one, New Folder, Rename, Delete and Mode are cancelled with a message.
 - Uploads from the terminal show the server and the folder first. In a persistent tmux session they go to the folder of
-  the current pane.
+  the current pane. Termex says when the chosen files cannot be read from their provider, and a new choice or leaving the
+  terminal drops an earlier one that still waits for its folder.
 - Replacing a downloaded folder no longer mixes old and new files when it is interrupted. Transfers lists unfinished and
   failed transfers of servers that are not connected.
 
