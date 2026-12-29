@@ -99,21 +99,27 @@ final class TerminalThemeTests: XCTestCase {
         XCTAssertEqual(AppSettingsDefaultsStore.live.load().terminalColorScheme, .whiteOnBlack)
     }
 
-    func testThemeTestsLeaveTheSettingsAsTheyWere() {
+    /// Runs the tests that write the way XCTest runs them, each between a `setUp` and a `tearDown` of its own.
+    func testThemeTestsLeaveTheSettingsAsTheyWere() async throws {
         for stored in [nil, "paper", "unknown-theme"] {
             for writesFirst in [true, false] {
                 // What is selected and what is stored can differ.
                 AppSettings.shared.terminalColorScheme = .ocean
                 SavedTheme.store(stored)
-                let before = SavedTheme()
 
-                if writesFirst { testSavingThemeWritesRawValueToDefaults() }
-                testUnknownThemeRawValueFallsBackToWhiteOnBlack()
-                if !writesFirst { testSavingThemeWritesRawValueToDefaults() }
-                before.restore()
+                for writes in [writesFirst, !writesFirst] {
+                    let other = TerminalThemeTests(selector: #selector(testThemePackHasTenCuratedThemes))
+                    try await other.setUp()
+                    if writes {
+                        other.testSavingThemeWritesRawValueToDefaults()
+                    } else {
+                        other.testUnknownThemeRawValueFallsBackToWhiteOnBlack()
+                    }
+                    try await other.tearDown()
 
-                XCTAssertEqual(AppSettings.shared.terminalColorScheme, .ocean)
-                XCTAssertEqual(UserDefaults.standard.string(forKey: SavedTheme.key), stored)
+                    XCTAssertEqual(AppSettings.shared.terminalColorScheme, .ocean)
+                    XCTAssertEqual(UserDefaults.standard.string(forKey: SavedTheme.key), stored)
+                }
             }
         }
     }
