@@ -19,7 +19,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModeManager.self) private var appModeManager
 
-    @Query(sort: \ServerProfile.name) private var servers: [ServerProfile]
+    @Query(sort: ShortcutRecords.serverOrder) private var servers: [ServerProfile]
     @Query(sort: \KeyRecord.name) private var keys: [KeyRecord]
     @Query(sort: \Workplace.name) private var workplaces: [Workplace]
     private var sessionStore: SessionStore = .shared
@@ -1176,7 +1176,8 @@ struct RootView: View {
         }
 
         let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate { $0.id == serverID }
+            predicate: #Predicate { $0.id == serverID },
+            sortBy: ShortcutRecords.serverOrder
         )
         let fetched = try? modelContext.fetch(descriptor).first
         if fetched != nil {
@@ -1231,15 +1232,14 @@ struct RootView: View {
                     pendingAutoOpenTask = nil
                     if let envelope {
                         pendingShortcut = nil
-                        // Another window may have taken a newer request, which now decides what opens.
-                        if TermexShortcutRequestStore().isSuperseded(envelope) {
+                        // Before navigating, so that the target terminal finds a snippet. Another window may have
+                        // taken a newer request, which now decides what opens.
+                        if !TermexShortcutRequestStore().handOver(envelope) {
                             shortcutExpiryTask?.cancel()
                             feedback.dismiss(requestID: envelope.id)
                             return
                         }
                         if envelope.request.snippetID != nil {
-                            // Hand over before navigating so the target terminal finds it.
-                            TermexShortcutRequestStore().activate(envelope)
                             feedback.show(.progress, "Opening \(resolved.displayName)…", requestID: envelope.id)
                         } else {
                             shortcutExpiryTask?.cancel()
@@ -1466,7 +1466,8 @@ private struct ServerRouteView: View {
         guard server == nil else { return }
 
         let descriptor = FetchDescriptor<ServerProfile>(
-            predicate: #Predicate { $0.id == serverID }
+            predicate: #Predicate { $0.id == serverID },
+            sortBy: ShortcutRecords.serverOrder
         )
 
         for attempt in 0 ..< 20 {

@@ -70,10 +70,11 @@ struct TermexShortcutRequestStore {
     @discardableResult
     func request(_ request: PendingShortcutRequest, now: Date = Date()) -> ShortcutRequestEnvelope {
         let envelope = ShortcutRequestEnvelope(request: request, createdAt: now)
+        // First, because a window can take the request as soon as it is stored.
+        defaults.set(envelope.id.uuidString, forKey: Self.latestRequestIDKey)
         if let data = try? JSONEncoder().encode(envelope) {
             defaults.set(data, forKey: Self.pendingRequestKey)
         }
-        defaults.set(envelope.id.uuidString, forKey: Self.latestRequestIDKey)
         defaults.removeObject(forKey: Self.activeRequestKey)
         return envelope
     }
@@ -99,6 +100,13 @@ struct TermexShortcutRequestStore {
         // A request that an earlier version stored has no record here.
         guard let latest = defaults.string(forKey: Self.latestRequestIDKey) else { return false }
         return latest != envelope.id.uuidString
+    }
+
+    /// Called once the server of a request has been found. False when a newer request decides what opens.
+    func handOver(_ envelope: ShortcutRequestEnvelope) -> Bool {
+        guard !isSuperseded(envelope) else { return false }
+        activate(envelope)
+        return true
     }
 
     /// Hands a snippet request over to the terminal of its target server, unless a newer request was made.

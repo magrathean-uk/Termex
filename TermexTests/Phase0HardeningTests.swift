@@ -89,6 +89,26 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertNil(store.activeEnvelope(), "the newer request was delivered")
     }
 
+    func testOnlyTheNewestRequestIsHandedOver() {
+        let store = makeShortcutStore()
+        let server = UUID()
+        store.requestOpen(serverID: UUID())
+        guard case .request(let older) = store.consumePending() else { return XCTFail("expected request") }
+        store.request(.runSnippet(serverID: server, snippetID: UUID()))
+        XCTAssertFalse(store.handOver(older), "an older request would open its server over the newer one")
+        guard case .request(let newer) = store.consumePending() else { return XCTFail("expected request") }
+        XCTAssertFalse(store.handOver(older), "the newer request is on its way in another window")
+
+        XCTAssertTrue(store.handOver(newer))
+        XCTAssertFalse(store.handOver(older))
+        XCTAssertNotNil(store.claim(requestID: newer.id, serverID: server))
+
+        store.requestOpen(serverID: server)
+        guard case .request(let open) = store.consumePending() else { return XCTFail("expected request") }
+        XCTAssertTrue(store.handOver(open))
+        XCTAssertNil(store.activeEnvelope(), "only a snippet waits for a terminal")
+    }
+
     @MainActor
     func testRepeatedProgressOfOneRequestIsPublishedOnce() {
         let center = ShortcutFeedbackCenter()

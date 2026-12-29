@@ -69,6 +69,22 @@ final class TermexShortcutEntityTests: XCTestCase {
         }
     }
 
+    /// Copies that share a name and a date must not be left to the order of the store.
+    func testOrderDecidesBetweenCopiesThatDifferOnlyInTheirContent() {
+        let id = UUID()
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        let servers = [("b.example.com", 22, "root"), ("a.example.com", 22, "root"), ("a.example.com", 22, "ada"), ("a.example.com", 21, "ada")]
+            .map { ServerProfile(id: id, name: "Web", hostname: $0.0, port: $0.1, username: $0.2) }
+        let snippets = ["uptime", "date"].map { Snippet(id: id, name: "Check", command: $0, createdAt: date) }
+        for shuffled in [servers, servers.reversed(), servers.shuffled()] {
+            let first = shuffled.sorted(using: ShortcutRecords.serverOrder).first
+            XCTAssertEqual(first.map { "\($0.username)@\($0.hostname):\($0.port)" }, "ada@a.example.com:21")
+        }
+        for shuffled in [snippets, snippets.reversed()] {
+            XCTAssertEqual(shuffled.sorted(using: ShortcutRecords.snippetOrder).first?.command, "date")
+        }
+    }
+
     func testOnlyRequestedRecordsBecomeEntities() {
         struct Record: Identifiable {
             let id: UUID

@@ -2,14 +2,20 @@ import AppIntents
 import SwiftData
 
 /// The saved records as Siri and Shortcuts see them. Sync can leave several rows with one identifier.
-/// The first in this order counts everywhere, so what is offered is also what opens or runs.
+/// The first in this order counts everywhere, so what is offered is also what opens or runs. Copies can
+/// share a name, so the order goes on until they differ in nothing that is shown or sent.
 enum ShortcutRecords {
     static var serverOrder: [SortDescriptor<ServerProfile>] {
-        [SortDescriptor(\.name)]
+        [
+            SortDescriptor(\.name), SortDescriptor(\.hostname), SortDescriptor(\.username), SortDescriptor(\.port)
+        ]
     }
 
     static var snippetOrder: [SortDescriptor<Snippet>] {
-        [SortDescriptor(\.sortOrderValue), SortDescriptor(\.createdAt, order: .reverse)]
+        [
+            SortDescriptor(\.sortOrderValue), SortDescriptor(\.createdAt, order: .reverse),
+            SortDescriptor(\.name), SortDescriptor(\.command)
+        ]
     }
 
     /// One entity for each identifier, in the order of the records. With `ids`, only for those.
