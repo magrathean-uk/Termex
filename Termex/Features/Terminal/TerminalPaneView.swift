@@ -15,6 +15,11 @@ struct TerminalPaneView: View {
         SessionStore.shared.existingViewModel(for: server.id)
     }
 
+    private var ownedController: TerminalController? {
+        guard SessionStore.shared.ownerScene(of: server.id) == sceneID else { return nil }
+        return viewModel?.terminalController
+    }
+
     let server: ServerProfile
     /// False for a pane behind the one in front.
     let isShown: Bool
@@ -40,14 +45,18 @@ struct TerminalPaneView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let controller = viewModel?.terminalController {
+                if ownedController != nil || onAddToWorkplace != nil {
                     Menu {
-                        Button("Clear Screen", systemImage: "rectangle.dashed") { controller.clearScreen() }
-                        Button("Clear Scrollback", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                            controller.clearScrollback()
-                        }
-                        Button("Reset Terminal", systemImage: "arrow.counterclockwise.circle") {
-                            controller.resetTerminal()
+                        if ownedController != nil {
+                            Button("Clear Screen", systemImage: "rectangle.dashed") {
+                                ownedController?.clearScreen()
+                            }
+                            Button("Clear Scrollback", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                                ownedController?.clearScrollback()
+                            }
+                            Button("Reset Terminal", systemImage: "arrow.counterclockwise.circle") {
+                                ownedController?.resetTerminal()
+                            }
                         }
                         if let onAddToWorkplace {
                             Section {

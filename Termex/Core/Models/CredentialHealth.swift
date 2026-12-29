@@ -422,8 +422,15 @@ enum CertificateLinks {
 struct StagedSecrets {
     private struct Entry {
         var id: String
-        var isNew: Bool
         var previous: Data?
+    }
+
+    private struct UnreadableSecret: LocalizedError {
+        let cause: SecretUnavailability
+
+        var errorDescription: String? {
+            cause.message(for: "The existing credential") + "."
+        }
     }
 
     private let secureStore: SecureStoreAdapter
@@ -435,18 +442,25 @@ struct StagedSecrets {
 
     mutating func save(_ id: String, _ data: Data) throws {
         if !entries.contains(where: { $0.id == id }) {
-            let isNew = secureStore.presenceStatus(id) == .missing
-            entries.append(Entry(id: id, isNew: isNew, previous: isNew ? nil : secureStore.read(id)))
+            let previous: Data?
+            switch secureStore.lookUp(id) {
+            case .found(let value): previous = value
+            case .missing: previous = nil
+            case .unavailable(let cause): throw UnreadableSecret(cause: cause)
+            }
+            try secureStore.save(id, data)
+            entries.append(Entry(id: id, previous: previous))
+        } else {
+            try secureStore.save(id, data)
         }
-        try secureStore.save(id, data)
     }
 
     mutating func rollback() {
         for entry in entries.reversed() {
-            if entry.isNew {
-                secureStore.delete(entry.id)
-            } else if let previous = entry.previous {
+            if let previous = entry.previous {
                 try? secureStore.save(entry.id, previous)
+            } else {
+                secureStore.delete(entry.id)
             }
         }
         entries.removeAll()

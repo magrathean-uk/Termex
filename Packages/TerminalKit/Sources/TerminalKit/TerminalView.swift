@@ -705,7 +705,9 @@ public final class TerminalController {
     }
 
     private func feedLocalControl(_ bytes: [UInt8]) {
-        forwardToEmulator(bytes: bytes[bytes.startIndex...])
+        // Local controls are complete ASCII sequences. The remote stream may still
+        // owe continuation bytes for a character that started before this action.
+        show(bytes)
     }
 
     private func feedToEmulatorOnly(_ bytes: [UInt8]) {
@@ -728,7 +730,7 @@ public final class TerminalController {
         rendererStatus = rendererTracker.status
         resetSearch()
         // Release the outgoing view's display link (it retains the view) before dropping it.
-        terminalView?.finalizeRendering()
+        surfaceLifecycle.detach()
         terminalView?.removeFromSuperview()
         terminalView = nil
         osc7ReportBase += osc7Parser.reportCount

@@ -624,7 +624,7 @@ struct NativeCoreAvailability: Equatable, Sendable {
 }
 
 extension ConnectionTransport {
-    func unavailableReason(in availability: NativeCoreAvailability = .current) -> String? {
+    func unavailableReason() -> String? {
         switch self {
         case .ssh, .local:
             return nil
@@ -634,17 +634,14 @@ extension ConnectionTransport {
         }
     }
 
-    func isSelectable(in availability: NativeCoreAvailability = .current) -> Bool {
-        unavailableReason(in: availability) == nil
+    func isSelectable() -> Bool {
+        unavailableReason() == nil
     }
 
     /// The transports to offer for a server. One that cannot work is listed only when the server
     /// is already saved with it, so that its form shows what is set.
-    static func offered(
-        savedTransport: ConnectionTransport?,
-        in availability: NativeCoreAvailability = .current
-    ) -> [ConnectionTransport] {
-        allCases.filter { $0 == savedTransport || $0.isSelectable(in: availability) }
+    static func offered(savedTransport: ConnectionTransport?) -> [ConnectionTransport] {
+        allCases.filter { $0 == savedTransport || $0.isSelectable() }
     }
 }
 
@@ -858,7 +855,7 @@ final class RemoteFileEditorViewModel: Identifiable {
     @ObservationIgnored var textEditedAt = Date.distantPast
 
     private var generation = 0
-    private var copiedText: String?
+    private var copiedContents: Data?
 
     init(draft: RemoteEditDraft, backend: any RemoteFileEditorBackend) {
         self.draft = draft
@@ -886,9 +883,12 @@ final class RemoteFileEditorViewModel: Identifiable {
 
     var hasUnsavedChanges: Bool {
         guard isEditable else { return false }
-        if let copiedText, copiedText == text { return false }
-        guard text.utf8.count == draft.contents.count else { return true }
-        return Data(text.utf8) != draft.contents
+        let bytes = text.utf8
+        let count = bytes.count
+        if let copiedContents, count == copiedContents.count, bytes.elementsEqual(copiedContents) {
+            return false
+        }
+        return count != draft.contents.count || !bytes.elementsEqual(draft.contents)
     }
 
     /// Invalidates in-flight loads and saves. Call when the sheet goes away.
@@ -916,7 +916,7 @@ final class RemoteFileEditorViewModel: Identifiable {
             draft.contents = loaded.contents
             draft.originalHash = hash
             text = decoded
-            copiedText = nil
+            copiedContents = nil
             state = .loaded
         } catch {
             guard token == generation else { return }
@@ -985,7 +985,7 @@ final class RemoteFileEditorViewModel: Identifiable {
             guard token == generation else { return false }
             draft.contents = contents
             draft.originalHash = hash
-            copiedText = nil
+            copiedContents = nil
             state = .loaded
             return true
         } catch {
@@ -1006,7 +1006,6 @@ final class RemoteFileEditorViewModel: Identifiable {
         state = .saving
         errorMessage = nil
         let contents = Data(text.utf8)
-        let savedText = text
         do {
             var chosen: String?
             for index in 1...100 {
@@ -1022,7 +1021,7 @@ final class RemoteFileEditorViewModel: Identifiable {
             }
             guard let path = chosen else { throw EditorError.noFreeCopyName }
             guard token == generation else { return nil }
-            copiedText = savedText
+            copiedContents = contents
             copyNotice = "Saved a copy as \(path)."
             state = previous
             return path

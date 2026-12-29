@@ -49,6 +49,7 @@ struct KeyGenerationView: View {
                     Toggle("Require Face ID or passcode", isOn: $requireUserPresence)
                 }
             }
+            .disabled(isSaved)
 
             Section {
                 Text("Type: \(keyStorageMode.label)")

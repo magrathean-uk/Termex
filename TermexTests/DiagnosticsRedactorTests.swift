@@ -466,9 +466,16 @@ final class DiagnosticsRedactorTests: XCTestCase {
     func testLogIsCutAtTheStartOfALine() {
         let log = Data("first é line\nsecond\nthird\n".utf8)
         XCTAssertEqual(Log.newestLines(of: log, limit: 100), log)
+        XCTAssertEqual(Log.newestLines(of: log, limit: 12), Data("third\n".utf8))
+        XCTAssertEqual(Log.newestLines(of: log, limit: 13), Data("second\nthird\n".utf8))
         for limit in 14..<log.count {
             XCTAssertEqual(String(decoding: Log.newestLines(of: log, limit: limit), as: UTF8.self), "second\nthird\n")
         }
+
+        let finalLine = Data("éclair\n".utf8)
+        let withLongFinalLine = Data("earlier\n".utf8) + finalLine
+        XCTAssertEqual(Log.newestLines(of: withLongFinalLine, limit: finalLine.count), finalLine)
+        XCTAssertEqual(Log.newestLines(of: withLongFinalLine, limit: finalLine.count - 1), Data())
     }
 
     // MARK: - Archive

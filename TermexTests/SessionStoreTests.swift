@@ -859,19 +859,23 @@ final class KeyUnlockCacheBackgroundTests: XCTestCase {
         XCTAssertTrue(cleared)
     }
 
-    func testBackgroundDropsExpiredPassphrasesOfATimedLifetime() async {
+    func testBackgroundDropsExpiredPassphrasesOfATimedLifetime() {
         let original = AppSettings.shared.passphraseLifetime
         defer { AppSettings.shared.passphraseLifetime = original }
         AppSettings.shared.passphraseLifetime = .fiveMinutes
         let center = NotificationCenter()
         let cache = KeyUnlockCache(notificationCenter: center)
-        cache.storePassphrase("synthetic", for: "expired", at: Date(timeIntervalSinceNow: -600))
-        cache.storePassphrase("synthetic", for: "recent")
+        defer { cache.clearAll() }
+        let now = Date()
+        cache.storePassphrase("synthetic", for: "expired", at: now.addingTimeInterval(-360))
+        cache.storePassphrase("synthetic", for: "recent", at: now.addingTimeInterval(-120))
+        XCTAssertEqual(Set(cache.passphrasesByID.keys), ["expired", "recent"])
+        XCTAssertEqual(cache.unlockedIDs, ["expired", "recent"])
 
         center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
 
-        let pruned = await eventually { Array(cache.passphrasesByID.keys) == ["recent"] }
-        XCTAssertTrue(pruned)
+        XCTAssertEqual(Set(cache.passphrasesByID.keys), ["recent"])
+        XCTAssertEqual(cache.unlockedIDs, ["recent"])
     }
 }
 

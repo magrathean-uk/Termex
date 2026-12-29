@@ -1212,7 +1212,8 @@ struct RootView: View {
         pendingAutoOpenTask = Task { @MainActor in
             let feedback = ShortcutFeedbackCenter.shared
             for attempt in 0 ..< 20 {
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, pendingAutoOpenServerID == serverID,
+                      pendingShortcut?.id == envelope?.id else { return }
                 if sensitiveContentIsBlocked {
                     pendingAutoOpenTask = nil
                     if let envelope {
@@ -1220,10 +1221,6 @@ struct RootView: View {
                     }
                     return
                 }
-                // Superseded or expired while waiting: stop quietly, the newer
-                // request or the expiry watcher reports.
-                if let envelope, pendingShortcut?.id != envelope.id { return }
-
                 let resolved = servers.first(where: { $0.id == serverID }) ?? resolvedServer(for: serverID)
                 if let resolved {
                     Log.sessionDebug("root preparing pending auto-open server id=\(serverID.uuidString) attempt=\(attempt)")
@@ -1259,11 +1256,17 @@ struct RootView: View {
                     return
                 }
 
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                } catch {
+                    return
+                }
             }
             // The lookup that replaced this one owns the task and the request now.
             guard !Task.isCancelled else { return }
 
+            guard !Task.isCancelled, pendingAutoOpenServerID == serverID,
+                  pendingShortcut?.id == envelope?.id else { return }
             Log.sessionDebug("root timed out waiting to auto-open server id=\(serverID.uuidString)")
             pendingAutoOpenTask = nil
             if let envelope, pendingShortcut?.id == envelope.id {

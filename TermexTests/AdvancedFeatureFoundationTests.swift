@@ -199,25 +199,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(AdvancedCapabilityCatalog.statuses(availability: availability).contains { $0.capability == .securityKeySSH })
     }
 
-    func testConnectionTransportSelectableReflectsNativeCoreAvailability() {
-        let unavailable = NativeCoreAvailability(
-            fidoCTAPAvailable: false,
-            secureEnclaveAvailable: true
-        )
-        XCTAssertTrue(ConnectionTransport.ssh.isSelectable(in: unavailable))
-        XCTAssertTrue(ConnectionTransport.local.isSelectable(in: unavailable))
-        XCTAssertFalse(ConnectionTransport.eternalTerminal.isSelectable(in: unavailable))
+    func testConnectionTransportOffersUnsupportedTransportOnlyForSavedServer() {
+        XCTAssertTrue(ConnectionTransport.ssh.isSelectable())
+        XCTAssertTrue(ConnectionTransport.local.isSelectable())
+        XCTAssertFalse(ConnectionTransport.eternalTerminal.isSelectable())
 
-        let available = NativeCoreAvailability(
-            fidoCTAPAvailable: false,
-            secureEnclaveAvailable: true
-        )
-        XCTAssertFalse(ConnectionTransport.eternalTerminal.isSelectable(in: available))
-
-        XCTAssertEqual(ConnectionTransport.offered(savedTransport: nil, in: available), [.ssh, .local])
-        XCTAssertEqual(ConnectionTransport.offered(savedTransport: .ssh, in: unavailable), [.ssh, .local])
+        XCTAssertEqual(ConnectionTransport.offered(savedTransport: nil), [.ssh, .local])
+        XCTAssertEqual(ConnectionTransport.offered(savedTransport: .ssh), [.ssh, .local])
         XCTAssertEqual(
-            ConnectionTransport.offered(savedTransport: .eternalTerminal, in: available),
+            ConnectionTransport.offered(savedTransport: .eternalTerminal),
             [.ssh, .eternalTerminal, .local]
         )
     }
@@ -1663,6 +1653,30 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(backend.allSavedPaths, ["/etc/app (Termex copy 2).conf"])
         XCTAssertEqual(viewModel.text, "mine")
         XCTAssertFalse(viewModel.hasUnsavedChanges)
+    }
+
+    @MainActor
+    func testRemoteFileEditorKeepsCopiedBaselineByUTF8Bytes() async {
+        let composed = "\u{00E9}"
+        let decomposed = "e\u{0301}"
+        for (copied, edited) in [(composed, decomposed), (decomposed, composed)] {
+            let backend = RecordingRemoteEditorBackend(contents: Data("original".utf8))
+            let viewModel = makeEditor(backend)
+            await viewModel.load()
+            backend.loadHash = "changed"
+            viewModel.text = copied
+            await viewModel.save()
+            XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
+
+            let path = await viewModel.keepACopy()
+            XCTAssertNotNil(path)
+            XCTAssertEqual(backend.savedContents, Data(copied.utf8))
+            XCTAssertFalse(viewModel.hasUnsavedChanges)
+            viewModel.text = edited
+            XCTAssertTrue(viewModel.hasUnsavedChanges)
+            viewModel.text = copied
+            XCTAssertFalse(viewModel.hasUnsavedChanges)
+        }
     }
 
     func testRemoteFileEditorCopyPathNaming() {

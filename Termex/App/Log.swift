@@ -151,9 +151,12 @@ enum Log {
     /// The end of the log, from the start of a line. A cut inside a line would leave text without
     /// its server, and one inside a character leaves bytes that are no text.
     static func newestLines(of data: Data, limit: Int) -> Data {
+        guard limit > 0 else { return Data() }
         guard data.count > limit else { return data }
         let tail = data.suffix(limit)
-        guard let lineEnd = tail.firstIndex(of: UInt8(ascii: "\n")) else { return Data() }
+        let newline = UInt8(ascii: "\n")
+        if data[data.index(before: tail.startIndex)] == newline { return Data(tail) }
+        guard let lineEnd = tail.firstIndex(of: newline) else { return Data() }
         return Data(tail[tail.index(after: lineEnd)...])
     }
 

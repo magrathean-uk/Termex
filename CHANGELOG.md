@@ -84,6 +84,13 @@ release metadata, not here.
 - A keepalive outside 5 to 3600 seconds is refused in Edit Server. An older saved value is kept within that range
   when it is used, and 0 means no keepalive.
 
+- Mirrored diagnostics keep the newest complete lines when the log is trimmed at an exact line boundary.
+- Clearing or resetting the terminal preserves a UTF-8 character arriving in multiple chunks. Clear and Reset
+  in a workspace affect the terminal only from the window that owns it.
+- After saving an editor copy, changes to its exact UTF-8 bytes still count as unsaved edits.
+- A cancelled shortcut no longer interferes with a replacement request. Key generation locks the inputs after
+  saving, and credential repair refuses to replace an existing secret it cannot read.
+
 ### Connections and login
 
 - The host, user and port saved for a server win over an imported SSH config. The config still supplies the port while
