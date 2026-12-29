@@ -54,7 +54,7 @@ enum DemoServer {
     }
 
     /// Maps a remote path (`/home/demo/x`, `~/x`, `x`) onto the sandbox.
-    static func localURL(forRemotePath remotePath: String) throws -> URL {
+    static func localURL(forRemotePath remotePath: String, in rootURL: URL = rootURL) throws -> URL {
         let trimmed = remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let absolute: String
         if trimmed.isEmpty || trimmed == "." || trimmed == "~" {
@@ -134,6 +134,7 @@ enum DemoServerError: LocalizedError, CustomStringConvertible {
     case noSuchFile(String)
     case permissionDenied(String)
     case notEmpty(String)
+    case differentKind(String)
 
     var errorDescription: String? { description }
 
@@ -145,6 +146,8 @@ enum DemoServerError: LocalizedError, CustomStringConvertible {
             return "Permission denied: \(path)"
         case .notEmpty(let path):
             return "Directory not empty: \(path)"
+        case .differentKind(let path):
+            return "“\(path)” is a file in one copy and a folder in the other, so nothing was changed. Retry and choose Rename."
         }
     }
 }
@@ -253,8 +256,16 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
     private let chunkSize = 64 * 1024
     private let chunkDelay: UInt64 = 150_000_000
 
+    private let rootURL: URL
+
     init() {
+        rootURL = DemoServer.rootURL
         DemoServer.prepareSandbox()
+    }
+
+    /// Works on the files that `rootURL` already holds, for tests.
+    init(rootURL: URL) {
+        self.rootURL = rootURL
     }
 
     func homeDirectory() async throws -> String {
@@ -262,12 +273,12 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func remoteExists(_ path: String) async throws -> Bool {
-        fileManager.fileExists(atPath: try DemoServer.localURL(forRemotePath: path).path)
+        fileManager.fileExists(atPath: try localURL(path).path)
     }
 
     func remoteIsDirectory(_ path: String) async throws -> Bool {
         var isDirectory: ObjCBool = false
-        let url = try DemoServer.localURL(forRemotePath: path)
+        let url = try localURL(path)
         guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
             throw DemoServerError.noSuchFile(path)
         }
@@ -275,7 +286,7 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func remoteFileSize(_ path: String) async throws -> UInt64? {
-        let url = try DemoServer.localURL(forRemotePath: path)
+        let url = try localURL(path)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         return try DemoServer.attributes(for: url).size
     }
@@ -288,25 +299,43 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
         overwrite: Bool,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> UploadTransferResult {
-        let finalURL = try DemoServer.localURL(forRemotePath: remoteFinal)
+        let finalURL = try localURL(remoteFinal)
+        let temporaryURL = try localURL(temporaryRemote)
         var isDirectory: ObjCBool = false
-        if fileManager.fileExists(atPath: local.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            if fileManager.fileExists(atPath: finalURL.path) {
-                guard overwrite else { throw SFTPTargetExistsError(path: remoteFinal) }
-                try fileManager.removeItem(at: finalURL)
+        let isFolder = fileManager.fileExists(atPath: local.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        try checkTarget(finalURL, path: remoteFinal, takesFolder: isFolder, overwrite: overwrite)
+
+        if isFolder {
+            // A folder starts over each time, so its staging never outlives the call.
+            discard(temporaryURL)
+            defer { discard(temporaryURL) }
+            try fileManager.createDirectory(at: temporaryURL, withIntermediateDirectories: false)
+            let staged = temporaryURL.appendingPathComponent("upload", isDirectory: true)
+            // Not a link to the folder: the staged files are moved from here.
+            try fileManager.copyItem(at: local.resolvingSymlinksInPath(), to: staged)
+            try Task.checkCancellation()
+            try checkTarget(finalURL, path: remoteFinal, takesFolder: true, overwrite: overwrite)
+            if itemType(finalURL) == nil {
+                try SFTPClient.publishStagedDownload(temporaryLocalURL: staged, localURL: finalURL, overwrite: false)
+            } else {
+                // As on a real server, files are replaced and whatever else is
+                // there stays. The merge happens in a copy, so that a failure
+                // half-way leaves the existing folder as it was.
+                let merged = temporaryURL.appendingPathComponent("merged", isDirectory: true)
+                try fileManager.copyItem(at: finalURL, to: merged)
+                try merge(staged, into: merged, path: remoteFinal)
+                try Task.checkCancellation()
+                try exchange(merged, with: finalURL)
             }
-            try fileManager.copyItem(at: local, to: finalURL)
             progress(1, 1)
             return UploadTransferResult(localHash: "", verification: .toolUnavailable)
         }
 
-        let temporaryURL = try DemoServer.localURL(forRemotePath: temporaryRemote)
         let hash = try await copy(from: local, to: temporaryURL, resumeOffset: resumeOffset, progress: progress)
-        if fileManager.fileExists(atPath: finalURL.path) {
-            guard overwrite else { throw SFTPTargetExistsError(path: remoteFinal) }
-            try fileManager.removeItem(at: finalURL)
-        }
-        try fileManager.moveItem(at: temporaryURL, to: finalURL)
+        try Task.checkCancellation()
+        try checkTarget(finalURL, path: remoteFinal, takesFolder: false, overwrite: overwrite)
+        // One rename, which leaves the existing file in place when it fails.
+        try SFTPClient.publishStagedDownload(temporaryLocalURL: temporaryURL, localURL: finalURL, overwrite: overwrite)
         return UploadTransferResult(localHash: hash, verification: .verified)
     }
 
@@ -317,7 +346,7 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
         resumeOffset: UInt64,
         progress: @Sendable (UInt64, UInt64) -> Void
     ) async throws -> String {
-        let source = try DemoServer.localURL(forRemotePath: remote)
+        let source = try localURL(remote)
         guard fileManager.fileExists(atPath: source.path) else {
             throw DemoServerError.noSuchFile(remote)
         }
@@ -338,20 +367,82 @@ final class DemoTransferBackend: TransferBackend, @unchecked Sendable {
     }
 
     func verify(remotePath: String, expectedLocalHex: String) async throws -> IntegrityVerifier.Outcome {
-        let remoteHash = try DemoServer.sha256Hex(ofFileAt: try DemoServer.localURL(forRemotePath: remotePath))
+        let remoteHash = try DemoServer.sha256Hex(ofFileAt: try localURL(remotePath))
         return remoteHash == expectedLocalHex ? .verified : .mismatch(local: expectedLocalHex, remote: remoteHash)
     }
 
     func removeRemoteTemporary(_ path: String) async {
-        guard let url = try? DemoServer.localURL(forRemotePath: path) else { return }
-        try? fileManager.removeItem(at: url)
+        guard let url = try? localURL(path) else { return }
+        discard(url)
     }
 
     func close() async {}
 
+    private func localURL(_ remotePath: String) throws -> URL {
+        try DemoServer.localURL(forRemotePath: remotePath, in: rootURL)
+    }
+
+    /// Whether an upload may go to `url`. Changes nothing.
+    private func checkTarget(_ url: URL, path: String, takesFolder: Bool, overwrite: Bool) throws {
+        guard let existing = itemType(url) else { return }
+        guard overwrite else { throw SFTPTargetExistsError(path: path) }
+        guard (existing == .typeDirectory) == takesFolder else { throw DemoServerError.differentKind(path) }
+    }
+
+    /// The type of the item itself, also for a link; nil when nothing is there.
+    private func itemType(_ url: URL) -> FileAttributeType? {
+        try? fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+    }
+
+    /// Moves what `staged` holds into `folder`, in place of files with the same name.
+    private func merge(_ staged: URL, into folder: URL, path: String) throws {
+        for name in try fileManager.contentsOfDirectory(atPath: staged.path) {
+            let item = staged.appendingPathComponent(name)
+            let target = folder.appendingPathComponent(name)
+            let isFolder = itemType(item) == .typeDirectory
+            try checkTarget(target, path: path + "/" + name, takesFolder: isFolder, overwrite: true)
+            if isFolder, itemType(target) != nil {
+                try merge(item, into: target, path: path + "/" + name)
+            } else {
+                try SFTPClient.publishStagedDownload(temporaryLocalURL: item, localURL: target, overwrite: true)
+            }
+        }
+    }
+
+    /// Swaps two folders in one step, so that neither is ever missing.
+    private func exchange(_ first: URL, with second: URL) throws {
+        let result = first.withUnsafeFileSystemRepresentation { first in
+            second.withUnsafeFileSystemRepresentation { second in
+                guard let first, let second else {
+                    errno = EINVAL
+                    return Int32(-1)
+                }
+                return renamex_np(first, second, UInt32(RENAME_SWAP))
+            }
+        }
+        guard result == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: second.path])
+        }
+    }
+
+    /// Removes staging, also when it holds folders that `chmod` made read-only.
+    private func discard(_ url: URL) {
+        guard itemType(url) != nil, (try? fileManager.removeItem(at: url)) == nil else { return }
+        unlockFolders(in: url)
+        try? fileManager.removeItem(at: url)
+    }
+
+    private func unlockFolders(in url: URL) {
+        guard itemType(url) == .typeDirectory else { return }
+        try? fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: url.path)
+        for name in (try? fileManager.contentsOfDirectory(atPath: url.path)) ?? [] {
+            unlockFolders(in: url.appendingPathComponent(name))
+        }
+    }
+
     private func isSandboxDirectory(_ path: String) throws -> Bool {
         var isDirectory: ObjCBool = false
-        let url = try DemoServer.localURL(forRemotePath: path)
+        let url = try localURL(path)
         return fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
