@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SSHCore
 import SwiftData
@@ -582,6 +583,56 @@ final class CertificateLinkTests: XCTestCase {
         XCTAssertEqual(keys.matching.map(\.certificateIDs), [[certificate.id], [certificate.id]])
         XCTAssertTrue(keys.other.certificateIDs.isEmpty)
         XCTAssertFalse(try repair().didMutate)
+    }
+
+    func testManyCertificatesReadEachFingerprintOnceAndLinkAsBefore() throws {
+        // The certificate of the fixture with another key inside. Parsing does not check the signature.
+        let line = try XCTUnwrap(OpenSSHPublicKeyParser.parse(publicKey))
+        let certificateLine = try XCTUnwrap(OpenSSHPublicKeyParser.parse(certificateText))
+        func certificate(_ name: String, for raw: Data) throws -> CertificateRecord {
+            var data = certificateLine.data
+            data.replaceSubrange(try XCTUnwrap(data.range(of: line.data.suffix(32))), with: raw)
+            return CertificateRecord(name: name, certType: certificateLine.type, publicKeyData: data)
+        }
+        let rawKeys = (0..<3).map { _ in Curve25519.Signing.PrivateKey().publicKey.rawRepresentation }
+        let publicKeys = rawKeys.map { line.data.dropLast(32) + $0 }
+        let firstText = "SHA256:" + OpenSSHPublicKeyParser.fingerprint(for: publicKeys[0]).dropLast()
+        let earlierLink = UUID()
+        let keys = [
+            KeyRecord(name: "A", keyType: line.type, keychainID: "a", publicKeyData: publicKeys[0]),
+            KeyRecord(name: "B", keyType: line.type, keychainID: "b", publicKeyData: publicKeys[1]),
+            // A second record of the first key, known only by its fingerprint.
+            KeyRecord(name: "A text", keyType: line.type, keychainID: "a-text", fingerprint: firstText),
+            KeyRecord(name: "No certificate", keyType: line.type, keychainID: "c", publicKeyData: publicKeys[2]),
+            KeyRecord(name: "No fingerprint", keyType: line.type, keychainID: "d"),
+        ]
+        keys[1].certificateIDs = [earlierLink]
+        let a1 = try certificate("A1", for: rawKeys[0])
+        let b = try certificate("B", for: rawKeys[1])
+        let a2 = try certificate("A2", for: rawKeys[0])
+        let unreadable = CertificateRecord(name: "Bad", certType: certificateLine.type, publicKeyData: Data([1]))
+        let certificates = [unreadable, a2, b, a1, a2]
+
+        var requests: [String] = []
+        func attach(_ certificates: [CertificateRecord]) -> Int {
+            CertificateLinks.attach(certificates, to: keys) { key in
+                requests.append(key.keychainID)
+                return key.comparableFingerprint
+            }
+        }
+
+        XCTAssertEqual(attach([unreadable]), 0)
+        XCTAssertEqual(requests, [], "a certificate that cannot be read needs no fingerprint")
+
+        XCTAssertEqual(attach(certificates), 5)
+        let expected = [[a2.id, a1.id], [earlierLink, b.id], [a2.id, a1.id], [], []]
+        XCTAssertEqual(keys.map(\.certificateIDs), expected)
+        XCTAssertEqual(requests, keys.map(\.keychainID))
+
+        let stored = keys.map(\.certificateIDsData)
+        XCTAssertEqual(attach(certificates), 0)
+        XCTAssertEqual(keys.map(\.certificateIDsData), stored)
+        XCTAssertEqual(requests.count, 2 * keys.count)
     }
 }
 

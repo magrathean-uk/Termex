@@ -384,13 +384,21 @@ enum CertificateLinks {
     /// Links each certificate to every key it was issued for; login offers only
     /// linked certificates. Returns the number of links added.
     @discardableResult
-    static func attach(_ certificates: [CertificateRecord], to keys: [KeyRecord]) -> Int {
+    static func attach(
+        _ certificates: [CertificateRecord],
+        to keys: [KeyRecord],
+        fingerprint: (KeyRecord) -> String? = { $0.comparableFingerprint }
+    ) -> Int {
         guard !keys.isEmpty else { return 0 }
+        // Each fingerprint is a hash, so all certificates share one pass over the keys.
+        var keysByFingerprint: [String?: [KeyRecord]]?
         var added = 0
         for certificate in certificates {
             let line = "\(certificate.certType) \(certificate.publicKeyData.base64EncodedString())"
             guard let subject = OpenSSHPublicKeyParser.parseCertificate(line)?.subjectFingerprint else { continue }
-            for key in keys where key.comparableFingerprint == subject {
+            let index = keysByFingerprint ?? Dictionary(grouping: keys, by: fingerprint)
+            keysByFingerprint = index
+            for key in index[subject] ?? [] {
                 var ids = key.certificateIDs
                 guard !ids.contains(certificate.id) else { continue }
                 ids.append(certificate.id)
