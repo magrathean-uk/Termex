@@ -151,6 +151,7 @@ release metadata, not here.
 - An upload names a folder on your device whose contents cannot be read. Before, it was taken for an empty folder and the
   upload counted as complete.
 - Choosing a large file no longer freezes the app, and failed or cancelled uploads leave no hidden files on the server.
+- Cancel also stops a transfer at once while Termex reads a large file on your device again to check it.
 - After you change the address of a server, new transfers use the new one, and waiting ones stop until you press Retry.
 - Files no longer deletes an item that has changed between file, folder and link since the saved list you see was made.
   It shows the new item and asks you to delete it again.
