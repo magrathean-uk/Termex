@@ -338,6 +338,36 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(store.loadToken(), "")
     }
 
+    func testFailedTailnetSaveKeepsTheOldNameAndToken() throws {
+        struct SaveFailure: Error {}
+        let suite = "Termex.TailnetCredentialStoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let secureStore = RecordingSecureStore()
+        let store = TailnetCredentialStore(defaults: defaults, secureStore: secureStore.adapter)
+        try store.save(tailnet: "old.example", apiToken: "old-token", rememberToken: true)
+        var failingSave = store
+        failingSave.secureStore.save = { _, _ in throw SaveFailure() }
+        var failingDelete = store
+        failingDelete.secureStore.delete = { _ in }
+
+        XCTAssertThrowsError(try failingSave.save(tailnet: "new.example", apiToken: "new-token", rememberToken: true)) {
+            XCTAssertTrue($0 is SaveFailure, "\($0)")
+        }
+        XCTAssertThrowsError(try failingDelete.save(tailnet: "new.example", apiToken: "new-token", rememberToken: false)) {
+            XCTAssertEqual($0 as? TailnetImportError, .savedTokenNotDeleted)
+        }
+
+        // As the screen loads them when it is opened again.
+        let reopened = TailnetCredentialStore(defaults: defaults, secureStore: secureStore.adapter)
+        XCTAssertEqual(reopened.loadTailnet(), "old.example")
+        XCTAssertEqual(reopened.loadToken(), "old-token")
+
+        try reopened.save(tailnet: "new.example", apiToken: "new-token", rememberToken: true)
+        XCTAssertEqual(reopened.loadTailnet(), "new.example")
+        XCTAssertEqual(reopened.loadToken(), "new-token")
+    }
+
     func testRemoteEditDraftDisplayName() {
         let draft = RemoteEditDraft(
             serverID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,

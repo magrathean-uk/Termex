@@ -245,6 +245,8 @@ release metadata, not here.
   could be deleted. A copy or move that fails leaves the existing target as it was.
 - When Termex cannot read its own saved keys, certificates or servers, it says so. Before, a connection could fail as if
   a key or the jump host had been deleted, or offer a key without its certificate.
+- When a new Tailscale API token cannot be saved, the saved tailnet name stays with its old token, and Termex says so when
+  a saved token cannot be deleted.
 
 ## 2027.1.1 (build 34), in App Review
 
