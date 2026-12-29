@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import TerminalKit
 
@@ -14,16 +15,35 @@ final class TerminalRenderingBackendTests: XCTestCase {
         XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: "gpu"), .metalExperimental)
     }
 
-    func testEnvironmentRendererChoiceIsHiddenAndDefaultsSafe() {
-        XCTAssertEqual(TerminalRenderingBackend.resolvedDefault(environment: [:]), .metalExperimental)
-        XCTAssertEqual(
-            TerminalRenderingBackend.resolvedDefault(environment: [TerminalRenderingBackend.environmentKey: "metal"]),
-            .metalExperimental
-        )
-        XCTAssertEqual(
-            TerminalRenderingBackend.resolvedDefault(environment: [TerminalRenderingBackend.environmentKey: "bogus"]),
-            .swiftTerm
-        )
+    /// Preferences of its own, so that a renderer chosen on this machine changes no result.
+    func testRendererComesFromTheEnvironmentThenThePreferencesThenTheDefault() throws {
+        let suite = "TerminalRenderingBackendTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func resolved(environment: String?) -> TerminalRenderingBackend {
+            TerminalRenderingBackend.resolvedDefault(
+                environment: environment.map { [TerminalRenderingBackend.environmentKey: $0] } ?? [:],
+                defaults: defaults
+            )
+        }
+
+        // Saved, then what the environment says: nothing, Metal, Compatibility, and a name that nobody knows.
+        let expected: [(saved: String?, results: [TerminalRenderingBackend])] = [
+            (nil, [.metalExperimental, .metalExperimental, .swiftTerm, .swiftTerm]),
+            ("metalExperimental", [.metalExperimental, .metalExperimental, .swiftTerm, .swiftTerm]),
+            ("swiftTerm", [.swiftTerm, .metalExperimental, .swiftTerm, .swiftTerm]),
+            ("bogus", [.swiftTerm, .metalExperimental, .swiftTerm, .swiftTerm])
+        ]
+        for (saved, results) in expected {
+            if let saved {
+                defaults.set(saved, forKey: TerminalRenderingBackend.userDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: TerminalRenderingBackend.userDefaultsKey)
+            }
+            XCTAssertEqual(
+                [nil, "metal", "swiftTerm", "bogus"].map(resolved(environment:)), results, saved ?? "nothing saved"
+            )
+        }
     }
 
     func testRenderMetricsRecordFeedPressure() {
