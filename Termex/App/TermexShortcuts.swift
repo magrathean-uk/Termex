@@ -1,6 +1,37 @@
 import AppIntents
 import SwiftData
 
+/// The saved records as Siri and Shortcuts see them. Sync can leave several rows with one identifier.
+/// The first in this order counts everywhere, so what is offered is also what opens or runs. Copies can
+/// share a name, so the order goes on until they differ in nothing that is shown or sent.
+enum ShortcutRecords {
+    static var serverOrder: [SortDescriptor<ServerProfile>] {
+        [
+            SortDescriptor(\.name), SortDescriptor(\.hostname), SortDescriptor(\.username), SortDescriptor(\.port)
+        ]
+    }
+
+    static var snippetOrder: [SortDescriptor<Snippet>] {
+        [
+            SortDescriptor(\.sortOrderValue), SortDescriptor(\.createdAt, order: .reverse),
+            SortDescriptor(\.name), SortDescriptor(\.command)
+        ]
+    }
+
+    /// One entity for each identifier, in the order of the records. With `ids`, only for those.
+    static func entities<Record: Identifiable, Entity>(
+        from records: [Record],
+        for ids: Set<UUID>? = nil,
+        make: (Record) -> Entity
+    ) -> [Entity] where Record.ID == UUID {
+        var seen = Set<UUID>()
+        return records.compactMap { record in
+            if let ids, !ids.contains(record.id) { return nil }
+            return seen.insert(record.id).inserted ? make(record) : nil
+        }
+    }
+}
+
 struct TermexServerEntity: AppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Server")
     static let defaultQuery = TermexServerQuery()
@@ -32,23 +63,22 @@ extension TermexServerEntity {
 
 struct TermexServerQuery: EntityQuery {
     func entities(for identifiers: [UUID]) async throws -> [TermexServerEntity] {
-        let servers = try await loadServers()
-        let ids = Set(identifiers)
-        return servers.filter { ids.contains($0.id) }
+        guard !identifiers.isEmpty else { return [] }
+        return try await loadServers(for: Set(identifiers))
     }
 
     func suggestedEntities() async throws -> [TermexServerEntity] {
         try await loadServers()
     }
 
-    private func loadServers() async throws -> [TermexServerEntity] {
+    private func loadServers(for ids: Set<UUID>? = nil) async throws -> [TermexServerEntity] {
         let hidesDetails = await AppLockCoordinator.shared.isEnabled
         let container = try TermexModelContainerFactory.sharedContainer()
         let context = ModelContext(container)
-        let descriptor = FetchDescriptor<ServerProfile>(
-            sortBy: [SortDescriptor(\.name)]
-        )
-        return try context.fetch(descriptor).map { TermexServerEntity($0, hidesDetails: hidesDetails) }
+        let descriptor = FetchDescriptor<ServerProfile>(sortBy: ShortcutRecords.serverOrder)
+        return ShortcutRecords.entities(from: try context.fetch(descriptor), for: ids) {
+            TermexServerEntity($0, hidesDetails: hidesDetails)
+        }
     }
 }
 
@@ -87,23 +117,22 @@ extension TermexSnippetEntity {
 
 struct TermexSnippetQuery: EntityQuery {
     func entities(for identifiers: [UUID]) async throws -> [TermexSnippetEntity] {
-        let snippets = try await loadSnippets()
-        let ids = Set(identifiers)
-        return snippets.filter { ids.contains($0.id) }
+        guard !identifiers.isEmpty else { return [] }
+        return try await loadSnippets(for: Set(identifiers))
     }
 
     func suggestedEntities() async throws -> [TermexSnippetEntity] {
         try await loadSnippets()
     }
 
-    private func loadSnippets() async throws -> [TermexSnippetEntity] {
+    private func loadSnippets(for ids: Set<UUID>? = nil) async throws -> [TermexSnippetEntity] {
         let hidesDetails = await AppLockCoordinator.shared.isEnabled
         let container = try TermexModelContainerFactory.sharedContainer()
         let context = ModelContext(container)
-        let descriptor = FetchDescriptor<Snippet>(
-            sortBy: [SortDescriptor(\.sortOrderValue), SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        return try context.fetch(descriptor).map { TermexSnippetEntity($0, hidesDetails: hidesDetails) }
+        let descriptor = FetchDescriptor<Snippet>(sortBy: ShortcutRecords.snippetOrder)
+        return ShortcutRecords.entities(from: try context.fetch(descriptor), for: ids) {
+            TermexSnippetEntity($0, hidesDetails: hidesDetails)
+        }
     }
 }
 

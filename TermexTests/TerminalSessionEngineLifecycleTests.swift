@@ -1746,6 +1746,34 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         return envelope
     }
 
+    /// Sync can leave two copies of a snippet. The one that runs is the one that Shortcuts offered.
+    func testShortcutRunsTheCopyOfASnippetThatWasOffered() async throws {
+        let (engine, _, _, context) = try await connectedSSHEngine()
+        let id = UUID()
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        for command in ["uptime", "date"] {
+            context.insert(Snippet(id: id, name: "Check", command: command, createdAt: date))
+            try context.save()
+        }
+        let store = TermexShortcutRequestStore()
+        store.request(.runSnippet(serverID: engine.server.id, snippetID: id))
+        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
+        XCTAssertTrue(store.handOver(envelope))
+        defer { _ = store.discardActive(requestID: envelope.id) }
+
+        let stored = try context.fetch(FetchDescriptor<Snippet>(sortBy: ShortcutRecords.snippetOrder))
+        let offered = ShortcutRecords.entities(from: stored) { $0.command }
+        var ran: [String] = []
+        await ShortcutSnippetDelivery(
+            viewModel: TerminalSessionViewModel(engine: engine),
+            modelContext: context,
+            run: { ran.append($0.command) }
+        ).deliver()
+        XCTAssertEqual(ran, ["date"])
+        XCTAssertEqual(ran, offered)
+        engine.disconnect()
+    }
+
     func testTypedPasswordStaysWithItsHostWhenTheServerIsEdited() async throws {
         let (engine, _, driver, context) = try makeSSHEngine()
         driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)

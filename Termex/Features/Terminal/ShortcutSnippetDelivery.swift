@@ -47,7 +47,8 @@ struct ShortcutSnippetDelivery {
         guard store.claim(requestID: envelope.id, serverID: serverID) != nil else { return }
 
         let descriptor = FetchDescriptor<Snippet>(
-            predicate: #Predicate { $0.id == snippetID }
+            predicate: #Predicate { $0.id == snippetID },
+            sortBy: ShortcutRecords.snippetOrder
         )
         let found: Snippet?
         do {

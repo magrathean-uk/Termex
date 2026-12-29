@@ -230,6 +230,8 @@ release metadata, not here.
 - Refreshing Shared Servers no longer lets a late answer of the earlier search replace the new list or show its error.
 - Duplicate Server copies a server with its settings and password. Quick Connect accepts user names with an @ sign.
 - Going back while a server opens stops the search for it at once, so opening it again no longer shows an old result.
+- Siri and Shortcuts offer a server or snippet once, also when sync left two copies of it, and an older request no longer
+  replaces a newer one.
 - While App Lock is on, Siri and Shortcuts show only names. Turning App Lock off needs Face ID, Touch ID or your
   passcode, and VoiceOver can no longer read a sheet behind the lock.
 - A window that closed or went to the background while the device was locked no longer brings its sessions back when
