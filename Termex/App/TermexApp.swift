@@ -84,9 +84,8 @@ struct FatalErrorView: View {
     private let appLock: AppLockCoordinator
     private let onRetry: () -> Void
 
-    @State private var exportURL: URL?
+    @State private var export = ShareExport()
     @State private var exportError: String?
-    @State private var isPreparingExport = false
 
     init(message: String, appLock: AppLockCoordinator = .shared, onRetry: @escaping () -> Void) {
         self.message = message
@@ -119,10 +118,10 @@ struct FatalErrorView: View {
 
             Section {
                 Button(StartupRecoveryContent.supportTitle, systemImage: "square.and.arrow.up") {
-                    Task { await shareDiagnostics() }
+                    shareDiagnostics()
                 }
-                .disabled(isPreparingExport)
-                if isPreparingExport {
+                .disabled(export.isPreparing)
+                if export.isPreparing {
                     ProgressView("Preparing diagnostics…")
                 }
                 if let exportError {
@@ -150,22 +149,20 @@ struct FatalErrorView: View {
         .modifier(AppLockProtection(appLock: appLock))
         .sheet(
             isPresented: Binding(
-                get: { exportURL != nil },
-                set: { if !$0 { cleanupExport() } }
+                get: { export.url != nil },
+                set: { if !$0 { export.finishSharing() } }
             )
         ) {
-            if let exportURL {
-                ActivityView(activityItems: [exportURL])
+            if let url = export.url {
+                ActivityView(activityItems: [url])
             }
         }
     }
 
-    private func shareDiagnostics() async {
+    private func shareDiagnostics() {
         exportError = nil
-        isPreparingExport = true
-        defer { isPreparingExport = false }
-        do {
-            exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+        export.prepare {
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
                 for: DiagnosticsArchiveRequest(
                     scopeName: "Startup failure",
                     serverID: nil,
@@ -173,15 +170,8 @@ struct FatalErrorView: View {
                     transcript: nil
                 )
             )
-        } catch {
+        } onFailure: { error in
             exportError = "Couldn't prepare diagnostics: \(error.localizedDescription)"
         }
-    }
-
-    private func cleanupExport() {
-        if let exportURL {
-            ExportFolder.remove(exportURL)
-        }
-        exportURL = nil
     }
 }

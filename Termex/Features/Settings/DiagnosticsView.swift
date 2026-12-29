@@ -6,8 +6,7 @@ struct DiagnosticsView: View {
 
     @AppStorage("missingLocalSecretsCount") private var missingLocalSecretsCount = 0
     @AppStorage("missingLocalSecretsSummary") private var missingLocalSecretsSummary = ""
-    @State private var exportURL: URL?
-    @State private var isPreparingExport = false
+    @State private var export = ShareExport()
     @State private var errorMessage: String?
     @State private var showingDeleteConfirmation = false
 
@@ -33,9 +32,9 @@ struct DiagnosticsView: View {
                 Button("Share App Diagnostics") {
                     prepareDiagnosticsExport()
                 }
-                .disabled(isPreparingExport)
+                .disabled(export.isPreparing)
 
-                if isPreparingExport {
+                if export.isPreparing {
                     ProgressView("Preparing diagnostics…")
                 }
 
@@ -62,15 +61,16 @@ struct DiagnosticsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(
             isPresented: Binding(
-                get: { exportURL != nil },
-                set: { if !$0 { cleanupExportURL() } }
+                get: { export.url != nil },
+                set: { if !$0 { export.finishSharing() } }
             )
         ) {
-            if let exportURL {
-                ActivityView(activityItems: [exportURL])
+            if let url = export.url {
+                ActivityView(activityItems: [url])
                     .ignoresSafeArea()
             }
         }
+        .onDisappear { export.cancelPreparation() }
         .alert(
             "Delete Local Diagnostics?",
             isPresented: $showingDeleteConfirmation
@@ -109,22 +109,17 @@ struct DiagnosticsView: View {
     }
 
     private func prepareDiagnosticsExport() {
-        guard !isPreparingExport else { return }
-        isPreparingExport = true
-        Task {
-            defer { isPreparingExport = false }
-            do {
-                exportURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
-                    for: DiagnosticsArchiveRequest(
-                        scopeName: "app",
-                        serverID: nil,
-                        connectionReport: nil,
-                        transcript: nil
-                    )
+        export.prepare {
+            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
+                for: DiagnosticsArchiveRequest(
+                    scopeName: "app",
+                    serverID: nil,
+                    connectionReport: nil,
+                    transcript: nil
                 )
-            } catch {
-                errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
-            }
+            )
+        } onFailure: { error in
+            errorMessage = "Failed to create diagnostics bundle: \(error.localizedDescription)"
         }
     }
 
@@ -134,12 +129,5 @@ struct DiagnosticsView: View {
         } catch {
             errorMessage = "Failed to delete local diagnostics: \(error.localizedDescription)"
         }
-    }
-
-    private func cleanupExportURL() {
-        if let exportURL {
-            ExportFolder.remove(exportURL)
-        }
-        exportURL = nil
     }
 }

@@ -273,6 +273,8 @@ release metadata, not here.
   copy of the data.
 - In the demo shell, `head` and `tail` answer a line count that they cannot use with an error. Before, a negative count
   closed the app.
+- Deleted session events no longer come back after a restart, and a diagnostics bundle that was being prepared is not
+  handed out after the diagnostics were deleted or its screen was closed. Termex says when some could not be deleted.
 
 ## 2027.1.1 (build 34), in App Review
 
