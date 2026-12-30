@@ -996,7 +996,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
         let context = ModelContext(try makeContainer())
         context.insert(server)
-        try CredentialRepair.clearPassword(for: server, in: context, secureStore: store.adapter)
+        try CredentialRepair.clearPassword(for: server, in: context, secureStore: store.adapter, defaults: makeOwnedDefaults())
         XCTAssertNil(server.passwordKeychainID)
         XCTAssertEqual(store.deletedIDs, [firstID])
     }
@@ -1012,10 +1012,10 @@ final class ArchitectureDeepeningTests: XCTestCase {
         store.seed(id: "phrase-id", value: "phrase")
 
         XCTAssertThrowsError(try CredentialRepair.clearPassword(
-            for: server, in: context, secureStore: store.adapter, save: { _ in throw CommitFailure() }
+            for: server, in: context, secureStore: store.adapter, defaults: makeOwnedDefaults(), save: { _ in throw CommitFailure() }
         ))
         XCTAssertThrowsError(try CredentialRepair.clearPassphrase(
-            for: key, in: context, secureStore: store.adapter, save: { _ in throw CommitFailure() }
+            for: key, in: context, secureStore: store.adapter, defaults: makeOwnedDefaults(), save: { _ in throw CommitFailure() }
         ))
         XCTAssertEqual(server.passwordKeychainID, "pw-id")
         XCTAssertEqual(key.passphraseKeychainID, "phrase-id")
@@ -1041,7 +1041,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
             if !deletesTogether {
                 try CredentialRepair.deleteKeys(
-                    [copies[0]], servers: [server], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache()
+                    [copies[0]], servers: [server], in: context, secureStore: store.adapter, defaults: makeOwnedDefaults(), unlockCache: KeyUnlockCache()
                 )
                 XCTAssertEqual(server.preferredKeyIDs, ["key-id"])
                 XCTAssertTrue(store.deletedIDs.isEmpty)
@@ -1050,7 +1050,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
             try CredentialRepair.deleteKeys(
                 deletesTogether ? copies : [copies[1]],
-                servers: [server], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache()
+                servers: [server], in: context, secureStore: store.adapter, defaults: makeOwnedDefaults(), unlockCache: KeyUnlockCache()
             )
             XCTAssertTrue(server.preferredKeyIDs.isEmpty)
             XCTAssertEqual(Set(store.deletedIDs), ["key-id", "phrase-id"])
@@ -1136,6 +1136,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
     }
 
     func testCredentialRepairRetriesSavesUpdatesAndClearsKeyPassphrase() throws {
+        defer { KeyUnlockCache.shared.clear(id: "key-id") }
         let store = RecordingSecureStore()
         let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id")
 
@@ -1149,7 +1150,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
 
         let context = ModelContext(try makeContainer())
         context.insert(key)
-        try CredentialRepair.clearPassphrase(for: key, in: context, secureStore: store.adapter)
+        try CredentialRepair.clearPassphrase(for: key, in: context, secureStore: store.adapter, defaults: makeOwnedDefaults())
         XCTAssertNil(key.passphraseKeychainID)
         XCTAssertEqual(store.deletedIDs, [firstID])
     }

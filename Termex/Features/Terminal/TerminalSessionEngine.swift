@@ -326,6 +326,7 @@ final class TerminalSessionEngine {
     /// Stopped listeners that may still hold their port, by row.
     private var demoForwardClosings: [UUID: Task<Void, Never>] = [:]
     private let makeDemoForwardListener: DemoForwardListenerFactory
+    private let eventStore: SessionEventStore
     private let isDemoModeEnabledProvider: () -> Bool
     private let transport: SSHTransportAdapter
     private let transportRegistry: TerminalTransportRegistry
@@ -419,7 +420,8 @@ final class TerminalSessionEngine {
         },
         makeDemoForwardListener: @escaping DemoForwardListenerFactory = { port, onEvent in
             DemoForwardServer(port: port, onEvent: onEvent)
-        }
+        },
+        eventStore: SessionEventStore = .shared
     ) {
         self.server = server
         self.isDemoModeEnabledProvider = isDemoModeEnabled
@@ -431,6 +433,7 @@ final class TerminalSessionEngine {
         self.localSessionFactory = localSessionFactory
         self.makeTmuxSessionConfig = makeTmuxSessionConfig
         self.makeDemoForwardListener = makeDemoForwardListener
+        self.eventStore = eventStore
         self.connectionReport = ConnectionReport(serverName: server.displayName)
     }
     
@@ -2705,7 +2708,7 @@ final class TerminalSessionEngine {
 
     private func recordEvent(kind: String, message: String) {
         if kind == "forward.start" { TermexTelemetry.feature(.portForward) }
-        SessionEventStore.shared.record(serverID: server.id, kind: kind, message: message)
+        eventStore.record(serverID: server.id, kind: kind, message: message)
     }
 
     func requestReconnect(using modelContext: ModelContext) {

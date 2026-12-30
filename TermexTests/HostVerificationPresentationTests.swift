@@ -4,13 +4,8 @@ import XCTest
 @MainActor
 final class HostVerificationPresentationTests: XCTestCase {
     override func setUp() async throws {
-        KnownHostsPromptCoordinator.shared.resetForTesting()
-    }
-
-    override func tearDown() async throws {
-        KnownHostsPromptCoordinator.shared.unregisterScene("window-1")
-        KnownHostsPromptCoordinator.shared.unregisterScene("window-2")
-        KnownHostsPromptCoordinator.shared.resetForTesting()
+        try await super.setUp()
+        keepLogLinesOutOfTheApp()
     }
 
     func testOwningSceneUsesRequesterFirstThenForegroundThenAnyScene() {
@@ -30,7 +25,7 @@ final class HostVerificationPresentationTests: XCTestCase {
     }
 
     func testPromptOfOneWindowDoesNotHoldUpAnotherWindow() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
+        let coordinator = KnownHostsPromptCoordinator()
         coordinator.registerScene("window-1")
         coordinator.registerScene("window-2")
         let first = PromptCaller { await coordinator.requestDecision(for: self.request("a.example.com"), sceneID: "window-1") }
@@ -57,7 +52,7 @@ final class HostVerificationPresentationTests: XCTestCase {
     }
 
     func testTrustAnswersTheSameQuestionInAnotherWindowAndCancelDoesNot() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
+        let coordinator = KnownHostsPromptCoordinator()
         coordinator.registerScene("window-1")
         coordinator.registerScene("window-2")
         for approved in [true, false] {
@@ -83,7 +78,7 @@ final class HostVerificationPresentationTests: XCTestCase {
     }
 
     func testTwoSpellingsOfAHostShareOnePrompt() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
+        let coordinator = KnownHostsPromptCoordinator()
         let first = PromptCaller { await coordinator.requestDecision(for: self.request("Example.com"), sceneID: "window-1") }
         defer { first.cancel() }
         try await coordinator.waitForCallers(1)

@@ -149,7 +149,8 @@ final class KnownHostsPromptCoordinator {
     var isPresentingPrompt: Bool { trustSnapshot.isPresentingPrompt }
     var queuedRequestCount: Int { trustSnapshot.queuedRequestCount }
 
-    private init() {}
+    /// The app uses `shared`; tests make their own.
+    init() {}
 
     func observeTrustSnapshots() -> AsyncStream<KnownHostTrustSnapshot> {
         let observerID = UUID()
@@ -270,7 +271,7 @@ final class KnownHostsPromptCoordinator {
         }, onCancel: {
             Log.sshDebug("requestDecision onCancel for \(continuationID)")
             Task { @MainActor in
-                KnownHostsPromptCoordinator.shared.cancel(continuationID: continuationID)
+                self.cancel(continuationID: continuationID)
             }
         })
     }

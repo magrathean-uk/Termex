@@ -8,6 +8,11 @@ import XCTest
 
 @MainActor
 final class RuntimeReliabilityTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        keepLogLinesOutOfTheApp()
+    }
+
     func testManualReconnectShowsWaitingStateWhenPreviousSessionStaysOpen() async throws {
         let context = ModelContext(try makeContainer())
         let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
@@ -15,7 +20,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         let engine = TerminalSessionEngine(
             server: server,
             isDemoModeEnabled: { false },
-            transport: .live
+            transport: .live,
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)
@@ -153,7 +159,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             makeDemoForwardListener: { _, onEvent in
                 Task { @MainActor in onEvent(.ready) }
                 return IdleDemoListener()
-            }
+            },
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)
@@ -189,7 +196,8 @@ final class RuntimeReliabilityTests: XCTestCase {
         let engine = TerminalSessionEngine(
             server: server,
             isDemoModeEnabled: { false },
-            transport: transport.adapter
+            transport: transport.adapter,
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)
@@ -216,7 +224,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             server: server,
             isDemoModeEnabled: { false },
             transport: .live,
-            localSessionFactory: factory.makeSession(username:)
+            localSessionFactory: factory.makeSession(username:),
+            eventStore: makeIdleEventStore()
         )
         engine.manualReconnectPollInterval = .milliseconds(10)
 
@@ -261,7 +270,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             server: server,
             isDemoModeEnabled: { false },
             transport: .live,
-            localSessionFactory: factory.makeSession(username:)
+            localSessionFactory: factory.makeSession(username:),
+            eventStore: makeIdleEventStore()
         )
 
         engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
@@ -301,7 +311,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             server: server,
             isDemoModeEnabled: { false },
             transport: .live,
-            localSessionFactory: factory.makeSession(username:)
+            localSessionFactory: factory.makeSession(username:),
+            eventStore: makeIdleEventStore()
         )
 
         engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
@@ -378,7 +389,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             isDemoModeEnabled: { false },
             transport: transport.adapter,
             transportRegistry: registry,
-            secureStore: secureStore.adapter
+            secureStore: secureStore.adapter,
+            eventStore: makeIdleEventStore()
         )
         engine.isNetworkAvailable = { true }
         engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
@@ -461,7 +473,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             isDemoModeEnabled: { false },
             transport: transport.adapter,
             secureStore: secureStore.adapter,
-            trustProgress: trustProgress.adapter
+            trustProgress: trustProgress.adapter,
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)
@@ -576,7 +589,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             isDemoModeEnabled: { false },
             transport: transport.adapter,
             transportRegistry: registry,
-            secureStore: secureStore.adapter
+            secureStore: secureStore.adapter,
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)
@@ -657,7 +671,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             isDemoModeEnabled: { false },
             transport: transport.adapter,
             transportRegistry: registry,
-            secureStore: secureStore.adapter
+            secureStore: secureStore.adapter,
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)
@@ -738,7 +753,8 @@ final class RuntimeReliabilityTests: XCTestCase {
             isDemoModeEnabled: { false },
             transport: transport.adapter,
             transportRegistry: registry,
-            secureStore: secureStore.adapter
+            secureStore: secureStore.adapter,
+            eventStore: makeIdleEventStore()
         )
 
         engine.start(using: context)

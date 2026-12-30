@@ -8,11 +8,6 @@ final class WorkplaceRestoreTests: XCTestCase {
     private let c = UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000003")!
     private let workplaceID = UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000001")!
 
-    override func tearDown() {
-        RootRoutePersistence.clear()
-        super.tearDown()
-    }
-
     func testWorkplaceRouteRoundTripsIdentityOrderAndFocus() throws {
         let route = PersistedRootRoute.workplace(workplaceID, serverIDs: [b, a], focusedPaneID: a)
         let data = try JSONEncoder().encode(route)
@@ -57,9 +52,10 @@ final class WorkplaceRestoreTests: XCTestCase {
     }
 
     func testRemovingOneSessionKeepsSavedWorkplaceRoute() {
-        RootRoutePersistence.save(.workplace(workplaceID, serverIDs: [a, b], focusedPaneID: b))
-        SessionStore.shared.remove(serverID: a)
-        let route = RootRoutePersistence.load()
+        let defaults = RouteDefaults().adapter
+        RootRoutePersistence.save(.workplace(workplaceID, serverIDs: [a, b], focusedPaneID: b), defaults: defaults)
+        SessionStore(defaults: defaults).remove(serverID: a)
+        let route = RootRoutePersistence.load(defaults: defaults)
         XCTAssertEqual(route.kind, .workplace)
         XCTAssertEqual(route.id, workplaceID)
         XCTAssertEqual(route.serverIDs, [a, b])
@@ -92,5 +88,21 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertEqual(WorkplaceMembers.retainedFocus(a, members: [a, b]), a)
         XCTAssertNil(WorkplaceMembers.retainedFocus(c, members: [a, b]))
         XCTAssertNil(WorkplaceMembers.retainedFocus(nil, members: [a, b]))
+    }
+}
+
+/// Preferences in memory, so that the route and the resume record of the app stay.
+private final class RouteDefaults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Data] = [:]
+
+    var adapter: DefaultsAdapter {
+        var adapter = DefaultsAdapter.live
+        adapter.data = { [self] key in lock.withLock { values[key] } }
+        adapter.setData = { [self] data, key in lock.withLock { values[key] = data } }
+        adapter.string = { [self] key in lock.withLock { values[key].map { String(decoding: $0, as: UTF8.self) } } }
+        adapter.setString = { [self] text, key in lock.withLock { values[key] = Data(text.utf8) } }
+        adapter.remove = { [self] key in lock.withLock { _ = values.removeValue(forKey: key) } }
+        return adapter
     }
 }

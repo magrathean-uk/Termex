@@ -32,6 +32,7 @@ final class OverwritePromptQueueTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         registry.downloadRoots = [directory]
         let engine = registry.engine(
             forServerID: UUID().uuidString,
@@ -76,6 +77,7 @@ final class OverwritePromptQueueTests: XCTestCase {
         let sandbox = DemoSandbox(rootURL: directory.appendingPathComponent("Demo", isDirectory: true))
         let context = container.mainContext
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         registry.downloadRoots = [directory]
         registry.downloadStagingRoot = directory.appendingPathComponent("Staging")
         registry.demoBackend = { _ in DemoTransferBackend(sandbox: sandbox) }
@@ -91,7 +93,7 @@ final class OverwritePromptQueueTests: XCTestCase {
             record.state = .completedVerified
             context.insert(record)
             // In demo mode an engine shows only the transfers of demo mode.
-            TransferMemos(defaults: .standard).rememberDemoTransfer(record.id)
+            TransferMemos(defaults: registry.defaults).rememberDemoTransfer(record.id)
             engines.append(registry.engine(
                 forServerID: serverID,
                 host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
@@ -100,7 +102,7 @@ final class OverwritePromptQueueTests: XCTestCase {
             ))
         }
         let recordIDs = engines.flatMap(\.recent).map(\.id)
-        defer { recordIDs.forEach(TransferMemos(defaults: .standard).forgetDemoTransfer) }
+        defer { recordIDs.forEach(TransferMemos(defaults: registry.defaults).forgetDemoTransfer) }
         XCTAssertEqual(engines.map(\.recent.count), [1, 1])
         // Deleting a server deletes its records before its engine goes.
         for record in engines[0].recent {
@@ -304,6 +306,10 @@ final class OverwritePromptQueueTests: XCTestCase {
     private func makeTwoServers() throws -> TwoServers {
         let previous = UserDefaults.standard.object(forKey: AppModeManager.demoModeDefaultsKey) as? Bool
         UserDefaults.standard.set(true, forKey: AppModeManager.demoModeDefaultsKey)
+        // Registered first, so that it also runs when a line below throws, and after the engines stopped.
+        addTeardownBlock {
+            await MainActor.run { UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
+        }
         let container = try ModelContainer(
             for: TransferRecord.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
@@ -314,6 +320,7 @@ final class OverwritePromptQueueTests: XCTestCase {
         let remote = sandbox.homeURL.appendingPathComponent("prompts", isDirectory: true)
         try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         registry.downloadRoots = [directory]
         registry.downloadStagingRoot = directory.appendingPathComponent("Staging")
         registry.demoBackend = { _ in DemoTransferBackend(sandbox: sandbox) }
@@ -329,7 +336,6 @@ final class OverwritePromptQueueTests: XCTestCase {
             await registry.stopAndRemoveAllEngines()
             // Stopping the engines saves their records once more.
             withExtendedLifetime(container) {}
-            await MainActor.run { UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
         }
         return TwoServers(
             registry: registry, directory: directory, remote: remote, container: container, first: engines[0], second: engines[1]

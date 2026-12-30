@@ -82,14 +82,21 @@ struct TermexApp: App {
 struct FatalErrorView: View {
     private let message: String
     private let appLock: AppLockCoordinator
+    private let notificationCenter: NotificationCenter
     private let onRetry: () -> Void
 
     @State private var export = ShareExport()
     @State private var exportError: String?
 
-    init(message: String, appLock: AppLockCoordinator = .shared, onRetry: @escaping () -> Void) {
+    init(
+        message: String,
+        appLock: AppLockCoordinator = .shared,
+        notificationCenter: NotificationCenter = .default,
+        onRetry: @escaping () -> Void
+    ) {
         self.message = message
         self.appLock = appLock
+        self.notificationCenter = notificationCenter
         self.onRetry = onRetry
     }
 
@@ -146,7 +153,7 @@ struct FatalErrorView: View {
             }
         }
         // App Lock works here too, so that a later retry cannot open an unlocked server list.
-        .modifier(AppLockProtection(appLock: appLock))
+        .modifier(AppLockProtection(appLock: appLock, notificationCenter: notificationCenter))
         .sheet(
             isPresented: Binding(
                 get: { export.url != nil },

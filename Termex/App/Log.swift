@@ -25,6 +25,11 @@ enum Log {
             .appendingPathComponent("app-log.txt", isDirectory: false)
     }
 
+    /// Takes every line of the app's log. Tests replace it, so that theirs stay out of the app's log.
+    static let sink = OSAllocatedUnfairLock<@Sendable (Logger, String, String, String, UUID?) -> Void>(
+        initialState: deliver
+    )
+
     static func sshDebug(_ message: String, serverID: UUID? = nil) {
         capture(ssh, category: "SSH", level: "debug", message: message, serverID: serverID)
     }
@@ -98,6 +103,11 @@ enum Log {
     }
 
     private static func capture(_ logger: Logger, category: String, level: String, message: String, serverID: UUID?) {
+        let write = sink.withLock { $0 }
+        write(logger, category, level, message, serverID)
+    }
+
+    private static func deliver(_ logger: Logger, category: String, level: String, message: String, serverID: UUID?) {
         Task { @MainActor in
             DiagnosticsLogStore.shared.record(category: category, level: level, message: message, serverID: serverID)
         }

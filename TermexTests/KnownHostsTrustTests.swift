@@ -7,13 +7,21 @@ import XCTest
 /// A key that is not stored is only trusted by the user.
 @MainActor
 final class KnownHostsTrustTests: XCTestCase {
+    /// Their own, so that no prompt of the app is answered or dropped.
+    private var prompts: KnownHostsPromptCoordinator!
+    private var knownHosts: KnownHostsStore!
+
     private let hostname = "host.example.com"
     private let failedLookup: Result<[SSHFPRecord], SSHFPResolverError> =
         .failure(.dnsStatus(hostname: "host.example.com", status: 2))
 
     override func setUp() async throws {
         try await super.setUp()
-        KnownHostsPromptCoordinator.shared.resetForTesting()
+        keepLogLinesOutOfTheApp()
+        let prompts = KnownHostsPromptCoordinator()
+        self.prompts = prompts
+        knownHosts = KnownHostsStore(promptCoordinator: prompts)
+        addTeardownBlock { await prompts.resetForTesting() }
     }
 
     func testStoredKeyDecidesWhateverDNSSays() async throws {
@@ -93,7 +101,7 @@ final class KnownHostsTrustTests: XCTestCase {
         try store(fingerprint(1), in: container)
 
         do {
-            try await KnownHostsStore.shared.validate(
+            try await knownHosts.validate(
                 KnownHostTrustRequest(
                     hostname: hostname,
                     port: 22,
@@ -112,13 +120,13 @@ final class KnownHostsTrustTests: XCTestCase {
         }
         XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
 
-        let refused = await KnownHostsStore.shared.refusedKeyType(fingerprint: fingerprint(2), hostname: hostname, port: 22)
+        let refused = await knownHosts.refusedKeyType(fingerprint: fingerprint(2), hostname: hostname, port: 22)
         XCTAssertEqual(refused, "ssh-rsa")
     }
 
     func testTrustedKeyTypeComesFromTheRecordThatDecides() async throws {
         let container = try makeContainer()
-        let store = KnownHostsStore.shared
+        let store: KnownHostsStore = knownHosts
         let unknownHost = await store.trustedKeyTypes(hostname: hostname, port: 22, container: container)
         XCTAssertEqual(unknownHost, [])
 
@@ -140,7 +148,7 @@ final class KnownHostsTrustTests: XCTestCase {
 
     func testPromptBelongsToTheWindowThatShowsTheConnection() async throws {
         let container = try makeContainer()
-        let coordinator = KnownHostsPromptCoordinator.shared
+        let coordinator: KnownHostsPromptCoordinator = prompts
         coordinator.registerScene("window-1")
         coordinator.registerScene("window-2")
         defer {
@@ -228,9 +236,9 @@ final class KnownHostsTrustTests: XCTestCase {
     ) async -> Outcome {
         let answer = Task { @MainActor in
             while !Task.isCancelled {
-                if let prompt = KnownHostsPromptCoordinator.shared.pendingRequest {
+                if let prompt = prompts.pendingRequest {
                     let approved = (try? onPrompt(prompt.trustRequest)) ?? false
-                    KnownHostsPromptCoordinator.shared.respond(to: prompt, approved: approved)
+                    prompts.respond(to: prompt, approved: approved)
                     return
                 }
                 try? await Task.sleep(nanoseconds: 5_000_000)
@@ -238,7 +246,7 @@ final class KnownHostsTrustTests: XCTestCase {
         }
         defer { answer.cancel() }
         do {
-            try await KnownHostsStore.shared.validate(
+            try await knownHosts.validate(
                 KnownHostTrustRequest(hostname: hostname, port: 22, fingerprint: fingerprint, keyType: "ssh-ed25519"),
                 container: container,
                 sshfpPolicy: dns.map { SSHFPPolicy(resolver: StubSSHFPResolver(result: $0)) }

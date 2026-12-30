@@ -73,7 +73,8 @@ final class RemoteFileBrowserListingTests: XCTestCase {
             autoStart: false,
             downloadRoots: [folder],
             downloadStagingRoot: folder.appendingPathComponent("DownloadStaging"),
-            uploadStagingRoot: folder.appendingPathComponent("UploadStaging")
+            uploadStagingRoot: folder.appendingPathComponent("UploadStaging"),
+            defaults: try makeOwnedDefaults()
         )
         return (engine, container)
     }

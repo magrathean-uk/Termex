@@ -272,6 +272,13 @@ struct KnownHostsJumpRouteError: LocalizedError {
 actor KnownHostsStore: KnownHostsTrustValidating {
     static let shared = KnownHostsStore()
 
+    /// Where the user is asked about a new key; nil means the app's coordinator.
+    private let promptCoordinator: KnownHostsPromptCoordinator?
+
+    init(promptCoordinator: KnownHostsPromptCoordinator? = nil) {
+        self.promptCoordinator = promptCoordinator
+    }
+
     /// The key that was last refused as changed, for each endpoint. Its type is needed when the
     /// user accepts that key.
     private var refusedKeys: [KnownHostEndpointKey: KnownHostTrustRequest] = [:]
@@ -336,7 +343,9 @@ actor KnownHostsStore: KnownHostsTrustValidating {
             if try acceptStoredKey(trustRequest, container: container) { return }
         }
 
-        let decision = await KnownHostsPromptCoordinator.shared.requestDecision(for: question)
+        let prompts: KnownHostsPromptCoordinator
+        if let promptCoordinator { prompts = promptCoordinator } else { prompts = await KnownHostsPromptCoordinator.shared }
+        let decision = await prompts.requestDecision(for: question)
 
         guard decision else {
             throw KnownHostsError.trustDenied(hostname: trustRequest.hostname, port: trustRequest.port)

@@ -12,6 +12,15 @@ import XCTest
 /// stale connection-task cleanup after a quick disconnect and reconnect (#38).
 @MainActor
 final class TerminalSessionEngineLifecycleTests: XCTestCase {
+    private lazy var events = makeIdleEventStore()
+    private var shortcutStore: TermexShortcutRequestStore!
+
+    override func setUp() async throws {
+        try await super.setUp()
+        keepLogLinesOutOfTheApp()
+        shortcutStore = TermexShortcutRequestStore(defaults: try makeOwnedDefaults())
+    }
+
     private let firstForward = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000)
     private let secondForward = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 9090, targetHost: "127.0.0.1", targetPort: 4000)
 
@@ -203,7 +212,8 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             server: server,
             isDemoModeEnabled: { false },
             transport: .live,
-            localSessionFactory: { _ in driver.makeNextSession() }
+            localSessionFactory: { _ in driver.makeNextSession() },
+            eventStore: events
         )
 
         engine.start(using: context)
@@ -736,7 +746,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let started = await eventually(timeout: 0.2) { await !transport.startedHandles().isEmpty }
         XCTAssertFalse(started)
         XCTAssertTrue(engine.activeForwards.isEmpty)
-        let events = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
+        let events = self.events.recentEvents(for: engine.server.id).map(\.kind)
         XCTAssertFalse(events.contains("forward.retry"), "a start was already under way when the row went")
         engine.disconnect()
     }
@@ -1540,13 +1550,13 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         driver.session(attempt: 0)?.endOutput()
         let lost = await eventually { !engine.isConnected && engine.showReconnectPrompt }
         XCTAssertTrue(lost)
-        let store = TermexShortcutRequestStore()
+        let store: TermexShortcutRequestStore = shortcutStore
         store.request(.runSnippet(serverID: engine.server.id, snippetID: UUID()))
         guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
         store.activate(envelope)
         defer { _ = store.discardActive(requestID: envelope.id) }
 
-        let delivery = ShortcutSnippetDelivery(viewModel: TerminalSessionViewModel(engine: engine), modelContext: context) { _ in
+        let delivery = ShortcutSnippetDelivery(viewModel: TerminalSessionViewModel(engine: engine), modelContext: context, store: store) { _ in
             XCTFail("the snippet does not exist")
         }
         let delivering = Task { await delivery.deliver() }
@@ -1561,7 +1571,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let snippet = Snippet(name: "Uptime", command: "uptime")
         context.insert(snippet)
         try context.save()
-        let store = TermexShortcutRequestStore()
+        let store: TermexShortcutRequestStore = shortcutStore
         let feedback = ShortcutFeedbackCenter.shared
         defer { feedback.dismiss() }
         var reads = 0
@@ -1569,6 +1579,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         var delivery = ShortcutSnippetDelivery(
             viewModel: TerminalSessionViewModel(engine: engine),
             modelContext: context,
+            store: shortcutStore,
             run: { delivered.append($0.id) },
             fetchSnippets: { _, _ in
                 reads += 1
@@ -1609,7 +1620,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         // Another snippet exists, so only the id decides.
         context.insert(Snippet(name: "Other", command: "date"))
         try context.save()
-        let store = TermexShortcutRequestStore()
+        let store: TermexShortcutRequestStore = shortcutStore
         let feedback = ShortcutFeedbackCenter.shared
         defer { feedback.dismiss() }
         let request = try activateShortcut(.runSnippet(serverID: engine.server.id, snippetID: UUID()))
@@ -1618,6 +1629,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         await ShortcutSnippetDelivery(
             viewModel: TerminalSessionViewModel(engine: engine),
             modelContext: context,
+            store: shortcutStore,
             run: { _ in XCTFail("the snippet does not exist") }
         ).deliver()
 
@@ -1631,12 +1643,13 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
     func testExpiredOrSupersededShortcutNeitherReadsNorSendsItsSnippet() async throws {
         let (engine, _, _, context) = try await connectedSSHEngine()
-        let store = TermexShortcutRequestStore()
+        let store: TermexShortcutRequestStore = shortcutStore
         let feedback = ShortcutFeedbackCenter.shared
         feedback.dismiss()
         let delivery = ShortcutSnippetDelivery(
             viewModel: TerminalSessionViewModel(engine: engine),
             modelContext: context,
+            store: shortcutStore,
             run: { _ in XCTFail("an outdated request was sent") },
             fetchSnippets: { _, _ in
                 XCTFail("an outdated request read the store")
@@ -1665,7 +1678,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
     /// Queues a shortcut request and hands it to its terminal, as the root view does.
     private func activateShortcut(_ request: PendingShortcutRequest) throws -> ShortcutRequestEnvelope {
-        let store = TermexShortcutRequestStore()
+        let store: TermexShortcutRequestStore = shortcutStore
         store.request(request)
         guard case .request(let envelope) = store.consumePending() else {
             throw CocoaError(.coderValueNotFound)
@@ -1683,7 +1696,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             context.insert(Snippet(id: id, name: "Check", command: command, createdAt: date))
             try context.save()
         }
-        let store = TermexShortcutRequestStore()
+        let store: TermexShortcutRequestStore = shortcutStore
         store.request(.runSnippet(serverID: engine.server.id, snippetID: id))
         guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
         XCTAssertTrue(store.handOver(envelope))
@@ -1695,6 +1708,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         await ShortcutSnippetDelivery(
             viewModel: TerminalSessionViewModel(engine: engine),
             modelContext: context,
+            store: shortcutStore,
             run: { ran.append($0.command) }
         ).deliver()
         XCTAssertEqual(ran, ["date"])
@@ -1892,7 +1906,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
                 "~$ output of the first shell\r\n~$ output of the second shell\r\n"
             )
         }
-        let reported = SessionEventStore.shared.recentEvents(for: engine.server.id).map(\.kind)
+        let reported = events.recentEvents(for: engine.server.id).map(\.kind)
         for kind in ["connection.check.started", "connection.check.failed", "shell.replaced"] {
             XCTAssertEqual(reported.filter { $0 == kind }.count, 1, "\(kind) in \(reported)")
         }
@@ -2277,14 +2291,14 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.start(using: context)
         let failed = await eventually { engine.lifecycleState == .failed }
         XCTAssertTrue(failed)
-        var states = SessionEventStore.shared.recentEvents(for: serverID).map(\.state)
+        var states = events.recentEvents(for: serverID).map(\.state)
         XCTAssertTrue(states.contains("connect.failed"))
         XCTAssertFalse(states.contains("auth.success"), "a refused login was recorded as authenticated")
 
         engine.requestReconnect(using: context)
         let connected = await eventually(timeout: 5) { engine.isConnected }
         XCTAssertTrue(connected)
-        states = SessionEventStore.shared.recentEvents(for: serverID).map(\.state)
+        states = events.recentEvents(for: serverID).map(\.state)
         XCTAssertTrue(states.contains("auth.success"))
         engine.disconnect()
     }
@@ -2462,7 +2476,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let context = ModelContext(try makeContainer())
         let server = ServerProfile(name: "Demo", hostname: "example.com", username: "deploy")
         context.insert(server)
-        let engine = TerminalSessionEngine(server: server, isDemoModeEnabled: { true })
+        let engine = TerminalSessionEngine(server: server, isDemoModeEnabled: { true }, eventStore: events)
         engine.start(using: context)
         XCTAssertEqual(engine.establishedSessionKind, .demo)
         engine.send(ArraySlice(Array("exit\r".utf8)))
@@ -2581,7 +2595,8 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
                 let config = server.tmuxSessionConfig(startupCommands: commands, terminalIsUTF8: isUTF8)
                 onTmuxConfig(config)
                 return config
-            }
+            },
+            eventStore: events
         )
         engine.isNetworkAvailable = { true }
         engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }

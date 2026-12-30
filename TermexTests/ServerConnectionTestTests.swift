@@ -175,8 +175,9 @@ final class ServerConnectionTestTests: XCTestCase {
     }
 
     func testPassphrasesOfTheServerKeyAndTheJumpHostKeyAreAskedFor() async throws {
-        KeyUnlockCache.shared.clearAll()
-        defer { KeyUnlockCache.shared.clearAll() }
+        let forget = { ["server-key", "jump-key"].forEach { KeyUnlockCache.shared.clear(id: $0) } }
+        forget()
+        defer { forget() }
         let container = try makeContainer()
         let context = ModelContext(container)
         for id in ["server-key", "jump-key"] {

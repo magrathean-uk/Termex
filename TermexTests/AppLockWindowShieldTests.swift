@@ -131,8 +131,12 @@ final class AppLockWindowShieldTests: XCTestCase {
 
         let originalKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
+        // A center of its own, so that the app that hosts the tests hears nothing.
+        let center = NotificationCenter()
         window.rootViewController = UIHostingController(
-            rootView: FatalErrorView(message: "The store could not be opened.", appLock: appLock) {}
+            rootView: FatalErrorView(
+                message: "The store could not be opened.", appLock: appLock, notificationCenter: center
+            ) {}
         )
         window.makeKeyAndVisible()
         defer {
@@ -140,14 +144,12 @@ final class AppLockWindowShieldTests: XCTestCase {
             window.rootViewController = nil
             originalKeyWindow?.makeKey()
             defaults.removePersistentDomain(forName: suite)
-            // The app that hosts the tests heard the notification too.
-            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
         }
 
         // The screen listens once it has appeared, so the notification is repeated until it does.
         let deadline = Date().addingTimeInterval(5)
         while !appLock.isLocked, Date() < deadline {
-            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         XCTAssertTrue(appLock.isLocked)

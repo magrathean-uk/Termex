@@ -417,6 +417,7 @@ final class StartupMaintenanceDuringTransferTests: XCTestCase {
         context.insert(record)
         try context.save()
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         let engine = registry.engine(
             forServerID: server.id.uuidString,
             host: SSHHost(hostname: "host.example", username: "deploy"),
@@ -493,12 +494,15 @@ final class UploadStagingRepairTests: XCTestCase {
     func testStagedFileSavedUnderAnEarlierAppContainerIsKept() throws {
         let fileManager = FileManager.default
         let serverID = UUID()
-        let place = "Library/Application Support/UploadStaging/\(serverID.uuidString)/\(UUID().uuidString)/report.txt"
+        // A staging folder of the test's own, inside the app container as the real one is.
+        let rootName = "UploadStagingRepairTests-\(UUID().uuidString)"
+        let stagingRoot = URL.applicationSupportDirectory.appendingPathComponent(rootName, isDirectory: true)
+        defer { try? fileManager.removeItem(at: stagingRoot) }
+        let place = "Library/Application Support/\(rootName)/\(serverID.uuidString)/\(UUID().uuidString)/report.txt"
         let file = URL(fileURLWithPath: AppContainerPath.current(
             "/var/mobile/Containers/Data/Application/\(UUID().uuidString)/\(place)"
         ))
         try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: file.deletingLastPathComponent().deletingLastPathComponent()) }
         try Data("synthetic".utf8).write(to: file)
         let context = try ArchiveImportFixture.makeContext()
         let record = TransferRecord(
@@ -512,7 +516,6 @@ final class UploadStagingRepairTests: XCTestCase {
         let suite = "UploadStagingRepairTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        // Only the staging folder has to be the app's own.
         let drafts = fileManager.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
 
         _ = try AppDataMaintenance.repairDanglingReferences(
@@ -521,6 +524,7 @@ final class UploadStagingRepairTests: XCTestCase {
             policy: DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: defaults)),
             protectedUploadPaths: { [] },
             liveTransferIDs: { [] },
+            uploadStagingRoot: stagingRoot,
             draftStore: RemoteEditorDraftStore(rootURL: drafts)
         )
 
@@ -689,7 +693,7 @@ final class ServerDeletionTests: XCTestCase {
         let (context, server, store, defaults, suite) = try makeFixture()
         defer { defaults.removePersistentDomain(forName: suite) }
         let deletedID = server.id
-        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults, uploadStagingRoot: makeOwnedFolder(), draftStore: RemoteEditorDraftStore(rootURL: makeOwnedFolder())))
         let persisted = ModelContext(context.container)
         let servers = try persisted.fetch(FetchDescriptor<ServerProfile>())
         XCTAssertEqual(servers.count, 1)
@@ -738,7 +742,7 @@ final class ServerDeletionTests: XCTestCase {
             let kept = (deletesTheCopy ? server : copy).persistentModelID
             XCTAssertNotEqual(doomed, kept)
 
-            XCTAssertFalse(try AppDataMaintenance.deleteServer(doomed, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
+            XCTAssertFalse(try AppDataMaintenance.deleteServer(doomed, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults, uploadStagingRoot: makeOwnedFolder(), draftStore: RemoteEditorDraftStore(rootURL: makeOwnedFolder())))
 
             try assertPersistedFixture(context.container, serverID: serverID, store: store)
             // Both have the same identifier, so only the record itself tells which one is left.
@@ -753,7 +757,7 @@ final class ServerDeletionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         var unavailable = store.adapter
         unavailable.delete = { _ in }
-        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: unavailable, defaults: defaults))
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: unavailable, defaults: defaults, uploadStagingRoot: makeOwnedFolder(), draftStore: RemoteEditorDraftStore(rootURL: makeOwnedFolder())))
         let other = ServerProfile(name: "Other", hostname: "other.test", username: "user", passwordKeychainID: "server-secret")
         context.insert(other)
         try context.save()
@@ -766,7 +770,7 @@ final class ServerDeletionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         var unavailable = store.adapter
         unavailable.delete = { _ in }
-        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: unavailable, defaults: defaults))
+        XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: unavailable, defaults: defaults, uploadStagingRoot: makeOwnedFolder(), draftStore: RemoteEditorDraftStore(rootURL: makeOwnedFolder())))
         XCTAssertEqual(store.value("server-secret"), "password")
         try AppDataMaintenance.retryDeletedServerSecretCleanup(in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults)
         XCTAssertNil(store.value("server-secret"))

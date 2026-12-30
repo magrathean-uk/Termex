@@ -227,14 +227,21 @@ private struct SavedRoutePeerFixture: Decodable {
 final class ConnectionResolverConfigTests: XCTestCase {
     private var sshConfig: SSHConfigFixture!
 
+    /// Drops what the cache holds for the keys of these tests, and nothing else.
+    private func forgetPassphrases() {
+        for id in ["work", "other", "locked", "old", "empty-passphrase-key", "wrong-passphrase-key"] {
+            KeyUnlockCache.shared.clear(id: id)
+        }
+    }
+
     override func setUp() async throws {
         try await super.setUp()
         sshConfig = try makeSSHConfigFixture()
-        KeyUnlockCache.shared.clearAll()
+        forgetPassphrases()
     }
 
     override func tearDown() async throws {
-        KeyUnlockCache.shared.clearAll()
+        forgetPassphrases()
         try await super.tearDown()
     }
 

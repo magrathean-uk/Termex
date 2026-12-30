@@ -4,7 +4,7 @@ import XCTest
 final class IncomingURLRouterTests: XCTestCase {
     func testOnlyTheWindowThatReceivedTheLinkTakesIt() async {
         await MainActor.run {
-            let router = IncomingURLRouter.shared
+            let router = IncomingURLRouter()
             let url = URL(string: "ssh://deploy@example.com")!
             _ = router.consumePendingSSHInput()
             defer { _ = router.consumePendingSSHInput() }

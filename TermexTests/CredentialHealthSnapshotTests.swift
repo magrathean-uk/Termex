@@ -156,6 +156,7 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         context.insert(record)
         try context.save()
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         let engine = registry.engine(
             forServerID: serverID,
             host: SSHHost(hostname: "host.example", username: "deploy"),

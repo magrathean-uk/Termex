@@ -169,6 +169,7 @@ final class Phase0HardeningTests: XCTestCase {
         context.insert(record)
         try context.save()
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         let engine = registry.engine(
             forServerID: serverID,
             host: SSHHost(hostname: "host.example", username: "deploy"),
@@ -291,7 +292,8 @@ final class Phase0HardeningTests: XCTestCase {
             livenessGuard: LivenessGuard(),
             backgroundRetryDelay: 0,
             isNetworkAvailable: { network.isOnline },
-            uploadStagingRoot: staging
+            uploadStagingRoot: staging,
+            defaults: try makeOwnedDefaults()
         )
         addTeardownBlock {
             await engine.testTearDownAndWait()

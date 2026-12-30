@@ -345,7 +345,9 @@ final class DemoServerTests: XCTestCase {
             backendFactory: { _ in DemoTransferBackend(sandbox: sandbox) },
             livenessGuard: LivenessGuard(),
             downloadRoots: [destinationFolder],
-            downloadStagingRoot: folder.appendingPathComponent("Staging", isDirectory: true)
+            downloadStagingRoot: folder.appendingPathComponent("Staging", isDirectory: true),
+            uploadStagingRoot: folder.appendingPathComponent("UploadStaging", isDirectory: true),
+            defaults: try makeOwnedDefaults()
         )
         addTeardownBlock {
             await engine.shutDown()
@@ -385,6 +387,7 @@ final class DemoServerTests: XCTestCase {
         let realFile = TransferEngine.downloadsFolder.appendingPathComponent("todo.md")
         let realFileBefore = fileState(realFile)
 
+        try isolate(registry)
         let sandbox = try makeSandbox()
         let folder = try makeOwnedFolder()
         let downloads = folder.appendingPathComponent("Documents/Downloads", isDirectory: true)
