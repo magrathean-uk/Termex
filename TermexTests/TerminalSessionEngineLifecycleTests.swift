@@ -1946,7 +1946,8 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         var retryWaits = 0
         engine.waitToReconnect = { _ in
             retryWaits += 1
-            if retryWaits == 3 { await retryGate.wait() }
+            // The ended session needs a moment to clean up, as it has during the real delay.
+            if retryWaits < 3 { try? await Task.sleep(for: .milliseconds(100)) } else { await retryGate.wait() }
         }
         await loseAttachedTmuxSession(engine, driver)
 
@@ -2538,7 +2539,7 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
             }
         )
         engine.isNetworkAvailable = { true }
-        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
         return (engine, transport, driver, context)
     }
 

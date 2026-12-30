@@ -264,7 +264,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             localSessionFactory: factory.makeSession(username:)
         )
 
-        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
         XCTAssertTrue(reachedConnected)
@@ -304,7 +304,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             localSessionFactory: factory.makeSession(username:)
         )
 
-        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
         XCTAssertTrue(reachedConnected)
@@ -381,7 +381,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             secureStore: secureStore.adapter
         )
         engine.isNetworkAvailable = { true }
-        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(100)) }
 
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == .connected }

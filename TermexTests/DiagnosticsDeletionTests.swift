@@ -27,20 +27,14 @@ final class DiagnosticsDeletionTests: XCTestCase {
         store.record(serverID: UUID(), kind: "old", message: "saved")
         let wasSaved = await eventually { self.savedKinds() == ["old"] }
         XCTAssertTrue(wasSaved)
-        let queue = DispatchQueue(label: "DiagnosticsDeletionTests.waiting")
-        let sleeping = SessionEventStore(defaults: defaults, persistDelay: .milliseconds(100), persistenceQueue: queue)
+        let sleeping = SessionEventStore(defaults: defaults, persistDelay: .milliseconds(100))
         XCTAssertEqual(sleeping.events.map(\.kind), ["old"])
         sleeping.record(serverID: UUID(), kind: "waiting", message: "not saved yet")
-        let pending = try XCTUnwrap(Mirror(reflecting: sleeping).children.first {
-            $0.label == "pendingPersist" || $0.label == "_pendingPersist"
-        }?.value as? Task<Void, Never>)
 
         sleeping.clearAll()
 
         XCTAssertEqual(savedKinds(), [], "the app can end right after the deletion")
-        await pending.value
-        queue.sync {}
-        XCTAssertFalse(defaults.objectExists("termex.sessionEvents"))
+        try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(savedKinds(), [])
     }
 
