@@ -868,22 +868,26 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
 
         let demoServer = app.buttons["root.server.Demo Server"].firstMatch
-        guard scrollToElement(demoServer, in: app) else { return XCTFail("Could not find the demo server") }
-        demoServer.press(forDuration: 0.6)
-        let edit = app.buttons["Edit Server"].firstMatch
-        guard edit.waitForExistence(timeout: 5) else { return XCTFail("Could not edit the demo server") }
-        edit.tap()
-        let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
-        XCTAssertTrue(form.waitForExistence(timeout: 5))
-        let advanced = app.buttons["Advanced terminal options"].firstMatch
-        for _ in 0..<12 where !advanced.isHittable { form.swipeUp() }
-        guard advanced.isHittable else { return XCTFail("Could not open the advanced terminal options") }
-        advanced.tap()
-        let lineMode = app.switches["Force Line Mode"].firstMatch
-        for _ in 0..<8 where !lineMode.isHittable { form.swipeUp() }
-        guard lineMode.isHittable else { return XCTFail("Could not enable Force Line Mode") }
-        if lineMode.value as? String != "1" { lineMode.tap() }
-        app.buttons["editServer.save"].tap()
+        func setLineMode(_ isOn: Bool) {
+            guard scrollToElement(demoServer, in: app) else { return XCTFail("Could not find the demo server") }
+            demoServer.press(forDuration: 0.6)
+            let edit = app.buttons["Edit Server"].firstMatch
+            guard edit.waitForExistence(timeout: 5) else { return XCTFail("Could not edit the demo server") }
+            edit.tap()
+            let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
+            XCTAssertTrue(form.waitForExistence(timeout: 5))
+            let advanced = app.buttons["Advanced terminal options"].firstMatch
+            for _ in 0..<12 where !advanced.isHittable { form.swipeUp() }
+            guard advanced.isHittable else { return XCTFail("Could not open the advanced terminal options") }
+            advanced.tap()
+            let lineMode = app.switches["Force Line Mode"].firstMatch
+            for _ in 0..<8 where !lineMode.isHittable { form.swipeUp() }
+            guard lineMode.isHittable else { return XCTFail("Could not change Force Line Mode") }
+            if lineMode.value as? String != (isOn ? "1" : "0") { lineMode.tap() }
+            app.buttons["editServer.save"].tap()
+            XCTAssertTrue(waitForVisibility(of: form, visible: false))
+        }
+        setLineMode(true)
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
         XCTAssertTrue(waitForTerminalReady(named: "Demo Server", in: app, timeout: 15))
 
@@ -953,6 +957,26 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(waitForVisibility(of: reveal, visible: true))
         XCTAssertEqual(reveal.label, "Show Text")
         XCTAssertFalse(preview.exists)
+
+        // Line mode that goes off with a held line asks about it, and shows it only on request.
+        app.navigationBars["Demo Server"].buttons.element(boundBy: 0).tap()
+        setLineMode(false)
+        XCTAssertTrue(tapWhenHittable(demoServer, in: app, timeout: 5))
+        let heldText = NSPredicate(format: "label CONTAINS 'fixture-next'")
+        let question = app.alerts["Send Held Text?"]
+        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        XCTAssertFalse(question.staticTexts.matching(heldText).firstMatch.exists)
+        question.buttons["Show Text"].tap()
+        let answer = app.alerts["Held Text"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        XCTAssertTrue(answer.staticTexts.matching(heldText).firstMatch.exists)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        XCTAssertFalse(answer.exists)
+        question.buttons["Discard"].tap()
+        XCTAssertTrue(waitForVisibility(of: question, visible: false))
     }
 
     @MainActor
