@@ -869,6 +869,109 @@ final class ArchitectureDeepeningTests: XCTestCase {
         }
     }
 
+    /// The form is open while another window or iCloud saves another sign-in choice.
+    func testFormKeepsANewerSignInChoiceUnlessItChangedItsOwn() throws {
+        enum Edit: CaseIterable { case none, hiddenPassword, password, key, identitiesOnly, host }
+        for edit in Edit.allCases {
+            let container = try makeContainer()
+            let context = ModelContext(container)
+            let store = RecordingSecureStore()
+            let certificates = [UUID(), UUID()]
+            let server = ServerProfile(
+                name: "Prod", hostname: "prod.example.com", username: "deploy", authModeRaw: AuthMode.key.rawValue
+            )
+            server.preferredKeyIDs = ["key-id"]
+            server.preferredCertificateIDs = certificates
+            context.insert(server)
+            try context.save()
+            let opened = SignInChoice(server)
+
+            server.authMode = .password
+            server.passwordKeychainID = "newer-password"
+            server.preferredKeyIDs = []
+            server.preferredCertificateIDs = []
+            server.identitiesOnly = true
+            store.seed(id: "newer-password", value: "newer-secret")
+            try context.save()
+
+            // What the form shows, in another order than it was stored.
+            var draft = OnboardingServerDraft(
+                name: "Renamed", hostname: "prod.example.com", port: 22, username: "deploy",
+                password: "", authMode: .key, preferredKeyIDs: ["key-id"],
+                preferredCertificateIDs: certificates.reversed(),
+                identitiesOnly: false, portForwards: [], jumpHostID: nil
+            )
+            switch edit {
+            case .none: break
+            // Typed under Password, then hidden again by going back to Key.
+            case .hiddenPassword: draft.password = "typed-secret"
+            case .host: draft.hostname = "elsewhere.example.com"
+            case .password: (draft.authMode, draft.password) = (.password, "typed-secret")
+            case .key: draft.preferredKeyIDs = ["key-id", "other-key"]
+            case .identitiesOnly: draft.identitiesOnly = true
+            }
+            try ServerProfileWriter.save(
+                draft, mode: .update(server), openedWith: opened, context: context, secureStore: store.adapter
+            )
+            let keepsNewer = edit == .none || edit == .hiddenPassword
+
+            let reader = ModelContext(container)
+            try withExtendedLifetime(reader) {
+                let stored = try XCTUnwrap(reader.fetch(FetchDescriptor<ServerProfile>()).first)
+                XCTAssertEqual(stored.name, "Renamed", "\(edit)")
+                XCTAssertEqual(stored.authMode, keepsNewer ? .password : draft.authMode, "\(edit)")
+                XCTAssertEqual(stored.preferredKeyIDs, keepsNewer ? [] : draft.preferredKeyIDs, "\(edit)")
+                XCTAssertEqual(stored.preferredCertificateIDs, keepsNewer ? [] : draft.preferredCertificateIDs, "\(edit)")
+                XCTAssertEqual(stored.identitiesOnly, keepsNewer ? true : draft.identitiesOnly, "\(edit)")
+                XCTAssertEqual(stored.passwordKeychainID == nil, stored.authMode == .key, "\(edit)")
+            }
+            let secret = store.savedPayloads["newer-password"].map { String(decoding: $0, as: UTF8.self) }
+            switch edit {
+            case .none, .hiddenPassword: XCTAssertEqual(secret, "newer-secret", "\(edit)")
+            case .password: XCTAssertEqual(secret, "typed-secret")
+            // The newer password was for the old host, so a new one does not get it.
+            case .key, .identitiesOnly, .host: XCTAssertNil(secret, "\(edit)")
+            }
+        }
+    }
+
+    /// The form does not show the key settings of a password login, so filling them in from an SSH config entry
+    /// does not count as a choice. They are still saved when nobody else changed the sign-in.
+    func testHiddenKeySettingsOfAPasswordLoginAreNotASignInChoice() throws {
+        for switchesToKey in [true, false] {
+            let container = try makeContainer()
+            let context = ModelContext(container)
+            let store = RecordingSecureStore()
+            store.seed(id: "saved-password", value: "secret")
+            let server = ServerProfile(
+                name: "Prod", hostname: "prod.example.com", username: "deploy",
+                passwordKeychainID: "saved-password", authModeRaw: AuthMode.password.rawValue
+            )
+            context.insert(server)
+            try context.save()
+            let opened = SignInChoice(server)
+            if switchesToKey {
+                server.authMode = .key
+                server.passwordKeychainID = nil
+                server.preferredKeyIDs = ["key-id"]
+                try context.save()
+            }
+
+            try ServerProfileWriter.save(
+                OnboardingServerDraft(
+                    name: "Renamed", hostname: "prod.example.com", port: 22, username: "deploy",
+                    password: "", authMode: .password, preferredKeyIDs: [], preferredCertificateIDs: [],
+                    identitiesOnly: true, portForwards: [], jumpHostID: nil
+                ),
+                mode: .update(server), openedWith: opened, context: context, secureStore: store.adapter
+            )
+            XCTAssertEqual(server.name, "Renamed")
+            XCTAssertEqual(server.authMode, switchesToKey ? .key : .password)
+            XCTAssertEqual(server.preferredKeyIDs, switchesToKey ? ["key-id"] : [])
+            XCTAssertEqual(server.identitiesOnly, !switchesToKey)
+        }
+    }
+
     func testTmuxResumeCoordinatorConsumesSplitMarkersAndPreservesCleanOutput() {
         var coordinator = TmuxResumeCoordinator()
 

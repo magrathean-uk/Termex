@@ -346,7 +346,14 @@ final class TerminalSessionEngine {
     /// Set by the switch below the password field.
     var savesTypedPassword = false
     /// A typed password that goes to the Keychain once the server has accepted it.
-    private var passwordToSave: String?
+    private var passwordToSave: PasswordToSave?
+
+    /// The typed password, with what was saved for the server when it was typed.
+    private struct PasswordToSave {
+        let password: String
+        let savedID: String?
+        let saved: SecretLookup<Data>
+    }
 
     enum EnvironmentalStatus {
         case good, moderate, poor
@@ -484,7 +491,13 @@ final class TerminalSessionEngine {
     func connectWithPassword(_ password: String, using modelContext: ModelContext) {
         typedPasswords.set(password, for: passwordRequester)
         if passwordRequester == nil { typedPasswordLogin = destinationLogin }
-        passwordToSave = savesTypedPassword && canSaveTypedPassword ? password : nil
+        passwordToSave = savesTypedPassword && canSaveTypedPassword
+            ? PasswordToSave(
+                password: password,
+                savedID: server.passwordKeychainID,
+                saved: secureStore.lookUp(server.passwordKeychainID)
+            )
+            : nil
         savesTypedPassword = false
         connect(using: modelContext)
     }
@@ -501,11 +514,24 @@ final class TerminalSessionEngine {
         passwordRequester == nil && server.modelContext != nil && server.authMode != .key
     }
 
+    /// Whether another password was saved, or the saved one removed, since `accepted` was typed. A saved
+    /// password that cannot be read does not count: saving then says why it fails.
+    private func savedPasswordChanged(since accepted: PasswordToSave) -> Bool {
+        guard accepted.savedID == server.passwordKeychainID else { return true }
+        switch (accepted.saved, secureStore.lookUp(server.passwordKeychainID)) {
+        case (.found(let old), .found(let new)): return old != new
+        case (.found, .missing), (.missing, .found): return true
+        default: return false
+        }
+    }
+
     private func saveAcceptedPassword() {
-        guard let password = passwordToSave else { return }
+        guard let accepted = passwordToSave else { return }
         passwordToSave = nil
         // The server was edited while this connection was being made.
-        guard typedPasswordLogin == destinationLogin else { return }
+        guard typedPasswordLogin == destinationLogin, canSaveTypedPassword,
+              !savedPasswordChanged(since: accepted) else { return }
+        let password = accepted.password
         let previousID = server.passwordKeychainID
         do {
             try CredentialRepair.savePassword(password, for: server, secureStore: secureStore)
@@ -674,7 +700,9 @@ final class TerminalSessionEngine {
                 let auth = connectionPlan.auth
                 let proxyHops = connectionPlan.proxyHops
                 let host = connectionPlan.host
-                await MainActor.run {
+                try await MainActor.run {
+                    // A cancelled attempt must not name its account in Recent Events.
+                    try Task.checkCancellation()
                     self.recordEvent(
                         kind: "auth.ready",
                         message: "Credentials ready for \(host.username)@\(host.hostname):\(host.port)."

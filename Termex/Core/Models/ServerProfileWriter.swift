@@ -42,6 +42,53 @@ enum ServerProfileWriterError: LocalizedError, Equatable {
     }
 }
 
+/// The sign-in part of a server form, to notice whether the user changed it.
+struct SignInChoice: Equatable {
+    private let authMode: AuthMode
+    private let keyIDs: Set<String>
+    private let certificateIDs: Set<UUID>
+    private let identitiesOnly: Bool
+
+    init(_ server: ServerProfile) {
+        self.init(
+            server.authMode, keyIDs: server.preferredKeyIDs, certificateIDs: server.preferredCertificateIDs,
+            identitiesOnly: server.identitiesOnly
+        )
+    }
+
+    init(_ draft: OnboardingServerDraft) {
+        self.init(
+            draft.authMode, keyIDs: draft.preferredKeyIDs, certificateIDs: draft.preferredCertificateIDs,
+            identitiesOnly: draft.identitiesOnly
+        )
+    }
+
+    /// The form does not show the key settings of a password login, so they are not the user's choice there.
+    private init(_ mode: AuthMode, keyIDs: [String], certificateIDs: [UUID], identitiesOnly: Bool) {
+        let usesKeys = mode != .password
+        authMode = mode
+        self.keyIDs = usesKeys ? Set(keyIDs) : []
+        self.certificateIDs = usesKeys ? Set(certificateIDs) : []
+        self.identitiesOnly = usesKeys && identitiesOnly
+    }
+}
+
+private extension OnboardingServerDraft {
+    /// Takes a newer sign-in choice of `server` when the user left that part of a form alone that was opened
+    /// with `opened`. Another window or iCloud can have saved it meanwhile, and writing the old one back would
+    /// also delete the newer password.
+    mutating func keepStoredSignIn(of server: ServerProfile, openedWith opened: SignInChoice) {
+        // A password that was typed and then hidden by choosing keys is not used.
+        guard password.isEmpty || authMode == .key,
+              SignInChoice(self) == opened, SignInChoice(server) != opened else { return }
+        password = ""
+        authMode = server.authMode
+        preferredKeyIDs = server.preferredKeyIDs
+        preferredCertificateIDs = server.preferredCertificateIDs
+        identitiesOnly = server.identitiesOnly
+    }
+}
+
 @MainActor
 enum ServerProfileWriter {
     /// Inserts already-built profiles (Tailnet import, Quick Connect) as one batch.
@@ -66,6 +113,7 @@ enum ServerProfileWriter {
     static func save(
         _ draft: OnboardingServerDraft,
         mode: ServerProfileWriterMode,
+        openedWith openedSignIn: SignInChoice? = nil,
         context: ModelContext,
         secureStore: SecureStoreAdapter = .live,
         commit: (ModelContext) throws -> Void = { try $0.save() },
@@ -76,7 +124,8 @@ enum ServerProfileWriter {
             return try insert(draft, context: context, secureStore: secureStore, commit: commit)
         case .update(let server):
             return try update(
-                draft, server: server, context: context, secureStore: secureStore, commit: commit, configLookup: configLookup
+                draft, server: server, openedSignIn: openedSignIn, context: context, secureStore: secureStore,
+                commit: commit, configLookup: configLookup
             )
         }
     }
@@ -154,13 +203,20 @@ enum ServerProfileWriter {
     }
 
     private static func update(
-        _ draft: OnboardingServerDraft,
+        _ form: OnboardingServerDraft,
         server: ServerProfile,
+        openedSignIn: SignInChoice?,
         context: ModelContext,
         secureStore: SecureStoreAdapter,
         commit: (ModelContext) throws -> Void,
         configLookup: (String) throws -> ResolvedHostConfig?
     ) throws -> UUID {
+        var draft = form
+        let keepsDestination = keepsDestination(draft, of: server, configLookup: configLookup)
+        // A newer password belongs to the old destination and must not be sent to a new one.
+        if keepsDestination, let openedSignIn {
+            draft.keepStoredSignIn(of: server, openedWith: openedSignIn)
+        }
         try validate(draft, existing: server, context: context)
 
         let original = ServerProfileSnapshot(server)
@@ -172,7 +228,7 @@ enum ServerProfileWriter {
             let passwordKeychainID = try resolvedPasswordKeychainID(
                 draft: draft,
                 existingPasswordID: server.passwordKeychainID,
-                keepsDestination: keepsDestination(draft, of: server, configLookup: configLookup),
+                keepsDestination: keepsDestination,
                 secureStore: secureStore,
                 stagedIDs: &stagedSecureIDs,
                 replacedPassword: &replacedPassword,

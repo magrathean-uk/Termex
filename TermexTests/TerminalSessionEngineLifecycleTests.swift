@@ -1736,6 +1736,51 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
+    func testTypedPasswordDoesNotReplaceAnEditMadeWhileLoggingIn() async throws {
+        for switchesToKey in [true, false] {
+            let (engine, _, driver, context) = try makeSSHEngine()
+            let login = Gate()
+            driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+            driver.holdOpen(attempt: 1, until: login)
+            engine.start(using: context)
+            try await answerPassword("typed", saving: true, engine, context)
+            let held = await eventually { driver.openCount() == 2 }
+            XCTAssertTrue(held)
+
+            if switchesToKey {
+                engine.server.authMode = .key
+                try context.save()
+            } else {
+                try secureStore.adapter.save(savedPasswordID, Data("newer".utf8))
+            }
+            await login.open()
+            let connected = await eventually { engine.isConnected }
+            XCTAssertTrue(connected)
+            XCTAssertEqual(savedPassword, switchesToKey ? "secret" : "newer", "switchesToKey: \(switchesToKey)")
+            engine.disconnect()
+        }
+    }
+
+    func testTypedPasswordThatCannotBeSavedOnALockedDeviceIsReported() async throws {
+        let (engine, _, driver, context) = try makeSSHEngine()
+        let login = Gate()
+        driver.failOpen(attempt: 0, with: SSHCoreError.authenticationFailed)
+        driver.holdOpen(attempt: 1, until: login)
+        engine.start(using: context)
+        try await answerPassword("typed", saving: true, engine, context)
+        let held = await eventually { driver.openCount() == 2 }
+        XCTAssertTrue(held)
+
+        secureStore.setLocked(true)
+        await login.open()
+        let connected = await eventually { engine.isConnected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(engine.errorMessage?.contains("the password could not be saved"), true, "the failure was not named")
+        secureStore.setLocked(false)
+        XCTAssertEqual(savedPassword, "secret")
+        engine.disconnect()
+    }
+
     /// Waits for the error sheet and answers its password field.
     private func answerPassword(
         _ password: String,
@@ -2907,16 +2952,32 @@ private final class LifecycleSession: TerminalTransportSession, @unchecked Senda
 }
 
 private final class LifecycleSecureStore: @unchecked Sendable {
+    struct LockedError: Error {}
+
     private let lock = NSLock()
     private var storage: [String: Data] = [:]
 
+    private var isLocked = false
+
     func seed(id: String, data: Data) { lock.withLock { storage[id] = data } }
+
+    /// As with a locked device: what is stored can neither be read nor replaced.
+    func setLocked(_ locked: Bool) { lock.withLock { isLocked = locked } }
 
     var adapter: SecureStoreAdapter {
         SecureStoreAdapter(
-            read: { [self] id in lock.withLock { storage[id] } },
-            presenceStatus: { [self] id in lock.withLock { storage[id] == nil ? .missing : .present } },
-            save: { [self] id, data in lock.withLock { storage[id] = data } },
+            read: { [self] id in lock.withLock { isLocked ? nil : storage[id] } },
+            presenceStatus: { [self] id in
+                lock.withLock {
+                    isLocked ? .unavailable(errSecInteractionNotAllowed) : storage[id] == nil ? .missing : .present
+                }
+            },
+            save: { [self] id, data in
+                try lock.withLock {
+                    if isLocked { throw LockedError() }
+                    storage[id] = data
+                }
+            },
             delete: { [self] id in lock.withLock { _ = storage.removeValue(forKey: id) } }
         )
     }
