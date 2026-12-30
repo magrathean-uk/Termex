@@ -1936,13 +1936,13 @@ final class SSHConnection: @unchecked Sendable {
 
     /// Replaces the schedule there is; nil ends it. Like every change of the
     /// schedule it takes effect on the event loop, in the order of the calls.
-    func applyKeepAlive(interval: TimeInterval?) {
+    func applyKeepAlive(interval: TimeInterval?, minimumInterval: TimeInterval = 1) {
         guard let interval else {
             stopKeepAlive()
             return
         }
         guard let channel else { return }
-        channel.eventLoop.execute { self.startKeepAlive(interval: max(1, interval), on: channel) }
+        channel.eventLoop.execute { self.startKeepAlive(interval: max(minimumInterval, interval), on: channel) }
     }
 
     /// For a connection that others use already. The shortest interval that any of

@@ -51,22 +51,18 @@ final class SSHCoreHardeningTests: XCTestCase {
     // MARK: - 1. Key count
 
     func testHugeKeyCountIsRejectedWithoutAllocating() {
-        let file = keyFile(keyCount: UInt32.max, publicKeysWritten: 1)
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.publicKeyInfo(file)) {
-            XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat)
-        }
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.isEncrypted(file)) {
-            XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat)
-        }
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.parse(file, passphrase: nil)) {
-            XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat)
-        }
-    }
-
-    func testMoreThanOneKeyIsRejectedAtTheHeader() {
-        let file = keyFile(keyCount: 2, publicKeysWritten: 2)
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.isEncrypted(file)) {
-            XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat)
+        let cases: [(UInt32, Int)] = [(2, 2), (UInt32.max, 1)]
+        for (count, written) in cases {
+            let file = keyFile(keyCount: count, publicKeysWritten: written)
+            XCTAssertThrowsError(try OpenSSHPrivateKeyParser.publicKeyInfo(file), "count \(count)") {
+                XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat, "count \(count)")
+            }
+            XCTAssertThrowsError(try OpenSSHPrivateKeyParser.isEncrypted(file), "count \(count)") {
+                XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat, "count \(count)")
+            }
+            XCTAssertThrowsError(try OpenSSHPrivateKeyParser.parse(file, passphrase: nil), "count \(count)") {
+                XCTAssertEqual($0 as? OpenSSHKeyParserError, .invalidFormat, "count \(count)")
+            }
         }
     }
 
@@ -86,18 +82,13 @@ final class SSHCoreHardeningTests: XCTestCase {
     }
 
     func testCraftedKeyWithHugeRoundsFailsFastInsteadOfDerivingForever() {
-        let file = keyFile(cipher: "aes256-ctr", kdf: "bcrypt", kdfOptions: bcryptOptions(rounds: UInt32.max))
-        let started = Date()
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.parse(file, passphrase: "x")) {
-            XCTAssertEqual($0 as? OpenSSHKeyParserError, .unsupportedKDFRounds)
-        }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
-    }
-
-    func testZeroRoundsAreRejected() {
-        let file = keyFile(cipher: "aes256-ctr", kdf: "bcrypt", kdfOptions: bcryptOptions(rounds: 0))
-        XCTAssertThrowsError(try OpenSSHPrivateKeyParser.parse(file, passphrase: "x")) {
-            XCTAssertEqual($0 as? OpenSSHKeyParserError, .unsupportedKDFRounds)
+        for rounds in [UInt32(0), UInt32.max] {
+            let file = keyFile(cipher: "aes256-ctr", kdf: "bcrypt", kdfOptions: bcryptOptions(rounds: rounds))
+            let started = Date()
+            XCTAssertThrowsError(try OpenSSHPrivateKeyParser.parse(file, passphrase: "x"), "rounds \(rounds)") {
+                XCTAssertEqual($0 as? OpenSSHKeyParserError, .unsupportedKDFRounds, "rounds \(rounds)")
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2, "rounds \(rounds)")
         }
     }
 

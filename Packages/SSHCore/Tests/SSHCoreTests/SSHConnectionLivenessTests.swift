@@ -137,12 +137,13 @@ final class SSHConnectionLivenessTests: XCTestCase {
         let client = SSHClient()
         await client.setHostKeyValidator(PinnedHostKeys(server))
         let (shell, connection) = try await session(client, server, keepAliveInterval: 1)
+        connection.applyKeepAlive(interval: 0.5, minimumInterval: 0.5)
 
         let channel = try XCTUnwrap(connection.channel)
         let alive = await connection.checkLiveness(on: channel, deadline: 3)
         XCTAssertTrue(alive, "the server answers the probe")
-        // Three missed replies would close the connection after four seconds.
-        try await Task.sleep(nanoseconds: 5_000_000_000)
+        // Three missed replies would close the connection after two seconds.
+        try await Task.sleep(nanoseconds: 3_000_000_000)
         XCTAssertTrue(connection.isActive)
         XCTAssertNil(shell.end)
 
@@ -156,7 +157,12 @@ final class SSHConnectionLivenessTests: XCTestCase {
     func testProbingAllConnectionsClosesOnlyTheDeadOnes() async throws {
         let healthy = try await LoopbackSSHServer.start()
         let dead = try await LoopbackSSHServer.start()
-        let client = SSHClient()
+        let client = SSHClient(
+            reconnectBackoff: .default,
+            reconnectSleep: { try await Task.sleep(nanoseconds: UInt64(max($0, 0) * 1_000_000_000)) },
+            reconnectRandomFraction: { Double.random(in: -1...1) },
+            livenessProbe: { await $0.checkLiveness(on: $1, deadline: 1.5) }
+        )
         await client.setHostKeyValidator(PinnedHostKeys(healthy, dead))
         let (healthyShell, healthyConnection) = try await session(client, healthy, keepAliveInterval: nil)
         let (deadShell, deadConnection) = try await session(client, dead, keepAliveInterval: nil)

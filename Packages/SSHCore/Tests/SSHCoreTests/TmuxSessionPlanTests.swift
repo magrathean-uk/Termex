@@ -156,6 +156,9 @@ final class TmuxSessionPlanTests: XCTestCase {
         XCTAssertFalse(script.contains(TmuxAttachResult.attached.marker))
         XCTAssertTrue(script.contains("tmux set-hook -u -t"))
         XCTAssertTrue(script.contains("\ntmux -u attach-session -t"))
+        var nonUTF8 = decisionConfig()
+        nonUTF8.terminalIsUTF8 = false
+        XCTAssertTrue(TmuxSessionPlan.attachCommand(for: nonUTF8).contains("\ntmux attach-session -t"), "non-UTF8 terminal")
         XCTAssertTrue(script.contains("tmux_status=$?"))
         XCTAssertTrue(script.contains(#"exit "$tmux_status""#))
         XCTAssertFalse(script.contains(TmuxAttachResult.attachFailed.marker))
@@ -217,12 +220,6 @@ final class TmuxSessionPlanTests: XCTestCase {
         )
         XCTAssertTrue(script.contains("tmux send-keys -t \"$termex_session:\" \(typedLine) C-m"))
         XCTAssertFalse(script.contains(TmuxAttachResult.startupCommandFailed.marker))
-    }
-
-    func testTerminalWithoutUTF8DoesNotForceIt() {
-        var config = decisionConfig()
-        config.terminalIsUTF8 = false
-        XCTAssertTrue(TmuxSessionPlan.attachCommand(for: config).contains("\ntmux attach-session -t"))
     }
 
     func testAttachCommandDoesNotContainRawRuntimeMarkers() {

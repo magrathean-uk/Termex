@@ -72,13 +72,15 @@ actor SSHForwardManager {
     private var remoteForwards: [UUID: RemoteForwardKey] = [:]
     private var isClosing = false
     private let runListener: @Sendable (PortForwardingServer) async throws -> Int
-    private static let stopAnswerTimeout: TimeInterval = 5
+    private let stopAnswerTimeout: TimeInterval
 
     init(
         connection: SSHConnection,
+        stopAnswerTimeout: TimeInterval = 5,
         runListener: @escaping @Sendable (PortForwardingServer) async throws -> Int = { try await $0.run() }
     ) {
         self.connection = connection
+        self.stopAnswerTimeout = stopAnswerTimeout
         self.runListener = runListener
     }
 
@@ -182,7 +184,7 @@ actor SSHForwardManager {
         if let key = remoteForwards.removeValue(forKey: handle.id) {
             await connection?.removeRemoteForward(key)
             try? await connection?.cancelTCPForwardRequest(
-                host: key.host, port: key.port, answerWithin: Self.stopAnswerTimeout
+                host: key.host, port: key.port, answerWithin: stopAnswerTimeout
             )
         }
     }

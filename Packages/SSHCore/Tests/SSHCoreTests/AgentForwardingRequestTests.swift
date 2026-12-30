@@ -47,20 +47,24 @@ final class AgentForwardingRequestTests: XCTestCase {
 
     // MARK: Shell channel
 
-    func testShellSendsAgentRequestOnceBeforePtyAndShell() throws {
-        let events = try outboundEvents {
-            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
-                                initialColumns: 80, initialRows: 24, requestAgentForwarding: true)
+    func testSessionChannelsSendTheAgentRequestOnceAndOnlyWhenAsked() {
+        let cases: [(String, () -> ChannelHandler, [String])] = [
+            ("shell enabled", { ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
+                initialColumns: 80, initialRows: 24, requestAgentForwarding: true) }, ["auth-agent-req", "pty-req", "shell"]),
+            ("shell disabled", { ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
+                initialColumns: 80, initialRows: 24, requestAgentForwarding: false) }, ["pty-req", "shell"]),
+            ("exec enabled", { ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: true) { _ in } },
+             ["auth-agent-req", "exec"]),
+            ("exec disabled", { ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: false) { _ in } }, ["exec"]),
+        ]
+        for (name, make, expected) in cases {
+            do {
+                let events = try outboundEvents(make)
+                XCTAssertEqual(events, expected, name)
+            } catch {
+                XCTFail("\(name): \(error)")
+            }
         }
-        XCTAssertEqual(events, ["auth-agent-req", "pty-req", "shell"])
-    }
-
-    func testShellSendsNoAgentRequestWhenNotRequested() throws {
-        let events = try outboundEvents {
-            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
-                                initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
-        }
-        XCTAssertEqual(events, ["pty-req", "shell"])
     }
 
     /// A command takes the place of the login shell, on the same terminal.
@@ -76,20 +80,6 @@ final class AgentForwardingRequestTests: XCTestCase {
     }
 
     // MARK: Exec channel
-
-    func testExecSendsAgentRequestOnceBeforeExec() throws {
-        let events = try outboundEvents {
-            ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: true) { _ in }
-        }
-        XCTAssertEqual(events, ["auth-agent-req", "exec"])
-    }
-
-    func testExecSendsNoAgentRequestWhenNotRequested() throws {
-        let events = try outboundEvents {
-            ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: false) { _ in }
-        }
-        XCTAssertEqual(events, ["exec"])
-    }
 
     func testAgentRequestDoesNotAskForAReply() throws {
         let recorder = OutboundEventRecorder()
