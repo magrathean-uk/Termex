@@ -929,7 +929,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "99999999-9999-9999-9999-999999999999")!,
             initialPath: "/srv/app",
-            backend: backend
+            backend: backend,
+            offlineCache: OfflineRemoteFileCache(rootURL: try makeOwnedFolder())
         )
 
         await viewModel.load()
@@ -956,7 +957,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")!,
             initialPath: "/srv/app",
-            backend: backend
+            backend: backend,
+            offlineCache: OfflineRemoteFileCache(rootURL: try makeOwnedFolder())
         )
 
         await viewModel.load()
@@ -989,7 +991,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "cccccccc-cccc-cccc-cccc-cccccccccccc")!,
             initialPath: "/srv/app",
-            backend: backend
+            backend: backend,
+            offlineCache: OfflineRemoteFileCache(rootURL: try makeOwnedFolder())
         )
 
         await viewModel.load()
@@ -1022,7 +1025,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "dddddddd-dddd-dddd-dddd-dddddddddddd")!,
             initialPath: "/srv/app",
-            backend: backend
+            backend: backend,
+            offlineCache: OfflineRemoteFileCache(rootURL: try makeOwnedFolder())
         )
 
         await viewModel.load()
@@ -1057,7 +1061,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let viewModel = RemoteFileBrowserViewModel(
             serverID: UUID(uuidString: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")!,
             initialPath: "/srv/app",
-            backend: backend
+            backend: backend,
+            offlineCache: OfflineRemoteFileCache(rootURL: try makeOwnedFolder())
         )
 
         await viewModel.load()
