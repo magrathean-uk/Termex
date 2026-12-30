@@ -78,6 +78,8 @@ final class OverwritePromptQueueTests: XCTestCase {
             )
             record.state = .completedVerified
             context.insert(record)
+            // In demo mode an engine shows only the transfers of demo mode.
+            TransferMemos(defaults: .standard).rememberDemoTransfer(record.id)
             engines.append(registry.engine(
                 forServerID: serverID,
                 host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
@@ -85,6 +87,8 @@ final class OverwritePromptQueueTests: XCTestCase {
                 modelContext: context
             ))
         }
+        let recordIDs = engines.flatMap(\.recent).map(\.id)
+        defer { recordIDs.forEach(TransferMemos(defaults: .standard).forgetDemoTransfer) }
         XCTAssertEqual(engines.map(\.recent.count), [1, 1])
         // Deleting a server deletes its records before its engine goes.
         for record in engines[0].recent {
@@ -101,11 +105,12 @@ final class OverwritePromptQueueTests: XCTestCase {
         if case .password = engines[1].auth {} else { XCTFail("The other engine lost its login") }
         // A real overwrite wait holds the first download in flight with a second one queued.
         let kept = engines[1]
-        let existing = directory.appendingPathComponent("keep.md")
+        // A download keeps the name that its file has on the server.
+        let existing = directory.appendingPathComponent("todo.md")
         try Data("keep".utf8).write(to: existing)
         kept.enqueueDownloads([
             ("/home/demo/notes/todo.md", existing),
-            ("/home/demo/notes/todo.md", directory.appendingPathComponent("next.md")),
+            ("/home/demo/notes/next.md", directory.appendingPathComponent("next.md")),
         ])
         try await waitUntil { registry.overwritePrompt?.path == existing.path }
         let records = kept.active
@@ -310,6 +315,8 @@ final class OverwritePromptQueueTests: XCTestCase {
         }
         addTeardownBlock {
             await registry.stopAndRemoveAllEngines()
+            // Stopping the engines saves their records once more.
+            withExtendedLifetime(container) {}
             await MainActor.run { UserDefaults.standard.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
         }
         return TwoServers(

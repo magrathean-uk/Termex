@@ -10,7 +10,8 @@ final class GenerateKeyRowsTests: XCTestCase {
     }
 
     private let secureStore = SecureStoreAdapter(
-        read: { _ in nil },
+        // What was saved is read back once.
+        read: { _ in Data() },
         presenceStatus: { _ in .present },
         save: { _, _ in },
         delete: { _ in }

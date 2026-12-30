@@ -2269,7 +2269,7 @@ final class TransferEngineTests: XCTestCase {
         // The app closes here, and the next launch still finds the first server.
         for hostname in ["example.com", "192.0.2.7"] {
             let engine = makeEngine(
-                harness, serverID: "server-1", hostname: hostname, context: ModelContext(harness.container),
+                harness, serverID: harness.engine.serverID, hostname: hostname, context: ModelContext(harness.container),
                 saveSwitch: failingSaves(), downloadRoots: [harness.directory]
             )
             defer { engine.testTearDown() }

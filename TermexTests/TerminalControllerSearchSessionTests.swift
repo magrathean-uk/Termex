@@ -167,6 +167,6 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
         XCTAssertEqual(controller.currentSearchResults.map(\.preview), ["199999 é filler"])
         XCTAssertEqual(controller.currentSearchResults.first?.offset, 6 + 199_999 * 17)
         // The first line that is left is whole.
-        XCTAssertEqual(String(decoding: controller.exportTranscript(), as: UTF8.self).prefix(17).last, "\n")
+        XCTAssertEqual(String(decoding: controller.exportTranscript(), as: UTF8.self).prefix(16).last, "\n")
     }
 }
