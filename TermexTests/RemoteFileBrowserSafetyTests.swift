@@ -12,9 +12,9 @@ final class RemoteFileBrowserSafetyTests: XCTestCase {
     }
 
     @MainActor
-    func testRenameAndCreateFolderRejectUnsafeNamesAndAcceptValidNames() async {
+    func testRenameAndCreateFolderRejectUnsafeNamesAndAcceptValidNames() async throws {
         let backend = BrowserSafetyBackend()
-        let model = RemoteFileBrowserViewModel(serverID: UUID(), initialPath: "/srv", backend: backend)
+        let model = RemoteFileBrowserViewModel(serverID: UUID(), initialPath: "/srv", backend: backend, offlineCache: OfflineRemoteFileCache(rootURL: try makeOwnedFolder()))
         let entry = SFTPClient.DirectoryEntry(filename: "old", path: "/srv/old", longname: "old", attrs: .init(), kind: .file)
         // Rename also refuses an item that is not in the listing, so load it first.
         await backend.setListing([entry])

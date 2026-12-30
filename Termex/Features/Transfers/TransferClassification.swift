@@ -51,3 +51,35 @@ enum TransferClassification {
         state.isUnfinished
     }
 }
+
+/// One reading of the queue for the Transfers sheet, so that a long queue is sorted once for each update and
+/// that emptiness, rows and animations agree.
+struct TransferSheetSections {
+    static let recentLimit = 50
+
+    let inProgress: [TransferRecord]
+    let attention: [TransferRecord]
+    let detached: [TransferRecord]
+    let recent: [TransferRecord]
+    let canCancelAny: Bool
+
+    init(records: [TransferRecord], detached: [TransferRecord]) {
+        let groups = Dictionary(grouping: TransferClassification.unique(records)) { TransferGroup($0.state) }
+        inProgress = Self.sorted(groups[.inProgress] ?? []) { $0.createdAt } by: { $0 < $1 }
+        attention = Self.sorted(groups[.needsAttention] ?? []) { $0.finishedAt ?? $0.createdAt } by: { $0 > $1 }
+        recent = Self.sorted(groups[.recent] ?? []) { $0.finishedAt ?? $0.createdAt } by: { $0 > $1 }
+        self.detached = Self.sorted(detached) { $0.createdAt } by: { $0 > $1 }
+        canCancelAny = groups.values.joined().contains { TransferClassification.canCancel($0.state) }
+    }
+
+    var isEmpty: Bool {
+        inProgress.isEmpty && attention.isEmpty && recent.isEmpty && detached.isEmpty
+    }
+
+    /// Reads each date once, because a stored property costs far more to read than a value. Keeps ties in order.
+    private static func sorted(
+        _ records: [TransferRecord], date: (TransferRecord) -> Date, by areInOrder: (Date, Date) -> Bool
+    ) -> [TransferRecord] {
+        records.map { (date: date($0), record: $0) }.sorted { areInOrder($0.date, $1.date) }.map(\.record)
+    }
+}

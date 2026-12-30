@@ -355,6 +355,7 @@ final class SettingsModuleTests: XCTestCase {
         context.insert(finished)
         try context.save()
         let registry = TransferEngineRegistry()
+        try isolate(registry)
         let engine = registry.engine(
             forServerID: serverID,
             host: SSHHost(hostname: "prod.example", username: "root"),

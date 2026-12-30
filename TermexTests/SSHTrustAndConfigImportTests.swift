@@ -7,13 +7,21 @@ import XCTest
 
 @MainActor
 final class SSHTrustAndConfigImportTests: XCTestCase {
+    /// Their own, so that no prompt of the app is answered or dropped.
+    private var prompts: KnownHostsPromptCoordinator!
+    private var knownHosts: KnownHostsStore!
+
     override func setUp() async throws {
         try await super.setUp()
-        KnownHostsPromptCoordinator.shared.resetForTesting()
+        keepLogLinesOutOfTheApp()
+        let prompts = KnownHostsPromptCoordinator()
+        self.prompts = prompts
+        knownHosts = KnownHostsStore(promptCoordinator: prompts)
+        addTeardownBlock { await prompts.resetForTesting() }
     }
 
     func testKnownHostsPromptCoordinatorCancelsOnlyCanceledDuplicateWaiter() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
+        let coordinator: KnownHostsPromptCoordinator = prompts
 
         let firstDecision = PromptCaller {
             await coordinator.requestDecision(
@@ -54,7 +62,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
     }
 
     func testKnownHostsPromptCoordinatorCancellationAdvancesQueue() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
+        let coordinator: KnownHostsPromptCoordinator = prompts
 
         let firstDecision = PromptCaller {
             await coordinator.requestDecision(
@@ -150,7 +158,7 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
         try context.save()
 
-        try await KnownHostsStore.shared.validate(
+        try await knownHosts.validate(
             KnownHostTrustRequest(
                 hostname: "example.com",
                 port: 22,
@@ -183,43 +191,43 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
         try context.save()
 
-        try await KnownHostsStore.shared.validate(
+        try await knownHosts.validate(
             KnownHostTrustRequest(hostname: "example.com", port: 22, fingerprint: "SHA256:pinned", keyType: "ssh-ed25519"),
             container: container
         )
-        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+        XCTAssertNil(prompts.pendingRequest)
         XCTAssertEqual(try context.fetch(FetchDescriptor<KnownHostRecord>()).count, 1)
 
         do {
-            try await KnownHostsStore.shared.validate(
+            try await knownHosts.validate(
                 KnownHostTrustRequest(hostname: "EXAMPLE.com", port: 22, fingerprint: "SHA256:other", keyType: "ssh-ed25519"),
                 container: container
             )
             XCTFail("A different key under another hostname spelling must be a mismatch")
         } catch KnownHostsError.keyMismatch {
         }
-        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+        XCTAssertNil(prompts.pendingRequest)
 
         // Another port is another endpoint: the pin for port 22 does not cover it.
         let otherPort = Task {
-            try await KnownHostsStore.shared.validate(
+            try await knownHosts.validate(
                 KnownHostTrustRequest(hostname: "example.com", port: 2222, fingerprint: "SHA256:other", keyType: "ssh-ed25519"),
                 container: container
             )
         }
         defer { otherPort.cancel() }
-        for _ in 0..<200 where KnownHostsPromptCoordinator.shared.pendingRequest == nil {
+        for _ in 0..<200 where prompts.pendingRequest == nil {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        let request = try XCTUnwrap(KnownHostsPromptCoordinator.shared.pendingRequest, "port 2222 must be unpinned")
-        KnownHostsPromptCoordinator.shared.respond(to: request, approved: false)
+        let request = try XCTUnwrap(prompts.pendingRequest, "port 2222 must be unpinned")
+        prompts.respond(to: request, approved: false)
         do {
             try await otherPort.value
             XCTFail("The prompt was declined")
         } catch KnownHostsError.trustDenied {
         }
 
-        try await KnownHostsStore.shared.removeEntry(hostname: "EXAMPLE.COM", port: 22, container: container)
+        try await knownHosts.removeEntry(hostname: "EXAMPLE.COM", port: 22, container: container)
         XCTAssertTrue(try context.fetch(FetchDescriptor<KnownHostRecord>()).isEmpty)
     }
 

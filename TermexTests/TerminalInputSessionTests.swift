@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import TerminalKit
 import XCTest
 @testable import Termex
@@ -166,6 +167,24 @@ final class TerminalInputSessionTests: XCTestCase {
         }
     }
 
+    func testLeavingTheAppHidesTheHeldTextAndKeepsTheLine() {
+        for phase in [ScenePhase.inactive, .background] {
+            let (input, around) = makeSession(forceLineMode: true)
+            var reveal = HeldTextReveal()
+            type("secret", input)
+            reveal.toggle(for: input.lineModeStatus)
+            reveal.sceneChanged(to: .active)
+            XCTAssertTrue(reveal.shows(input.lineModeStatus), "\(phase)")
+
+            reveal.sceneChanged(to: phase)
+            XCTAssertFalse(reveal.shows(input.lineModeStatus), "\(phase)")
+            reveal.sceneChanged(to: .active)
+            XCTAssertFalse(reveal.shows(input.lineModeStatus), "\(phase): coming back showed the text again")
+            type("\r", input)
+            XCTAssertEqual(around.sent, Array("secret\r".utf8), "\(phase)")
+        }
+    }
+
     func testLineLeftBySwitchingForceLineModeOffIsSentOrDiscardedOnlyOnRequest() {
         for sends in [true, false] {
             let (input, around) = makeSession(forceLineMode: true)
@@ -173,7 +192,12 @@ final class TerminalInputSessionTests: XCTestCase {
             XCTAssertFalse(input.hasLeftoverLine)
             around.settings.forceLineMode = false
             XCTAssertTrue(input.hasLeftoverLine)
-            XCTAssertTrue(input.leftoverLineMessage.contains("uptime"))
+            XCTAssertFalse(input.leftoverLineMessage.contains("uptime"), "the text was shown without a request")
+            XCTAssertTrue(input.leftoverLineTextMessage.contains("uptime"))
+            var reveal = HeldTextReveal()
+            XCTAssertFalse(reveal.shows(input.leftoverLineStatus))
+            reveal.toggle(for: input.leftoverLineStatus)
+            XCTAssertTrue(reveal.shows(input.leftoverLineStatus))
             if sends { input.sendLeftoverLine() } else { input.discardLeftoverLine() }
             XCTAssertEqual(around.sent, sends ? Array("uptime".utf8) : [])
             XCTAssertFalse(input.state.isHoldingLine)

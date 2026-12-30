@@ -33,6 +33,9 @@ final class TransferEngineRegistry {
     @ObservationIgnored var downloadStagingRoot: URL = TransferEngine.defaultDownloadStagingRoot
     /// What new engines use in demo mode; tests give it their own sandbox.
     @ObservationIgnored var demoBackend: TransferBackendFactory = TransferEngine.demoBackend
+    /// Where new engines copy chosen files and keep their transfer notes; tests replace both.
+    @ObservationIgnored var uploadStagingRoot: URL = TransferEngine.defaultUploadStagingRoot
+    @ObservationIgnored var defaults: UserDefaults = .standard
     @ObservationIgnored private var followsAppMode = false
 
     init() {
@@ -88,7 +91,9 @@ final class TransferEngineRegistry {
             notifyBackgroundRetry: { TransferNotifier.notifyBackgroundRetry(count: $0) },
             downloadRoots: downloadRoots,
             downloadStagingRoot: downloadStagingRoot,
-            isDemo: isDemo
+            uploadStagingRoot: uploadStagingRoot,
+            isDemo: isDemo,
+            defaults: defaults
         )
         // Nothing else transfers yet, so no partial file can be in use.
         if engines.isEmpty {

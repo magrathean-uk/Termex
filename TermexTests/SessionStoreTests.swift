@@ -11,6 +11,11 @@ import XCTest
 /// a stub transport, and the resume record stays in memory.
 @MainActor
 final class SessionStoreTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        keepLogLinesOutOfTheApp()
+    }
+
 
     // MARK: - Resume record
 
@@ -768,7 +773,8 @@ final class SessionStoreTests: XCTestCase {
                             save: { _, _ in },
                             delete: { _ in }
                         ),
-                        localSessionFactory: { _ in StubSession() }
+                        localSessionFactory: { _ in StubSession() },
+                        eventStore: makeIdleEventStore()
                     )
                 )
             },

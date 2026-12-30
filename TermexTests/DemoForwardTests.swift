@@ -7,6 +7,11 @@ import XCTest
 /// Demo forwards with stand-ins for the preview listener: nothing here opens a port.
 @MainActor
 final class DemoForwardTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        keepLogLinesOutOfTheApp()
+    }
+
     private let local = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "localhost", targetPort: 3000)
     private lazy var listeners = FakeDemoListeners()
 
@@ -248,7 +253,8 @@ final class DemoForwardTests: XCTestCase {
         return TerminalSessionEngine(
             server: server,
             isDemoModeEnabled: { true },
-            makeDemoForwardListener: listeners.make
+            makeDemoForwardListener: listeners.make,
+            eventStore: makeIdleEventStore()
         )
     }
 

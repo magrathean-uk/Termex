@@ -14,7 +14,8 @@ final class IncomingURLRouter {
     /// The window that received the link, or nil while no server list has claimed it.
     @ObservationIgnored private var receivingSceneID: String?
 
-    private init() {}
+    /// The app uses `shared`; tests make their own.
+    init() {}
 
     /// The app and the server list of the same window both report a link, in either order. Only the
     /// server list knows its window, so a report without one keeps what the other said.

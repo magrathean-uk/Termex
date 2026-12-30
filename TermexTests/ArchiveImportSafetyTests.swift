@@ -9,9 +9,17 @@ import XCTest
 /// keys sharing an id never overwrite each other and duplicate ids do not trap at launch.
 @MainActor
 final class ArchiveImportSafetyTests: XCTestCase {
+    /// Their own, so that no prompt of the app is answered or dropped.
+    private var prompts: KnownHostsPromptCoordinator!
+    private var knownHosts: KnownHostsStore!
+
     override func setUp() async throws {
         try await super.setUp()
-        KnownHostsPromptCoordinator.shared.resetForTesting()
+        keepLogLinesOutOfTheApp()
+        let prompts = KnownHostsPromptCoordinator()
+        self.prompts = prompts
+        knownHosts = KnownHostsStore(promptCoordinator: prompts)
+        addTeardownBlock { await prompts.resetForTesting() }
     }
 
     // MARK: A changed login target never keeps the old password
@@ -1064,7 +1072,7 @@ final class ArchiveImportSafetyTests: XCTestCase {
         let outcome = OutcomeBox()
         let check = Task { @MainActor in
             do {
-                try await KnownHostsStore.shared.validate(
+                try await knownHosts.validate(
                     KnownHostTrustRequest(hostname: hostname, port: 22, fingerprint: fingerprint, keyType: "ssh-ed25519"),
                     container: container
                 )
@@ -1076,8 +1084,8 @@ final class ArchiveImportSafetyTests: XCTestCase {
             }
         }
         for _ in 0..<500 where outcome.value == nil {
-            if let prompt = KnownHostsPromptCoordinator.shared.pendingRequest {
-                KnownHostsPromptCoordinator.shared.respond(to: prompt, approved: false)
+            if let prompt = prompts.pendingRequest {
+                prompts.respond(to: prompt, approved: false)
                 await check.value
                 return .firstUsePrompt
             }

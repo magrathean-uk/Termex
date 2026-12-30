@@ -32,6 +32,34 @@ final class TransferClassificationTests: XCTestCase {
         XCTAssertTrue(TransferClassification.recent(records).isEmpty)
     }
 
+    func testSheetSectionsKeepOrderTiesAndTheFirstOfADuplicate() {
+        let id = UUID()
+        func dated(_ state: TransferRecord.State, _ created: Double, finished: Double? = nil, id: UUID = UUID()) -> TransferRecord {
+            let result = record(state, id: id)
+            result.createdAt = Date(timeIntervalSince1970: created)
+            result.finishedAt = finished.map(Date.init(timeIntervalSince1970:))
+            return result
+        }
+        let records = [
+            dated(.running, 2), dated(.queued, 1, id: id), dated(.retrying, 1), dated(.failed, 9, id: id),
+            dated(.paused, 1), dated(.failed, 1, finished: 5), dated(.cancelled, 3), dated(.completedVerified, 1, finished: 4),
+        ]
+        let detached = [dated(.queued, 1), dated(.failed, 2)]
+        func ids(_ indices: [Int], of records: [TransferRecord]) -> [UUID] { indices.map { records[$0].id } }
+
+        let sections = TransferSheetSections(records: records, detached: detached)
+        XCTAssertEqual(sections.inProgress.map(\.id), ids([1, 2, 0], of: records))
+        XCTAssertEqual(sections.attention.map(\.id), ids([5, 4], of: records))
+        XCTAssertEqual(sections.recent.map(\.id), ids([7, 6], of: records))
+        XCTAssertEqual(sections.detached.map(\.id), ids([1, 0], of: detached))
+        XCTAssertTrue(sections.canCancelAny)
+        XCTAssertFalse(sections.isEmpty)
+
+        XCTAssertFalse(TransferSheetSections(records: [records[6]], detached: []).canCancelAny)
+        XCTAssertFalse(TransferSheetSections(records: [], detached: detached).isEmpty)
+        XCTAssertTrue(TransferSheetSections(records: [], detached: []).isEmpty)
+    }
+
     func testDuplicateIDsAreShownOnce() {
         let id = UUID()
         let records = [record(.retrying, id: id), record(.retrying, id: id)]

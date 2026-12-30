@@ -101,6 +101,8 @@ enum UITestBootstrap {
 
         LocalSecureStore.deleteAll()
         RootRoutePersistence.clear()
+        // The system keeps the identity of a window across launches, and with it the terminal it showed.
+        RootRoutePersistence.clearEveryScene()
         SessionResumeStore.clear()
         KeyUnlockCache.shared.clearAll()
         DiagnosticsLogStore.shared.clearAll()

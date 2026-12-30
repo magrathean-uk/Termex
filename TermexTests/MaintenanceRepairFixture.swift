@@ -1,5 +1,7 @@
 import Foundation
+import os
 import SwiftData
+import XCTest
 @testable import Termex
 
 /// Runs the startup repair with folders and preferences that belong to the test. Left at its
@@ -39,4 +41,44 @@ enum MaintenanceRepairFixture {
             uploadStagingRoot: staging, draftStore: drafts
         )
     }
+}
+
+extension XCTestCase {
+    /// Keeps the lines that the code under test logs out of the log of the app that hosts the tests.
+    func keepLogLinesOutOfTheApp() {
+        let previous = Log.sink.withLock { $0 }
+        Log.sink.withLock { $0 = { _, _, _, _, _ in } }
+        addTeardownBlock { Log.sink.withLock { $0 = previous } }
+    }
+
+    /// Preferences of their own, removed after the test.
+    func makeOwnedDefaults() throws -> UserDefaults {
+        let name = "TermexTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
+    /// Gives the engines that `registry` makes their own folders, demo server and transfer notes.
+    /// Call it before the first engine and before the teardown that stops them.
+    @MainActor
+    func isolate(_ registry: TransferEngineRegistry) throws {
+        let folder = try makeOwnedFolder()
+        let sandbox = DemoSandbox(rootURL: folder.appendingPathComponent("Demo", isDirectory: true))
+        registry.downloadRoots = [folder.appendingPathComponent("Downloads", isDirectory: true)]
+        registry.downloadStagingRoot = folder.appendingPathComponent("DownloadStaging", isDirectory: true)
+        registry.uploadStagingRoot = folder.appendingPathComponent("UploadStaging", isDirectory: true)
+        registry.demoBackend = { _ in DemoTransferBackend(sandbox: sandbox) }
+        registry.defaults = try makeOwnedDefaults()
+    }
+}
+
+/// An event store that reads and writes nothing outside itself.
+@MainActor
+func makeIdleEventStore() -> SessionEventStore {
+    var defaults = DefaultsAdapter.live
+    defaults.data = { _ in nil }
+    defaults.setData = { _, _ in }
+    defaults.remove = { _ in }
+    return SessionEventStore(defaults: defaults)
 }

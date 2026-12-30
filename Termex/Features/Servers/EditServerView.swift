@@ -64,6 +64,8 @@ struct EditServerView: View {
     /// Close on Disconnect is not read by the terminal runtime, so it has no effect and the control
     /// is withheld. The stored value is carried through unchanged.
     private let storedCloseOnDisconnect: Bool?
+    /// The sign-in choice the form was opened with. State, because `init` runs again while the form is open.
+    @State private var openedSignIn: SignInChoice?
 
     @State private var name: String
     @State private var hostname: String
@@ -118,6 +120,7 @@ struct EditServerView: View {
         self.server = server
         self.seed = seed
         self.storedCloseOnDisconnect = server?.closeOnDisconnectOverride
+        _openedSignIn = State(initialValue: server.map { SignInChoice($0) })
         _name = State(initialValue: server?.name ?? seed?.name ?? "")
         _hostname = State(initialValue: server?.hostname ?? seed?.hostname ?? "")
         _port = State(initialValue: String(server?.port ?? seed?.port ?? 22))
@@ -832,6 +835,7 @@ struct EditServerView: View {
             let serverID = try ServerProfileWriter.save(
                 draft,
                 mode: server.map(ServerProfileWriterMode.update) ?? .insert,
+                openedWith: openedSignIn,
                 context: modelContext
             )
             // One that was removed here must not come back from the SSH config.

@@ -7,9 +7,11 @@ import UIKit
 struct AppLockProtection: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     private let appLock: AppLockCoordinator
+    private let notificationCenter: NotificationCenter
 
-    init(appLock: AppLockCoordinator = .shared) {
+    init(appLock: AppLockCoordinator = .shared, notificationCenter: NotificationCenter = .default) {
         self.appLock = appLock
+        self.notificationCenter = notificationCenter
     }
 
     func body(content: Content) -> some View {
@@ -27,7 +29,7 @@ struct AppLockProtection: ViewModifier {
             }
             // Posted once the last window has left the foreground. The scene phase is this window's own,
             // and the lock covers every window, so closing one must not lock the others.
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            .onReceive(notificationCenter.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
                 appLock.applicationDidEnterBackground()
             }
             .onAppear {

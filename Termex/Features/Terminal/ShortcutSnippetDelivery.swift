@@ -6,6 +6,8 @@ import SwiftData
 struct ShortcutSnippetDelivery {
     let viewModel: TerminalSessionViewModel
     let modelContext: ModelContext
+    /// Where the request is read and claimed. A test passes its own.
+    var store = TermexShortcutRequestStore()
     /// Sends the snippet, or asks for its values first.
     let run: (Snippet) -> Void
     /// Reads the snippet from the store. A test replaces it to make the read fail.
@@ -23,7 +25,6 @@ struct ShortcutSnippetDelivery {
     /// terminal's server. Waits for the connection, claims the request id once
     /// and never reports remote success: only that the text was sent.
     func deliver() async {
-        let store = TermexShortcutRequestStore()
         let serverID = viewModel.server.id
         guard case .pending(let envelope) = store.activeStatus(for: serverID),
               let snippetID = envelope.request.snippetID

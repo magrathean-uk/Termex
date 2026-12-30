@@ -135,6 +135,9 @@ release metadata, not here.
   The connection report lists the keys that are offered and why others are not.
 - A password typed after a failed login also serves the automatic reconnects until you disconnect, and can be saved.
   When the device is locked, Termex says that a saved password cannot be read now instead of calling it missing.
+- Saving a server form keeps sign-in settings that another window or iCloud changed while the form was open, unless you
+  changed them in the form too.
+- A typed password is not saved when the server got another password, or was switched to keys, during the login.
 - Deleting a trusted host also stops new sessions from using a connection that is already open. A server that signs with
   another host key algorithm than the agreed one is refused.
 
@@ -170,7 +173,13 @@ release metadata, not here.
 - When a server copies text to the clipboard, Termex shows what was copied and lets you clear it.
 - Force Line Mode: Tab no longer clears the line, Backspace removes a whole emoji or accented letter, also when one part
   was typed and the other pasted, and the key tray shows the held lines. Show Text counts for the line on screen only,
-  so the next one, which can be a password, starts hidden.
+  so the next one, which can be a password, starts hidden. The text is hidden again when you leave the app, so the app
+  switcher does not show it.
+- The Files button of the key tray no longer grows over the edge of the screen and over Show Text, where a tap opened the
+  Files menu.
+- The Transfers list stays smooth with a long queue, because it is sorted once for each update.
+- The question about held text that is left when Force Line Mode goes off names only the number of lines. The text,
+  which can be a password, is shown after Show Text and hidden again when you leave the app.
 - Transcript search keeps your query when you close it and finds matches in text that remains after the start of a line
   has been trimmed.
 - One very large piece of output, such as a big local file, no longer empties the transcript. Its newest part stays.

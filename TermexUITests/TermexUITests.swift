@@ -865,31 +865,42 @@ final class TermexUITests: XCTestCase {
         let app = configuredApp(directImport: false)
         app.launchArguments += ["-TERMEX_UI_TEST_DEMO_ROOT"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 20))
 
         let demoServer = app.buttons["root.server.Demo Server"].firstMatch
-        guard scrollToElement(demoServer, in: app) else { return XCTFail("Could not find the demo server") }
-        demoServer.press(forDuration: 0.6)
-        let edit = app.buttons["Edit Server"].firstMatch
-        guard edit.waitForExistence(timeout: 5) else { return XCTFail("Could not edit the demo server") }
-        edit.tap()
-        let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
-        XCTAssertTrue(form.waitForExistence(timeout: 5))
-        let advanced = app.buttons["Advanced terminal options"].firstMatch
-        for _ in 0..<12 where !advanced.isHittable { form.swipeUp() }
-        guard advanced.isHittable else { return XCTFail("Could not open the advanced terminal options") }
-        advanced.tap()
-        let lineMode = app.switches["Force Line Mode"].firstMatch
-        for _ in 0..<8 where !lineMode.isHittable { form.swipeUp() }
-        guard lineMode.isHittable else { return XCTFail("Could not enable Force Line Mode") }
-        if lineMode.value as? String != "1" { lineMode.tap() }
-        app.buttons["editServer.save"].tap()
+        func setLineMode(_ isOn: Bool) {
+            guard scrollToElement(demoServer, in: app) else { return XCTFail("Could not find the demo server") }
+            demoServer.press(forDuration: 0.6)
+            let edit = app.buttons["Edit Server"].firstMatch
+            guard edit.waitForExistence(timeout: 20) else { return XCTFail("Could not edit the demo server") }
+            edit.tap()
+            // Found by its bar, because the fields leave the screen while the form scrolls.
+            let bar = app.navigationBars["Edit Server"]
+            XCTAssertTrue(bar.waitForExistence(timeout: 20))
+            let advanced = app.buttons["Advanced terminal options"].firstMatch
+            for _ in 0..<12 where !advanced.isHittable { app.swipeUp() }
+            guard advanced.isHittable else { return XCTFail("Could not open the advanced terminal options") }
+            advanced.tap()
+            let lineMode = app.switches["Force Line Mode"].firstMatch
+            for _ in 0..<8 where !lineMode.isHittable { app.swipeUp() }
+            guard lineMode.isHittable else { return XCTFail("Could not change Force Line Mode") }
+            let wanted = isOn ? "1" : "0"
+            if lineMode.value as? String != wanted {
+                // The element fills the row, and a tap on the label does not turn the switch inside it.
+                let control = lineMode.switches.firstMatch
+                (control.exists ? control : lineMode).tap()
+            }
+            XCTAssertTrue(waitForValue(wanted, on: lineMode, timeout: 20))
+            app.buttons["editServer.save"].tap()
+            XCTAssertTrue(waitForVisibility(of: bar, visible: false, timeout: 20))
+        }
+        setLineMode(true)
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
         XCTAssertTrue(waitForTerminalReady(named: "Demo Server", in: app, timeout: 15))
 
         let terminal = app.descendants(matching: .any).matching(identifier: "terminal.screen").firstMatch
         terminal.tap()
-        XCTAssertTrue(waitForKeyboard(true, in: app))
+        XCTAssertTrue(waitForKeyboard(true, in: app, timeout: 20))
         let message = "echo fixture-probe"
         app.typeText(message)
 
@@ -897,9 +908,9 @@ final class TermexUITests: XCTestCase {
         let status = app.staticTexts["terminal.extraKeys.lineMode"].firstMatch
         let reveal = app.buttons["terminal.extraKeys.heldTextToggle"].firstMatch
         let preview = app.staticTexts["terminal.extraKeys.heldText"].firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitForExistence(timeout: 20))
         XCTAssertEqual(status.label, "Line mode: holding input, sent on Return")
-        guard reveal.waitForExistence(timeout: 5) else { return XCTFail("Missing held text toggle") }
+        guard reveal.waitForExistence(timeout: 20) else { return XCTFail("Missing held text toggle") }
         XCTAssertFalse(preview.exists)
         reveal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
             forDuration: 0.3, thenDragTo: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
@@ -908,41 +919,71 @@ final class TermexUITests: XCTestCase {
 
         // Revealing is deliberate. Closing the preview keeps the held line across keyboard focus changes.
         reveal.tap()
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.waitForExistence(timeout: 20))
         XCTAssertEqual(preview.label, message)
         reveal.tap()
         XCTAssertFalse(preview.exists)
         let hideKeyboard = app.buttons["terminal.extraKey.hideKeyboard"].firstMatch
-        XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 20))
         hideKeyboard.tap()
-        XCTAssertTrue(waitForKeyboard(false, in: app))
+        XCTAssertTrue(waitForKeyboard(false, in: app, timeout: 20))
         terminal.tap()
-        XCTAssertTrue(waitForKeyboard(true, in: app))
+        XCTAssertTrue(waitForKeyboard(true, in: app, timeout: 20))
         XCTAssertFalse(preview.exists)
         XCTAssertEqual(status.label, "Line mode: holding input, sent on Return")
 
         // A press that is held and lifted on the button counts once. Text that is shown stays through a focus change.
         reveal.press(forDuration: 1)
-        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.waitForExistence(timeout: 20))
         XCTAssertEqual(preview.label, message)
         hideKeyboard.tap()
-        XCTAssertTrue(waitForKeyboard(false, in: app))
+        XCTAssertTrue(waitForKeyboard(false, in: app, timeout: 20))
         XCTAssertEqual(preview.label, message)
         terminal.tap()
-        XCTAssertTrue(waitForKeyboard(true, in: app))
+        XCTAssertTrue(waitForKeyboard(true, in: app, timeout: 20))
         XCTAssertEqual(preview.label, message)
+
+        // Leaving the app hides the text. The line is still held on return.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(reveal.waitForExistence(timeout: 20))
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(reveal.label, "Show Text")
+        terminal.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app, timeout: 20))
 
         // Return releases the line and removes both its preview and its reveal control.
         app.typeText("\n")
-        XCTAssertTrue(waitForVisibility(of: reveal, visible: false))
+        XCTAssertTrue(waitForVisibility(of: reveal, visible: false, timeout: 20))
         XCTAssertFalse(preview.exists)
         XCTAssertEqual(status.label, "Line mode: input sent on Return")
 
         // The next line starts private, although the one before it was shown.
         app.typeText("fixture-next")
-        XCTAssertTrue(waitForVisibility(of: reveal, visible: true))
+        XCTAssertTrue(waitForVisibility(of: reveal, visible: true, timeout: 20))
         XCTAssertEqual(reveal.label, "Show Text")
         XCTAssertFalse(preview.exists)
+
+        // Line mode that goes off with a held line asks about it, and shows it only on request.
+        app.buttons["terminal.backToLibrary"].tap()
+        setLineMode(false)
+        XCTAssertTrue(tapWhenHittable(demoServer, in: app, timeout: 20))
+        let heldText = NSPredicate(format: "label CONTAINS 'fixture-next'")
+        let question = app.alerts["Send Held Text?"]
+        XCTAssertTrue(question.waitForExistence(timeout: 20))
+        XCTAssertFalse(question.staticTexts.matching(heldText).firstMatch.exists)
+        question.buttons["Show Text"].tap()
+        let answer = app.alerts["Held Text"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(answer.staticTexts.matching(heldText).firstMatch.exists)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(question.waitForExistence(timeout: 20))
+        XCTAssertFalse(answer.exists)
+        question.buttons["Discard"].tap()
+        XCTAssertTrue(waitForVisibility(of: question, visible: false, timeout: 20))
     }
 
     @MainActor

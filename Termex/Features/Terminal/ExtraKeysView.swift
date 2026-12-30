@@ -47,6 +47,12 @@ struct HeldTextReveal {
     mutating func toggle(for status: ExtraKeyLineModeStatus) {
         lineID = shows(status) ? nil : status.heldLineID
     }
+
+    /// Ends the request when the app is no longer in front, so that a password is not in the picture that the
+    /// app switcher keeps. Coming back does not bring it back.
+    mutating func sceneChanged(to phase: ScenePhase) {
+        if phase != .active { lineID = nil }
+    }
 }
 
 /// Files target carried by the accessory row: transfer progress plus the file actions.
@@ -247,6 +253,10 @@ struct ExtraKeysView: View {
         .onDisappear { cancelRepeat() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancelRepeat() }
+            // Without animation, so that the app switcher picture has no half-faded text.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { heldTextReveal.sceneChanged(to: phase) }
         }
     }
 
@@ -504,22 +514,25 @@ struct ExtraKeysView: View {
             )
             .accessibilityIdentifier("terminal.transfer.cwdInfo")
         } label: {
-            ZStack {
-                Image(systemName: "folder")
-                if let progress = files.progress {
-                    Gauge(value: progress, in: 0...1) { EmptyView() }
-                        .gaugeStyle(.accessoryCircularCapacity)
-                        .tint(.green)
-                        .scaleEffect(0.55)
-                        .allowsHitTesting(false)
+            // The glass style adds its own space around the icon. A label of the full height would make the
+            // button larger than its slot, and it would cover the note and Show Text above it.
+            Image(systemName: "folder")
+                .overlay {
+                    if let progress = files.progress {
+                        Gauge(value: progress, in: 0...1) { EmptyView() }
+                            .gaugeStyle(.accessoryCircularCapacity)
+                            .tint(.green)
+                            .scaleEffect(0.55)
+                            .fixedSize()
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
-            .frame(width: barHeight, height: barHeight)
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .tint(.primary)
+        .frame(width: barHeight, height: barHeight)
         .accessibilityLabel("Files")
         .accessibilityValue(files.progress.map { "Transfer \(Int(($0 * 100).rounded())) per cent" } ?? "")
         .accessibilityHint(

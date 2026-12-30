@@ -4,6 +4,11 @@ import XCTest
 
 @MainActor
 final class CloudKitSyncStatusTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        keepLogLinesOutOfTheApp()
+    }
+
     private func makeDefaults() throws -> (UserDefaults, () -> Void) {
         let suite = "CloudKitSyncStatusTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

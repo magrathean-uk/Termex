@@ -38,11 +38,13 @@ text only after a tap on Show Text, because it can be a password. That request c
 | The keyboard goes down or comes back | No change: shown text stays shown and hidden text stays hidden. |
 | Return finds no connection, or a Tab or arrow key is dropped | No change, because the line is still held. |
 | Return, Esc, a control key or Backspace empties the line | Gone, with its button. The next line starts hidden. |
-| The app leaves the front | No change: shown text stays shown. With App Lock on, the lock cover hides the whole window. |
+| The app leaves the front, also for the app switcher or Control Centre | Hidden, and still hidden on return. The line itself is kept. |
 | The user leaves the terminal or chooses another workspace pane | Hidden on return. The line itself is kept. |
+| Force Line Mode goes off while text is held | "Send Held Text?" gives only the number of lines. Show Text opens "Held Text" with the text, which leaving the app closes again. Cancel keeps the line, and the question comes back with the terminal. |
 
-`TerminalInputSessionTests` covers the rule for each line, and `testHeldTerminalTextStaysPrivateUntilRevealed` the
-button, the keyboard and the next line in Demo Mode.
+`TerminalInputSessionTests` covers these rules for the key tray, and that the first question does not print the text.
+`testHeldTerminalTextStaysPrivateUntilRevealed` covers the button, the keyboard, leaving the app and the next line in
+Demo Mode.
 
 ## Local builds
 

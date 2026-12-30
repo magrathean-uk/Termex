@@ -26,9 +26,11 @@ struct TransfersSheet: View {
     }
 
     var body: some View {
+        // Read again at every update and never kept, so that a change in the store cannot be missed.
+        let sections = TransferSheetSections(records: allRecords, detached: detachedRecords)
         NavigationStack {
             List {
-                if inProgressRecords.isEmpty && attentionRecords.isEmpty && recentRecords.isEmpty && detachedRecords.isEmpty {
+                if sections.isEmpty {
                     ContentUnavailableView(
                         "No Transfers",
                         systemImage: "arrow.up.arrow.down",
@@ -37,11 +39,11 @@ struct TransfersSheet: View {
                     .transition(.opacity)
                 } else {
                     Section("In Progress") {
-                        if inProgressRecords.isEmpty {
+                        if sections.inProgress.isEmpty {
                             Text("No transfers in progress")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(inProgressRecords) { record in
+                            ForEach(sections.inProgress) { record in
                                 row(for: record)
                                     .transition(
                                         reduceMotion ? .opacity : .asymmetric(
@@ -53,29 +55,29 @@ struct TransfersSheet: View {
                         }
                     }
 
-                    if !attentionRecords.isEmpty {
+                    if !sections.attention.isEmpty {
                         Section("Needs Attention") {
-                            ForEach(attentionRecords) { record in
+                            ForEach(sections.attention) { record in
                                 row(for: record)
                                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                             }
                         }
                     }
 
-                    if !detachedRecords.isEmpty {
+                    if !sections.detached.isEmpty {
                         Section("Not Connected") {
-                            ForEach(detachedRecords) { record in
+                            ForEach(sections.detached) { record in
                                 detachedRow(for: record)
                             }
                         }
                     }
 
                     Section("Recent") {
-                        if recentRecords.isEmpty {
+                        if sections.recent.isEmpty {
                             Text("No recent transfers")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(recentRecords.prefix(50)) { record in
+                            ForEach(sections.recent.prefix(TransferSheetSections.recentLimit)) { record in
                                 row(for: record)
                                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                             }
@@ -83,13 +85,13 @@ struct TransfersSheet: View {
                     }
                 }
             }
-            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: inProgressRecords.map(\.id))
-            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: attentionRecords.map(\.id))
-            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: recentRecords.map(\.id))
+            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: sections.inProgress.map(\.id))
+            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: sections.attention.map(\.id))
+            .animation(reduceMotion ? nil : TermexDesign.Motion.standard, value: sections.recent.map(\.id))
             .navigationTitle("Transfers")
             .screenTitleStyle()
             .toolbar {
-                if !cancellableRecords.isEmpty {
+                if sections.canCancelAny {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Cancel All", role: .destructive) {
                             confirmingCancelAll = true
@@ -121,26 +123,10 @@ struct TransfersSheet: View {
         }
     }
 
-    private var inProgressRecords: [TransferRecord] {
-        TransferClassification.inProgress(allRecords)
-            .sorted { $0.createdAt < $1.createdAt }
-    }
-
-    private var attentionRecords: [TransferRecord] {
-        TransferClassification.needsAttention(allRecords)
-            .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
-    }
-
-    private var recentRecords: [TransferRecord] {
-        TransferClassification.recent(allRecords)
-            .sorted { ($0.finishedAt ?? $0.createdAt) > ($1.finishedAt ?? $1.createdAt) }
-    }
-
     /// Left over from an earlier launch, and not loaded until their server is connected.
     private var detachedRecords: [TransferRecord] {
         filtered(registry.transfersWithoutEngine(in: savedRecords))
             .filter { !removedDetachedIDs.contains($0.id) }
-            .sorted { $0.createdAt > $1.createdAt }
     }
 
     private func detachedRow(for record: TransferRecord) -> some View {

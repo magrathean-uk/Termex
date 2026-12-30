@@ -389,10 +389,16 @@ struct TerminalSurfaceView: View {
 /// The questions of a `TerminalInputSession`, for the view that shows its terminal.
 private struct TerminalInputQuestionsModifier: ViewModifier {
     let input: TerminalInputSession?
+    /// The request to see the leftover text, which picks the one of its two questions that is shown.
+    @State private var leftoverReveal = HeldTextReveal()
+    @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
         let pasteQuestion = input?.pasteQuestion
-        let leftoverMessage = input.flatMap { $0.hasLeftoverLine ? $0.leftoverLineMessage : nil }
+        let hasLeftover = input?.hasLeftoverLine ?? false
+        let showsText = hasLeftover && input.map { leftoverReveal.shows($0.leftoverLineStatus) } == true
+        let leftoverMessage = hasLeftover && !showsText ? input?.leftoverLineMessage : nil
+        let leftoverTextMessage = showsText ? input?.leftoverLineTextMessage : nil
         content
             .alert(
                 pasteQuestion?.title ?? "Paste?",
@@ -410,16 +416,41 @@ private struct TerminalInputQuestionsModifier: ViewModifier {
             .alert(
                 "Send Held Text?",
                 isPresented: Binding(
-                    get: { input?.hasLeftoverLine ?? false },
-                    // Only an answer closes this question: until then the text is still held.
+                    get: { leftoverMessage != nil },
+                    // Only Send or Discard settles it. After Cancel the text is still held, and the question
+                    // comes back when the terminal is opened again.
                     set: { _ in }
                 ),
                 presenting: leftoverMessage
             ) { _ in
                 Button("Send") { input?.sendLeftoverLine() }
                 Button("Discard", role: .destructive) { input?.discardLeftoverLine() }
+                Button("Show Text") {
+                    if let input { leftoverReveal.toggle(for: input.leftoverLineStatus) }
+                }
+                Button("Cancel", role: .cancel) {}
             } message: { message in
                 Text(verbatim: message)
+            }
+            .alert(
+                "Held Text",
+                isPresented: Binding(
+                    get: { leftoverTextMessage != nil },
+                    set: { _ in }
+                ),
+                presenting: leftoverTextMessage
+            ) { _ in
+                Button("Send") { input?.sendLeftoverLine() }
+                Button("Discard", role: .destructive) { input?.discardLeftoverLine() }
+                Button("Cancel", role: .cancel) {}
+            } message: { message in
+                Text(verbatim: message)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                // Without animation, so that the app switcher picture has no half-faded text.
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { leftoverReveal.sceneChanged(to: phase) }
             }
     }
 }

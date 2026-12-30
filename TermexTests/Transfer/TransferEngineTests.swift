@@ -172,7 +172,7 @@ final class UploadStagingMaintenanceTests: XCTestCase {
             try Data("upload".utf8).write(to: source)
             let backend = MockTransferBackend()
             backend.hold("upload:/remote/held.txt")
-            let engine = TransferEngine(serverID: serverID.uuidString, host: SSHHost(hostname: "example.test", username: "user"), auth: .none, modelContext: context, backendFactory: { _ in backend }, livenessGuard: LivenessGuard(), uploadStagingRoot: stagingRoot)
+            let engine = TransferEngine(serverID: serverID.uuidString, host: SSHHost(hostname: "example.test", username: "user"), auth: .none, modelContext: context, backendFactory: { _ in backend }, livenessGuard: LivenessGuard(), uploadStagingRoot: stagingRoot, defaults: try makeOwnedDefaults())
             // When the test fails early, the worker still has the file.
             addTeardownBlock {
                 backend.releaseAll()
@@ -1256,7 +1256,9 @@ final class TransferEngineTests: XCTestCase {
                 backendFactory: { _ in MockTransferBackend() },
                 livenessGuard: LivenessGuard(),
                 autoStart: false,
-                downloadRoots: [URL(fileURLWithPath: "/dl", isDirectory: true)]
+                downloadRoots: [URL(fileURLWithPath: "/dl", isDirectory: true)],
+                uploadStagingRoot: try makeOwnedFolder(),
+                defaults: try makeOwnedDefaults()
             )
             defer { engine.testTearDown() }
 
@@ -1296,7 +1298,9 @@ final class TransferEngineTests: XCTestCase {
             backendFactory: { _ in MockTransferBackend() },
             livenessGuard: LivenessGuard(),
             autoStart: false,
-            downloadRoots: [URL(fileURLWithPath: "/dl", isDirectory: true)]
+            downloadRoots: [URL(fileURLWithPath: "/dl", isDirectory: true)],
+            uploadStagingRoot: try makeOwnedFolder(),
+            defaults: try makeOwnedDefaults()
         )
         defer { engine.testTearDown() }
         XCTAssertEqual(engine.active.map(\.localPath), ["/dl/archive (1).abcdef"])
