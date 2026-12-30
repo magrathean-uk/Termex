@@ -223,6 +223,31 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         XCTAssertTrue(try context.fetch(FetchDescriptor<KnownHostRecord>()).isEmpty)
     }
 
+    func testSSHFPMismatchBlocksTrust() async throws {
+        let container = try makeContainer()
+        let fingerprint = "SHA256:\(Data([0xAA, 0xBB]).base64EncodedString())"
+        let resolver = StaticSSHFPResolver(records: [
+            SSHFPRecord(algorithm: 4, fingerprintType: 2, fingerprintHex: "ccdd")
+        ])
+
+        do {
+            try await KnownHostsStore.shared.validate(
+                KnownHostTrustRequest(
+                    hostname: "dns.example.com",
+                    port: 22,
+                    fingerprint: fingerprint,
+                    keyType: "ssh-ed25519"
+                ),
+                container: container,
+                sshfpPolicy: SSHFPPolicy(resolver: resolver)
+            )
+            XCTFail("Expected SSHFP mismatch")
+        } catch let error as SSHFPError {
+            XCTAssertEqual(error, .mismatch(hostname: "dns.example.com"))
+        }
+        XCTAssertNil(KnownHostsPromptCoordinator.shared.pendingRequest)
+    }
+
     func testOrderedKeyRecordsKeepsExplicitSelectionExclusive() {
         let records = makeKeyRecords(names: ["a", "b", "c", "d", "e"])
 
@@ -411,6 +436,27 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         for file in try FileManager.default.contentsOfDirectory(at: stored, includingPropertiesForKeys: nil) {
             XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(marker), file.lastPathComponent)
         }
+    }
+
+    func testCertificateImportRejectsInvalidOpenSSHCertificate() throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+
+        XCTAssertThrowsError(
+            try CertificateImportService.importCertificate(
+                name: "bad",
+                certText: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBadPublicKeyOnly user@example",
+                modelContext: context
+            )
+        ) { error in
+            XCTAssertEqual(
+                UserFacingMessage.certificateImport(error),
+                "This file is not a valid OpenSSH certificate. Import an OpenSSH certificate ending in -cert-v01@openssh.com."
+            )
+        }
+
+        let certificates = try context.fetch(FetchDescriptor<CertificateRecord>())
+        XCTAssertTrue(certificates.isEmpty)
     }
 
     func testOnlyValidCertificatesAreOfferedNewestFirst() async throws {
@@ -639,6 +685,19 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return condition()
+    }
+}
+
+private struct StaticSSHFPResolver: SSHFPResolving {
+    var allRecords: [SSHFPRecord]
+
+    init(records: [SSHFPRecord]) {
+        self.allRecords = records
+    }
+
+    func records(hostname: String) async throws -> [SSHFPRecord] {
+        _ = hostname
+        return allRecords
     }
 }
 

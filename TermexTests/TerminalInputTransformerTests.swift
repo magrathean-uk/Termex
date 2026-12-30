@@ -832,6 +832,18 @@ final class TerminalInputTransformerTests: XCTestCase {
         }
     }
 
+    func testLineModeToolbarCtrlThenToolbarKeyMatchesHardwareKey() {
+        var viaToolbar = TerminalInputModifierState()
+        var viaHardware = TerminalInputModifierState()
+        _ = typed("ab", &viaToolbar)
+        _ = typed("ab", &viaHardware)
+        XCTAssertTrue(toolbar(.ctrl, &viaToolbar).isEmpty)
+        XCTAssertTrue(toolbar(.ctrl, &viaHardware).isEmpty)
+        XCTAssertEqual(toolbar(.dash, &viaToolbar), typed("-", &viaHardware))
+        XCTAssertEqual(viaToolbar.ctrlMode, viaHardware.ctrlMode)
+        XCTAssertEqual(typed([0x0D], &viaToolbar), typed([0x0D], &viaHardware))
+    }
+
     func testToolbarModifiersEncodeCursorAndFunctionKeysAsXtermDoes() {
         let plain = TerminalRuntimeSettings()
         let cases: [(key: ExtraKey, ctrl: Bool, alt: Bool, expected: String)] = [

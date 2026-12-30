@@ -147,6 +147,17 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertEqual(programStarted.sink.sent, Array("secret\r".utf8))
     }
 
+    func testPastedInterruptNeverReachesTheServer() {
+        for (lineMode, bracketed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let h = makeHarness(forceLineMode: lineMode, bracketedPaste: bracketed)
+            paste("one\u{03}two", into: h.view)
+            type([0x0D], h)
+
+            XCTAssertFalse(h.sink.sent.contains(0x03), "line mode \(lineMode), bracketed \(bracketed)")
+            XCTAssertTrue(String(decoding: h.sink.sent, as: UTF8.self).contains("onetwo"))
+        }
+    }
+
     // MARK: Snippets and the held line
 
     func testForceLineModeSnippetWithEnterSendsTheHeldLineFirst() {

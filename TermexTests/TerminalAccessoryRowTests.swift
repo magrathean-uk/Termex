@@ -11,6 +11,13 @@ final class TerminalAccessoryRowTests: XCTestCase {
         XCTAssertTrue(ExtraKeyLayout.isAccessoryVisible(collapsed: false, hardwareKeyboardConnected: true))
     }
 
+    func testProgressCountsDuplicateRecordOnce() {
+        let record = TransferRecord(serverID: "s", kind: .download, localPath: "/l", remotePath: "/r", bytesTotal: 100)
+        record.state = .running
+        record.bytesTransferred = 100
+        XCTAssertEqual(TransferProgressSummary.fraction(for: [record, record]), 1)
+    }
+
     func testProgressUsesFirstCopyBeforeChoosingActiveBatches() {
         let first = TransferRecord(serverID: "s", kind: .download, localPath: "/l", remotePath: "/r", bytesTotal: 100)
         first.state = .completedVerified
