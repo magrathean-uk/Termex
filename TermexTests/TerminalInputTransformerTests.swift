@@ -342,6 +342,22 @@ final class TerminalInputTransformerTests: XCTestCase {
         }
     }
 
+    func testLineModeAltPrintableJoinsPendingLineAndLoneEscapeKeepsItsRule() {
+        // D43: toolbar Alt armed, then a hardware printable key: one Alt key that joins the line.
+        var state = TerminalInputModifierState()
+        _ = typed("hello", &state)
+        XCTAssertNil(TerminalInputRouter.applyExtraKey(.alt, lock: false, state: &state))
+        XCTAssertTrue(typed("b", &state).isEmpty, "Alt+b reached the remote before Enter")
+        XCTAssertEqual(state.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &state), Array("hello".utf8) + [0x1B] + Array("b\r".utf8))
+
+        // A lone ESC (nothing after it in the chunk) still clears the line and is sent at once.
+        var lone = TerminalInputModifierState()
+        _ = typed("hello", &lone)
+        XCTAssertEqual(typed([0x1B], &lone), [0x1B])
+        XCTAssertEqual(typed([0x0D], &lone), [0x0D])
+    }
+
     // MARK: Force Line Mode: Alt keys (D43)
 
     func testLineModeHardwareAltPrintableJoinsPendingLine() {

@@ -144,6 +144,17 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertEqual(message?.contains("prod"), true)
     }
 
+    func testRejectedImportKeepsThePassword() throws {
+        let context = try ArchiveImportFixture.makeContext()
+        let server = makeServer("prod")
+        context.insert(server)
+        try context.save()
+
+        XCTAssertThrowsError(try importConfig("Host prod\n  HostName elsewhere.example\n  Port none\n", in: context))
+        XCTAssertEqual(server.passwordKeychainID, "prod-password")
+        XCTAssertThrowsError(try ConfigStore.resolveHosts(storage: sshConfig.storage))
+    }
+
     // MARK: Failed removal
 
     func testConfigThatCannotBeRemovedStaysInUseAndCanBeRemovedLater() throws {
