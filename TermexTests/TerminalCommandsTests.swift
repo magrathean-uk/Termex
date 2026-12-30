@@ -208,6 +208,13 @@ final class TerminalCommandsTests: XCTestCase {
         }
     }
 
+    func testIngestPassesBytesThroughExistingFeedPath() {
+        let controller = TerminalController()
+        controller.ingest(Data("hello\n".utf8))
+        XCTAssertNil(controller.remoteCWD)
+        XCTAssertEqual(controller.transcriptText(), "hello\n")
+    }
+
     /// A view that is made later gets the transcript, so that must hold what still counts, in order: a clear
     /// that is missing or comes late shows old text again, or hides new output.
     func testNewViewReplaysClearAndResetInTheOrderTheyHappened() {

@@ -42,9 +42,10 @@ final class TailnetAPIClientTests: XCTestCase {
 
         let request = TailnetImportRequest(tailnet: "-", apiToken: "")
         let list = TailnetDeviceList()
+        let loopback = TailnetAPIClient(baseURL: URL(string: "http://127.0.0.1:1")!, timeout: 1, isDemoMode: true)
         await list.fetch(
             request,
-            load: { try await demo.devices(for: request) },
+            load: { try await loopback.devices(for: request) },
             preselecting: { Set($0.map(\.stableID)) }
         ).value
         XCTAssertEqual(list.devices, TailnetDevice.demoDevices)

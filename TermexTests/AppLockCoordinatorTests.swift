@@ -32,13 +32,16 @@ final class AppLockCoordinatorTests: XCTestCase {
         let suiteName = "AppLockCoordinatorTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
-        XCTAssertFalse(coordinator.isEnabled)
-        XCTAssertFalse(coordinator.isLocked)
+        for storedFalse in [false, true] {
+            if storedFalse { defaults.set(false, forKey: "appLockEnabled") }
+            let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+            XCTAssertFalse(coordinator.isEnabled)
+            XCTAssertFalse(coordinator.isLocked)
 
-        coordinator.applicationDidEnterBackground()
+            coordinator.applicationDidEnterBackground()
 
-        XCTAssertFalse(coordinator.isLocked)
+            XCTAssertFalse(coordinator.isLocked)
+        }
     }
 
     func testSuccessfulAuthenticationUnlocks() async throws {

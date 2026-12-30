@@ -223,6 +223,15 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertTrue(saved.contains { $0.name == "Edited" })
     }
 
+    func testSeedingIsIdempotent() throws {
+        let context = try makeContext()
+        try DemoSamples.seed(in: context)
+        try DemoSamples.seed(in: context)
+        XCTAssertEqual(try servers(context).count, 2)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, DemoSamples.snippetSeeds.count)
+    }
+
     func testLegacyRandomIDSamplesAreAdoptedNotDuplicated() throws {
         let context = try makeContext()
         let legacy = ServerProfile(name: "Demo Server", hostname: "Demo.Termex.App", username: "demo")

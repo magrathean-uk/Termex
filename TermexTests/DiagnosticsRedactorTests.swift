@@ -480,7 +480,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertEqual(try files(of: first), firstFiles)
         XCTAssertNotNil(firstFiles["transcript.txt"])
         XCTAssertNotNil(firstFiles["app-log.txt"])
-        let readme = String(decoding: try XCTUnwrap(firstFiles["README.txt"]), as: UTF8.self)
+        let readme = try XCTUnwrap(String(data: XCTUnwrap(firstFiles["README.txt"]), encoding: .utf8))
         for file in firstFiles.keys where file != "README.txt" {
             XCTAssertTrue(readme.contains("- \(file): "), file)
         }

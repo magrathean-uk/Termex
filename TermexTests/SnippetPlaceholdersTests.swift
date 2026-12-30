@@ -42,6 +42,7 @@ final class SnippetPlaceholdersTests: XCTestCase {
         ] {
             XCTAssertEqual(SnippetPlaceholders.names(in: command), [], command)
             XCTAssertEqual(SnippetPlaceholders.substitute(command, values: ["broken": "x"]), command, command)
+            XCTAssertEqual(SnippetPlaceholders.substitute(command, values: [:]), command, command)
         }
     }
 

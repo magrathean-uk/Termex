@@ -38,6 +38,8 @@ final class SharedServerDiscoveryTests: XCTestCase {
         second.report(.ready)
         second.deliver(["New"])
         await network.settle()
+        XCTAssertEqual(discovery.services.map(\.serviceName), ["New"])
+        XCTAssertEqual(discovery.state, .ready)
         let lookup = try XCTUnwrap(network.resolvers.last)
 
         for late in [NWBrowser.State.failed(.posix(.ENETDOWN)), .waiting(.posix(.ENETDOWN)), .ready] {

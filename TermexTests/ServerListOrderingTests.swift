@@ -35,11 +35,11 @@ final class ServerListOrderingTests: XCTestCase {
         XCTAssertEqual(ServerListOrdering.ordered(servers, sort: .name, search: "prod.ex").map(\.name), ["Prod"])
         XCTAssertEqual(ServerListOrdering.ordered(servers, sort: .name, search: "zzz").count, 0)
         let staging = [
-            server("Staging west", host: "west.example", user: "root", favorite: false),
-            server("Staging east", host: "east.example", user: "deploy", favorite: true),
+            server("Staging west", host: "west.example", user: "root", favorite: true),
+            server("Staging east", host: "east.example", user: "deploy", favorite: false),
         ]
         XCTAssertEqual(ServerListOrdering.ordered(staging, sort: .name, search: "Staging").map(\.name),
-                       ["Staging east", "Staging west"])
+                       ["Staging west", "Staging east"])
     }
 
     func testRecentSearchOnlySortsMatchesAndKeepsTiesStable() {

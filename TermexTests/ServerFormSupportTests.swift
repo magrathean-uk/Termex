@@ -374,6 +374,11 @@ final class ServerFormSupportTests: XCTestCase {
         XCTAssertEqual(afterSecond, expected)
         XCTAssertEqual(afterSecond.keyIDs, [])
         XCTAssertEqual(afterSecond.authMode, .password)
+
+        var freshImport = SSHConfigFormImport()
+        let fresh = freshImport.apply(second, to: emptyFields, availableServers: [], keys: [defaultKey]).fields
+        XCTAssertEqual(fresh.keyIDs, [])
+        XCTAssertEqual(fresh.authMode, .password)
     }
 
     func testConfigEntryKeepsWhatTheUserEntered() {

@@ -331,10 +331,10 @@ final class DemoServerTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let sandbox = try makeSandbox()
-        let archiveSize = 64 * 1024 + 1
-        try Data(repeating: 0x61, count: archiveSize).write(
-            to: sandbox.homeURL.appendingPathComponent("backups/site-backup-2026-09-30.tar.gz")
-        )
+        let archive = sandbox.homeURL.appendingPathComponent("backups/site-backup-2026-09-30.tar.gz")
+        XCTAssertEqual(try DemoServer.attributes(for: archive).size, UInt64(2 * 1024 * 1024))
+        let archiveSize = 5 * 64 * 1024 + 1
+        try Data(repeating: 0x61, count: archiveSize).write(to: archive)
         let folder = try makeOwnedFolder()
         let destinationFolder = folder.appendingPathComponent("Downloads", isDirectory: true)
         let engine = TransferEngine(

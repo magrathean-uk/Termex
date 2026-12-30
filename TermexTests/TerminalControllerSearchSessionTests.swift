@@ -159,6 +159,7 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
         let lines = (0..<200_000).map { String(format: "%06d é filler\n", $0) }.joined()
         controller.feed(Data("start\n".utf8))
         controller.search(for: "199999", debounce: 0)
+        XCTAssertEqual(controller.searchState, .searching)
         await waitUntil("no match yet") { controller.searchState == .noMatches }
         controller.feed(Data(lines.utf8))
         await waitUntil("results") { controller.searchState == .results }
