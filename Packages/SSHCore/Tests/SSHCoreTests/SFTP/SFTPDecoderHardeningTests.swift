@@ -23,9 +23,23 @@ final class SFTPDecoderHardeningTests: XCTestCase {
         XCTAssertNil(try SFTPPacket.decode(framed: &b))
     }
 
-    func testZeroLengthFrameThrows() throws {
-        var b = buffer([0x00, 0x00, 0x00, 0x00]) // frameLength == 0
-        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b))
+    func testMalformedFramesAreRefused() throws {
+        let cases: [(name: String, bytes: [UInt8], error: SFTPError?)] = [
+            ("zero length", [0, 0, 0, 0], nil),
+            ("unknown type", [0, 0, 0, 1, 254], .invalidPacket),
+            ("request type", [0, 0, 0, 1, SFTPPacketType.extended.rawValue], .unexpectedPacket),
+            // The decoder must not reserve room for the four billion entries that this count claims.
+            ("huge NAME count", [0, 0, 0, 9, 104, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF], nil),
+            ("truncated STATUS message", [0, 0, 0, 13, 101, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 99], nil),
+        ]
+        for testCase in cases {
+            var b = buffer(testCase.bytes)
+            XCTAssertThrowsError(try SFTPPacket.decode(framed: &b), testCase.name) { error in
+                if let expected = testCase.error {
+                    XCTAssertEqual(error as? SFTPError, expected, testCase.name)
+                }
+            }
+        }
     }
 
     func testOversizedLengthThrowsBeforeTheFrameIsBuffered() throws {
@@ -152,53 +166,5 @@ final class SFTPDecoderHardeningTests: XCTestCase {
         }
         XCTAssertEqual(items.map(\.filename), ["first", "second"])
         XCTAssertEqual(items.first?.attrs.permissions, 0o100644)
-    }
-
-    func testUnknownPacketTypeThrows() throws {
-        var b = buffer([0x00, 0x00, 0x00, 0x01, 254])
-        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b)) {
-            XCTAssertEqual($0 as? SFTPError, .invalidPacket)
-        }
-    }
-
-    func testKnownRequestTypeIsNotAReply() throws {
-        var b = buffer([0x00, 0x00, 0x00, 0x01, SFTPPacketType.extended.rawValue])
-        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b)) {
-            XCTAssertEqual($0 as? SFTPError, .unexpectedPacket)
-        }
-    }
-
-    func testHugeNameCountThrowsWithoutOverallocating() throws {
-        // NAME (104) + requestID(4) + count(0xFFFFFFFF) and no items.
-        // The decoder must NOT reserve ~4 billion entries; it should throw
-        // cleanly when the (absent) items can't be read.
-        var payload: [UInt8] = [104]                 // type = name
-        payload += [0, 0, 0, 1]                       // requestID = 1
-        payload += [0xFF, 0xFF, 0xFF, 0xFF]           // count = UInt32.max
-        let frameLen = UInt32(payload.count)
-        var bytes: [UInt8] = [
-            UInt8((frameLen >> 24) & 0xff), UInt8((frameLen >> 16) & 0xff),
-            UInt8((frameLen >> 8) & 0xff), UInt8(frameLen & 0xff),
-        ]
-        bytes += payload
-        var b = buffer(bytes)
-        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b))
-    }
-
-    func testStatusWithTruncatedMessageThrows() throws {
-        // STATUS (101) + requestID(4) + code(4) + string length claiming 99 bytes
-        // with none present → clean throw.
-        var payload: [UInt8] = [101]
-        payload += [0, 0, 0, 1]                       // requestID
-        payload += [0, 0, 0, 0]                       // code = ok(0)
-        payload += [0, 0, 0, 99]                      // message length = 99 (absent)
-        let frameLen = UInt32(payload.count)
-        var bytes: [UInt8] = [
-            UInt8((frameLen >> 24) & 0xff), UInt8((frameLen >> 16) & 0xff),
-            UInt8((frameLen >> 8) & 0xff), UInt8(frameLen & 0xff),
-        ]
-        bytes += payload
-        var b = buffer(bytes)
-        XCTAssertThrowsError(try SFTPPacket.decode(framed: &b))
     }
 }

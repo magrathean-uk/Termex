@@ -3,13 +3,6 @@ import XCTest
 
 final class PasteSanitizerTests: XCTestCase {
 
-    func testStripsEscapeFollowedBySingleChar() {
-        // ESC c = full terminal reset — should be stripped
-        let input: [UInt8] = [0x1B, 0x63, 0x41]
-        let output = PasteSanitizer.sanitize(input[...])
-        XCTAssertEqual(output, [0x41])
-    }
-
     func testEmptyInput() {
         let output = PasteSanitizer.sanitize([][...])
         XCTAssertTrue(output.isEmpty)

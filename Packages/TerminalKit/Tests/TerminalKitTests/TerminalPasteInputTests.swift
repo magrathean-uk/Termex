@@ -25,6 +25,9 @@ final class TerminalPasteInputTests: XCTestCase {
             "a\u{1B}[\u{1B}[201~b",
             "a\u{1B}]0;title\u{07}b\u{1B}[201~c",
             "a\u{1B}",
+            "\u{1B}(B\u{1B}[201~rm -rf ~",
+            "\u{1B}(\u{1B}[201~x",
+            "\u{1B}#\u{1B}[201~x",
         ]
         for text in hostile {
             let out = BracketedPaste.encodePaste(text, bracketed: true)
@@ -97,6 +100,7 @@ final class TerminalPasteInputTests: XCTestCase {
 
     func testEscapeWithIntermediateBytesIsStrippedWhole() {
         let cases: [(String, String)] = [
+            ("\u{1B}cA", "A"),               // full terminal reset
             ("\u{1B}(Bhello", "hello"),       // designate G0 ASCII
             ("\u{1B})0hello", "hello"),       // designate G1 DEC graphics
             ("\u{1B}#8hello", "hello"),       // DECALN
@@ -133,19 +137,6 @@ final class TerminalPasteInputTests: XCTestCase {
         ]
         for (input, expected) in cases {
             XCTAssertEqual(PasteSanitizer.sanitize(Array(input.utf8)[...]), Array(expected.utf8), input.debugDescription)
-        }
-    }
-
-    func testMarkerGuaranteesHoldAfterSgr0() {
-        let hostile = [
-            "\u{1B}(B\u{1B}[201~rm -rf ~",
-            "\u{1B}(\u{1B}[201~x",
-            "\u{1B}#\u{1B}[201~x",
-        ]
-        for text in hostile {
-            let out = BracketedPaste.encodePaste(text, bracketed: true)
-            XCTAssertFalse(Array(out.dropFirst(6).dropLast(6)).contains(esc), text.debugDescription)
-            XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: out), 1, text.debugDescription)
         }
     }
 

@@ -3,16 +3,14 @@ import XCTest
 @testable import TerminalKit
 
 final class TerminalRenderingBackendTests: XCTestCase {
-    func testUnknownRendererFallsBackToSwiftTerm() {
-        XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: nil), .swiftTerm)
-        XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: ""), .swiftTerm)
-        XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: "bogus"), .swiftTerm)
-    }
-
-    func testMetalExperimentalRendererCanBeResolved() {
-        XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: "metalExperimental"), .metalExperimental)
-        XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: "metal"), .metalExperimental)
-        XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: "gpu"), .metalExperimental)
+    func testRawNamesResolve() {
+        let cases: [(String?, TerminalRenderingBackend)] = [
+            (nil, .swiftTerm), ("", .swiftTerm), ("bogus", .swiftTerm),
+            ("metalExperimental", .metalExperimental), ("metal", .metalExperimental), ("gpu", .metalExperimental)
+        ]
+        for (name, expected) in cases {
+            XCTAssertEqual(TerminalRenderingBackend.resolved(rawValue: name), expected, name ?? "nil")
+        }
     }
 
     /// Preferences of its own, so that a renderer chosen on this machine changes no result.

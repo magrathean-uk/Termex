@@ -425,9 +425,13 @@ final class SSHConfigKitTests: XCTestCase {
 
     func testMatchRouteToTheSameNameOnAnotherPortIsNotTheHostItself() throws {
         let resolver = try loadConfig("""
+        Host inner
+          HostName gateway.example
+          Port 22
         Match host gateway.example
           ProxyJump gateway.example:2200
         """)
+        XCTAssertNotNil(resolver.resolve(host: "inner")?.proxyCommand, "inner")
         for (savedPort, isRefused) in [(22, true), (2200, false), (nil, false)] as [(Int?, Bool)] {
             let resolved = try XCTUnwrap(resolver.resolve(host: "gateway.example", savedPort: savedPort))
             XCTAssertEqual(resolved.proxyCommand != nil, isRefused, String(describing: savedPort))
@@ -469,17 +473,6 @@ final class SSHConfigKitTests: XCTestCase {
             XCTAssertNil(resolver.resolve(host: host)?.proxyCommand, host)
             XCTAssertEqual(resolver.resolve(host: host)?.proxyJump, ["fallback"], host)
         }
-    }
-
-    func testJumpHostOnAnotherPortOfTheSameHostIsNotTheHostItself() throws {
-        let resolver = try loadConfig("""
-        Host inner
-          HostName gateway.example
-          Port 22
-        Match host gateway.example
-          ProxyJump gateway.example:2200
-        """)
-        XCTAssertNotNil(resolver.resolve(host: "inner")?.proxyCommand)
     }
 
     func testCommentLinesAreNotDirectives() throws {

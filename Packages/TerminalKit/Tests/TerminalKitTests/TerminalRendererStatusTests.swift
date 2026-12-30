@@ -67,7 +67,9 @@ final class TerminalRendererStatusTests: XCTestCase {
         var tracker = activatedMetal()
         tracker.observe(.fellBack)
         let before = tracker.status
+        XCTAssertFalse(tracker.awaitsActivation)
         XCTAssertEqual(tracker.retry(), .activateMetal)
+        XCTAssertTrue(tracker.awaitsActivation)
         XCTAssertEqual(tracker.status, before)
         tracker.observe(.waitingForFirstFrame)
         XCTAssertEqual(tracker.status, before)
@@ -94,13 +96,5 @@ final class TerminalRendererStatusTests: XCTestCase {
         XCTAssertEqual(tracker.request(.swiftTerm), .deactivateMetal)
         XCTAssertEqual(tracker.request(.metalExperimental), .activateMetal)
         XCTAssertEqual(tracker.status.phase, .pending)
-    }
-
-    func testRetryBeforeWindowStillAwaitsActivation() {
-        var tracker = activatedMetal()
-        tracker.observe(.fellBack)
-        XCTAssertFalse(tracker.awaitsActivation)
-        _ = tracker.retry()
-        XCTAssertTrue(tracker.awaitsActivation)
     }
 }

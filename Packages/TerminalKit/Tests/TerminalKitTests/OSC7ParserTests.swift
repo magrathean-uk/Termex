@@ -33,16 +33,17 @@ final class OSC7ParserTests: XCTestCase {
         XCTAssertEqual(parser.latestCWD, "/srv")
     }
 
-    func testExtractsSTTerminatedPath() {
-        var parser = OSC7Parser()
-        parser.feed(Data("\u{1B}]7;file://host/var/log\u{1B}\\".utf8))
-        XCTAssertEqual(parser.latestCWD, "/var/log")
-    }
-
-    func testHandlesPercentEncoding() {
-        var parser = OSC7Parser()
-        parser.feed(Data("\u{1B}]7;file:///home/me/My%20Docs%20%23/build\u{07}".utf8))
-        XCTAssertEqual(parser.latestCWD, "/home/me/My Docs #/build")
+    func testReportGivesThePath() {
+        let cases = [
+            ("ST terminated", "\u{1B}]7;file://host/var/log\u{1B}\\", "/var/log"),
+            ("percent encoded", "\u{1B}]7;file:///home/me/My%20Docs%20%23/build\u{07}", "/home/me/My Docs #/build"),
+            ("empty path", "\u{1B}]7;file://h\u{07}", "")
+        ]
+        for (name, report, expected) in cases {
+            var parser = OSC7Parser()
+            parser.feed(Data(report.utf8))
+            XCTAssertEqual(parser.latestCWD, expected, name)
+        }
     }
 
     func testHandlesSplitAcrossChunks() {
@@ -59,12 +60,6 @@ final class OSC7ParserTests: XCTestCase {
         XCTAssertNil(parser.latestCWD)
         parser.feed(Data("\u{1B}]7;file://h/tmp\u{07}".utf8))
         XCTAssertEqual(parser.latestCWD, "/tmp")
-    }
-
-    func testEmptyPath() {
-        var parser = OSC7Parser()
-        parser.feed(Data("\u{1B}]7;file://h\u{07}".utf8))
-        XCTAssertEqual(parser.latestCWD, "")
     }
 
     func testKeepsLatestValueWhenNextOSCIsInvalid() {
