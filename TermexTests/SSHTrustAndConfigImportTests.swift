@@ -311,6 +311,11 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         let records = makeKeyRecords(names: ["id_ed25519", "work", "default"])
         let server = ServerProfile(name: "prod", hostname: "prod.example.com", username: "deploy")
 
+        XCTAssertTrue(unrelated.identityFiles.isEmpty)
+        XCTAssertFalse(unrelated.identityFilesForKeyMatching.isEmpty)
+        XCTAssertEqual(preferredKeyIDs(from: unrelated, records: records), ["id_ed25519"])
+        XCTAssertEqual(unmatchedIdentityFilePaths(config: unrelated, records: records), [])
+
         server.preferredKeyIDs = ["work"]
         XCTAssertEqual(
             preferredKeyIDs(
@@ -395,36 +400,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         for file in try FileManager.default.contentsOfDirectory(at: stored, includingPropertiesForKeys: nil) {
             XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(marker), file.lastPathComponent)
         }
-    }
-
-    func testCertificateImportAcceptsRealOpenSSHCertificateAndAttachesMatchingKey() throws {
-        let fixture = makeOpenSSHCertificateFixture()
-        let container = try makeContainer()
-        let context = ModelContext(container)
-
-        let keyLine = try XCTUnwrap(OpenSSHPublicKeyParser.parse(fixture.userPublicKey))
-        let key = KeyRecord(
-            name: "user",
-            keyType: keyLine.type,
-            keychainID: "user-key",
-            publicKeyData: keyLine.data,
-            fingerprint: OpenSSHPublicKeyParser.fingerprint(for: keyLine.data)
-        )
-        context.insert(key)
-        try context.save()
-
-        let certificate = try CertificateImportService.importCertificate(
-            name: "",
-            certText: fixture.certificateText,
-            modelContext: context
-        )
-
-        XCTAssertEqual(certificate.certType, "ssh-ed25519-cert-v01@openssh.com")
-        XCTAssertEqual(certificate.comment, "termex-user")
-        XCTAssertEqual(certificate.principals, ["deploy", "root"])
-        XCTAssertNotNil(certificate.fingerprint)
-        XCTAssertNotNil(certificate.signerKeyID)
-        XCTAssertEqual(key.certificateIDs, [certificate.id])
     }
 
     func testOnlyValidCertificatesAreOfferedNewestFirst() async throws {

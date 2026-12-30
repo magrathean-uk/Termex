@@ -103,14 +103,6 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertEqual(h.sink.sent, BracketedPaste.startSequence + Array("ls\rrm -rf ~\r".utf8) + BracketedPaste.endSequence)
     }
 
-    func testKeysPassThroughUnchangedOutsideLineMode() {
-        let h = makeHarness(forceLineMode: false, bracketedPaste: true)
-        let up: [UInt8] = [esc, 0x5B, 0x41]
-        type(up, h)
-        type(Array("é".utf8), h)
-        XCTAssertEqual(h.sink.sent, up + Array("é".utf8))
-    }
-
     // MARK: Force Line Mode paste, Alt keys and terminal replies
 
     func testForceLineModeMultiLinePasteWaitsForEnterBracketedOn() {
@@ -156,16 +148,6 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         XCTAssertFalse(h.input.state.isHoldingLine)
     }
 
-    func testForceLineModeInsertedSnippetJoinsTheHeldLineInOrder() {
-        let h = makeHarness(forceLineMode: true, bracketedPaste: true)
-        type(Array("sudo ".utf8), h)
-        h.input.handleSnippet("uptime")
-        XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
-        type(Array(" -p\r".utf8), h)
-
-        XCTAssertEqual(h.sink.sent, Array("sudo uptime -p\r".utf8))
-    }
-
     func testForceLineModeInsertedSnippetEndingInALineBreakStillWaits() {
         let h = makeHarness(forceLineMode: true, bracketedPaste: false)
         h.input.handleSnippet("uptime\n")
@@ -209,49 +191,33 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         let h = makeHarness(forceLineMode: false, bracketedPaste: true)
         h.view.insertText("ls -la")
         h.view.insertText("\n")
+        let up: [UInt8] = [esc, 0x5B, 0x41]
+        type(up, h)
+        type(Array("é".utf8), h)
 
-        XCTAssertEqual(h.sink.sent, Array("ls -la\r".utf8))
+        XCTAssertEqual(h.sink.sent, Array("ls -la\r".utf8) + up + Array("é".utf8))
     }
 
-    func testForceLineModeCursorPositionReportReachesRemoteAndKeepsPendingLine() {
-        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
-        type(Array("hello".utf8), h)
-        // The remote asks for the cursor position; SwiftTerm answers through the delegate.
-        h.view.feed(byteArray: Array("\u{1B}[6n".utf8)[...])
-        XCTAssertEqual(h.sink.sent.first, esc, "no CPR reached the remote: \(h.sink.sent)")
-        XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "R"), "CPR mangled: \(h.sink.sent)")
-        let reply = h.sink.sent
-        type([0x0D], h)
-
-        XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8))
-    }
-
-    func testForceLineModeDeviceAttributesReplyReachesRemoteAndKeepsPendingLine() {
-        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
-        type(Array("hello".utf8), h)
-        h.view.feed(byteArray: Array("\u{1B}[c".utf8)[...])
-        XCTAssertEqual(Array(h.sink.sent.prefix(3)), [esc, 0x5B, UInt8(ascii: "?")], "no DA reply: \(h.sink.sent)")
-        XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "c"))
-        let reply = h.sink.sent
-        type([0x0D], h)
-
-        XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8))
+    func testForceLineModeTerminalRepliesGoAtOnceAndKeepTheLine() {
+        let cases: [(name: String, query: String, prefix: [UInt8], last: UInt8)] = [
+            ("cursor position", "\u{1B}[6n", [esc], UInt8(ascii: "R")),
+            ("device attributes", "\u{1B}[c", [esc, 0x5B, UInt8(ascii: "?")], UInt8(ascii: "c")),
+            ("eight-bit cursor position", "\u{1B} G\u{1B}[6n", [0x9B], UInt8(ascii: "R")),
+        ]
+        for (name, query, prefix, last) in cases {
+            let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+            type(Array("hello".utf8), h)
+            h.view.feed(byteArray: Array(query.utf8)[...])
+            XCTAssertEqual(Array(h.sink.sent.prefix(prefix.count)), prefix, name)
+            XCTAssertEqual(h.sink.sent.last, last, name)
+            let reply = h.sink.sent
+            type([0x0D], h)
+            XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8), name)
+        }
     }
 
     // MARK: Encoded Enter, 8-bit replies, armed modifiers and paste side effects
 
-    func testForceLineModeEightBitCursorReportIsForwardedAtOnce() {
-        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
-        type(Array("hello".utf8), h)
-        // S8C1T, then a cursor position request: SwiftTerm answers with a raw 0x9B CSI byte.
-        h.view.feed(byteArray: Array("\u{1B} G\u{1B}[6n".utf8)[...])
-        XCTAssertEqual(h.sink.sent.first, 0x9B, "SwiftTerm C1 form changed or reply held: \(h.sink.sent)")
-        XCTAssertEqual(h.sink.sent.last, UInt8(ascii: "R"))
-        let reply = h.sink.sent
-        type([0x0D], h)
-
-        XCTAssertEqual(h.sink.sent, reply + Array("hello\r".utf8))
-    }
 
     private let promptAtCursor = "\u{1B}]133;A;cl=line\u{07}>\u{1B}]133;B\u{07}abcd\u{1B}[2D"
 
@@ -300,29 +266,20 @@ final class TerminalPasteProductionPathTests: XCTestCase {
 
     // MARK: Encoded Enter and OSC 133 submission
 
-    func testForceLineModeKittyKeypadEnterLeavesPromptSubmitted() {
-        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
-        h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
-        paste("ls", into: h.view)
-        XCTAssertTrue(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)), "prompt not armed")
-        let enter = Array("\u{1B}[57414u".utf8)
-        h.view.send(data: enter[...]) // the hardware key, through SwiftTerm's own send path
-
-        XCTAssertEqual(h.sink.sent, Array("ls".utf8) + enter)
-        XCTAssertFalse(
-            h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)),
-            "prompt still armed after kitty keypad Enter sent the held line"
-        )
-    }
-
     func testForceLineModeKeypadEnterLeavesPromptSubmitted() {
-        let h = makeHarness(forceLineMode: true, bracketedPaste: false)
-        h.view.feed(byteArray: Array("\u{1B}=".utf8)[...]) // DECKPAM
-        h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
-        paste("ls", into: h.view)
-        h.view.send(data: [esc, 0x4F, 0x4D][...])
-
-        XCTAssertEqual(h.sink.sent, Array("ls".utf8) + [esc, 0x4F, 0x4D])
-        XCTAssertFalse(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)))
+        let cases: [(name: String, setup: String, enter: [UInt8])] = [
+            ("application keypad", "\u{1B}=", [esc, 0x4F, 0x4D]),
+            ("kitty keypad", "", Array("\u{1B}[57414u".utf8)),
+        ]
+        for (name, setup, enter) in cases {
+            let h = makeHarness(forceLineMode: true, bracketedPaste: false)
+            h.view.feed(byteArray: Array(setup.utf8)[...])
+            h.view.feed(byteArray: Array(promptAtCursor.utf8)[...])
+            paste("ls", into: h.view)
+            XCTAssertTrue(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)), name)
+            h.view.send(data: enter[...])
+            XCTAssertEqual(h.sink.sent, Array("ls".utf8) + enter, name)
+            XCTAssertFalse(h.view.getTerminal().handleSemanticPromptClick(at: Position(col: 1, row: 0)), name)
+        }
     }
 }

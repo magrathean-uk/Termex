@@ -298,57 +298,34 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertFalse(result.didMutate)
     }
 
-    func testServerProfileWriterValidatesBeforeSavingSecrets() throws {
-        let container = try makeContainer()
-        let context = ModelContext(container)
-        let store = RecordingSecureStore()
-        let draft = OnboardingServerDraft(
-            name: "Bad Forward",
-            hostname: "example.com",
-            port: 22,
-            username: "deploy",
-            password: "secret",
-            authMode: .password,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: [],
-            identitiesOnly: false,
-            portForwards: [
-                PortForwardConfig(
-                    type: .local,
-                    bindAddress: "127.0.0.1",
-                    bindPort: 22,
-                    targetAddress: "",
-                    targetPort: 0
-                )
-            ],
-            jumpHostID: nil
+    func testServerProfileWriterRefusesABadDraftBeforeSavingSecrets() throws {
+        var invalidForward = OnboardingServerDraft(
+            name: "Bad Forward", hostname: "example.com", port: 22, username: "deploy", password: "secret",
+            authMode: .password, preferredKeyIDs: [], preferredCertificateIDs: [], identitiesOnly: false,
+            portForwards: [], jumpHostID: nil
         )
-
-        XCTAssertThrowsError(
-            try ServerProfileWriter.save(
-                draft,
-                mode: .insert,
-                context: context,
-                secureStore: store.adapter
-            )
-        ) { error in
-            XCTAssertEqual(error as? ServerProfileWriterError, .invalidPortForward)
+        invalidForward.portForwards = [PortForwardConfig(
+            type: .local, bindAddress: "127.0.0.1", bindPort: 22, targetAddress: "", targetPort: 0
+        )]
+        var unavailable = invalidForward
+        unavailable.portForwards = []
+        unavailable.connectionTransport = .eternalTerminal
+        let cases: [(String, OnboardingServerDraft, ServerProfileWriterError)] = [
+            ("invalid forward", invalidForward, .invalidPortForward),
+            ("unavailable transport", unavailable,
+             .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH for this server.")),
+        ]
+        for (name, draft, expected) in cases {
+            let context = ModelContext(try makeContainer())
+            let store = RecordingSecureStore()
+            XCTAssertThrowsError(try ServerProfileWriter.save(
+                draft, mode: .insert, context: context, secureStore: store.adapter
+            ), name) { error in
+                XCTAssertEqual(error as? ServerProfileWriterError, expected, name)
+            }
+            XCTAssertEqual(store.saveAttemptIDs, [], name)
+            XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty, name)
         }
-        XCTAssertEqual(store.saveAttemptIDs, [])
-        XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
-    }
-
-    /// The tests of validation before saving rely on this: a rolled-back write must still count.
-    func testRecordingStoreRemembersASaveThatWasDeletedAgain() throws {
-        let store = RecordingSecureStore()
-        store.seed(id: "seeded", value: "old-secret")
-        XCTAssertEqual(store.saveAttemptIDs, [])
-
-        try store.adapter.save("staged", Data("secret".utf8))
-        store.adapter.delete("staged")
-
-        XCTAssertEqual(store.savedIDs, ["seeded"])
-        XCTAssertEqual(store.saveAttemptIDs, ["staged"])
     }
 
     func testServerProfileWriterAllowsLocalTransportWithoutSSHHostFields() throws {
@@ -380,42 +357,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.id, id)
         XCTAssertEqual(server.connectionTransport, .local)
-    }
-
-    func testServerProfileWriterRejectsUnavailableNativeTransportsBeforeSavingSecrets() throws {
-        let container = try makeContainer()
-        let context = ModelContext(container)
-        let store = RecordingSecureStore()
-        let draft = OnboardingServerDraft(
-            name: "ET",
-            hostname: "example.com",
-            port: 22,
-            username: "deploy",
-            password: "secret",
-            authMode: .password,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: [],
-            identitiesOnly: false,
-            portForwards: [],
-            jumpHostID: nil,
-            connectionTransport: .eternalTerminal
-        )
-
-        XCTAssertThrowsError(
-            try ServerProfileWriter.save(
-                draft,
-                mode: .insert,
-                context: context,
-                secureStore: store.adapter
-            )
-        ) { error in
-            XCTAssertEqual(
-                error as? ServerProfileWriterError,
-                .unavailableTransport("Termex does not support Eternal Terminal. Choose SSH for this server.")
-            )
-        }
-        XCTAssertEqual(store.saveAttemptIDs, [])
-        XCTAssertTrue(try context.fetch(FetchDescriptor<ServerProfile>()).isEmpty)
     }
 
     func testServerProfileWriterCreatesCustomJumpHostAndNormalizesTerminalFields() throws {
@@ -624,6 +565,7 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(server.passwordKeychainID, newID)
         XCTAssertEqual(store.deletedIDs, ["old-password"])
         XCTAssertEqual(store.savedPayloads, [newID: Data("newer-secret".utf8)])
+        XCTAssertEqual(store.saveAttemptIDs, [newID, newID])
     }
 
     func testRenamedServerKeepsItsPasswordIdentifierOnlyWhenSSHConfigLeadsToTheSamePlace() throws {
@@ -788,49 +730,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertNotNil(server.jumpHostID, "the choice is kept for a switch back")
     }
 
-    func testServerProfileWriterDeletesEditedPasswordWhenSwitchingToKeyAuth() throws {
-        let container = try makeContainer()
-        let context = ModelContext(container)
-        let store = RecordingSecureStore()
-        store.seed(id: "old-password", value: "old-secret")
-        let server = ServerProfile(
-            name: "Prod",
-            hostname: "prod.example.com",
-            username: "deploy",
-            passwordKeychainID: "old-password",
-            authModeRaw: AuthMode.password.rawValue
-        )
-        context.insert(server)
-        try context.save()
-
-        let draft = OnboardingServerDraft(
-            name: "Prod",
-            hostname: "prod.example.com",
-            port: 22,
-            username: "deploy",
-            password: "",
-            authMode: .key,
-            preferredKeyIDs: ["key-id"],
-            preferredCertificateIDs: [],
-            identitiesOnly: true,
-            portForwards: [],
-            jumpHostID: nil
-        )
-
-        try ServerProfileWriter.save(
-            draft,
-            mode: .update(server),
-            context: context,
-            secureStore: store.adapter
-        )
-
-        XCTAssertNil(server.passwordKeychainID)
-        XCTAssertEqual(server.authMode, .key)
-        XCTAssertEqual(server.preferredKeyIDs, ["key-id"])
-        XCTAssertEqual(store.deletedIDs, ["old-password"])
-        XCTAssertNil(store.savedPayloads["old-password"])
-    }
-
     func testSwitchingToKeyAuthKeepsAPasswordThatAnotherRecordUses() throws {
         let context = ModelContext(try makeContainer())
         let store = RecordingSecureStore()
@@ -946,6 +845,8 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 XCTAssertEqual(login.mode, chosen, label)
                 XCTAssertEqual(login.keys, newKeys, label)
                 XCTAssertEqual(login.passwordID == nil, chosen == .key, label)
+                XCTAssertEqual(store.savedPayloads.isEmpty, chosen == .key, label)
+                if chosen == .key { XCTAssertEqual(store.deletedIDs, ["old-password"], label) }
             }
         }
     }
@@ -1000,29 +901,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertTrue(store.deletedIDs.isEmpty)
         XCTAssertNotNil(store.savedPayloads["pw-id"])
         XCTAssertNotNil(store.savedPayloads["phrase-id"])
-    }
-
-    func testDeleteKeysRemovesSecretsOnlyAfterSuccessfulSave() throws {
-        let store = RecordingSecureStore()
-        let context = ModelContext(try makeContainer())
-        let key = KeyRecord(name: "Deploy", keyType: "ed25519", keychainID: "key-id", passphraseKeychainID: "phrase-id")
-        context.insert(key)
-        try context.save()
-        store.seed(id: "key-id", value: "private")
-        store.seed(id: "phrase-id", value: "phrase")
-
-        XCTAssertThrowsError(try CredentialRepair.deleteKeys(
-            [key], servers: [], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache(),
-            save: { _ in throw CommitFailure() }
-        ))
-        XCTAssertTrue(store.deletedIDs.isEmpty, "A failed save must leave the secrets in place")
-        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
-
-        try CredentialRepair.deleteKeys(
-            [key], servers: [], in: context, secureStore: store.adapter, unlockCache: KeyUnlockCache()
-        )
-        XCTAssertEqual(Set(store.deletedIDs), ["key-id", "phrase-id"])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 0)
     }
 
     func testDeletingOneCopyOfAKeyKeepsReferencesAndSecretsUntilNoCopyRemains() throws {

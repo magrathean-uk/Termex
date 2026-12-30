@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class LivenessGuardTests: XCTestCase {
-    func testLastOfTwoEnginesEndsTheBackgroundTaskInEitherOrder() {
+    func testLastOfTwoEnginesEndsTheBackgroundTaskInEitherOrder() async {
         for order in [["A", "B"], ["B", "A"]] {
             let engines = TwoEngines()
             engines.guarder.handleAppDidEnterBackground()
@@ -17,22 +17,12 @@ final class LivenessGuardTests: XCTestCase {
             XCTAssertEqual(engines.started, 1)
             XCTAssertEqual(engines.ended, [1], "\(order[1]) was the last one")
             XCTAssertEqual(engines.pauses, 0)
+            engines.guarder.handleAppWillEnterForeground()
+            XCTAssertEqual(engines.ended, [1], "foreground after \(order)")
+            await engines.expire()
+            XCTAssertEqual(engines.pauses, 1, "expiry after \(order)")
+            XCTAssertEqual(engines.ended, [1], "expiry after \(order)")
         }
-    }
-
-    func testForegroundAndExpiryAfterTheLastCompletionDoNotEndTheTaskAgain() async {
-        let engines = TwoEngines()
-        engines.guarder.handleAppDidEnterBackground()
-        engines.finish("A")
-        engines.finish("B")
-        XCTAssertEqual(engines.ended, [1])
-
-        engines.guarder.handleAppWillEnterForeground()
-        XCTAssertEqual(engines.ended, [1])
-
-        await engines.expire()
-        XCTAssertEqual(engines.pauses, 1)
-        XCTAssertEqual(engines.ended, [1])
     }
 
     func testCompletionAfterTheForegroundDoesNotEndTheTaskAgain() {

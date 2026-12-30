@@ -58,36 +58,6 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
-    func testChmodOnCachedListingRefreshesFirstAndRefusesWhenOffline() async throws {
-        let (cache, root) = tempCache()
-        defer { try? FileManager.default.removeItem(at: root) }
-        try cache.save(OfflineRemoteDirectorySnapshot(
-            serverID: serverID, remotePath: "/srv", capturedAt: Date(timeIntervalSince1970: 5),
-            entries: [OfflineRemoteDirectoryEntry(filename: "f", path: "/srv/f", kindRaw: "file", size: 3)]
-        ))
-        let backend = GatedListingBackend(listings: [:], failing: ["/srv"])
-        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
-        await model.load()
-        XCTAssertFalse(model.hasConfirmedMetadata)
-
-        await model.chmod(model.entries[0], permissionsText: "600")
-        var calls = await backend.chmodCalls
-        XCTAssertEqual(calls, [])
-        XCTAssertNotNil(model.errorMessage)
-
-        let batch = await model.chmodEntries(matching: ["/srv/f"], permissionsText: "600")
-        XCTAssertEqual(batch.failedPaths, ["/srv/f"])
-        calls = await backend.chmodCalls
-        XCTAssertEqual(calls, [])
-
-        // Server back: the refresh supplies real metadata, then the operation proceeds.
-        await backend.setListing("/srv", [entry("f", in: "/srv")])
-        await model.chmod(model.entries[0], permissionsText: "600")
-        calls = await backend.chmodCalls
-        XCTAssertEqual(calls, ["/srv/f"])
-        XCTAssertTrue(model.hasConfirmedMetadata)
-    }
-
     private func makeEngine(in folder: URL) throws -> (TransferEngine, ModelContainer) {
         let container = try ModelContainer(
             for: TransferRecord.self,
@@ -144,6 +114,7 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         let batch = engine.active.filter { $0.id != single.id }
         XCTAssertEqual(engine.active.count, 3)
         XCTAssertEqual(batch.map(\.remotePath), ["/srv/d", "/srv/f"])
+        XCTAssertEqual(Set(batch.map(\.localPath)), Set([root.appendingPathComponent("d").path, root.appendingPathComponent("f").path]))
         XCTAssertEqual(batch.map(\.batchSize), [2, 2])
         let batchID = try XCTUnwrap(batch.first?.batchID)
         XCTAssertEqual(batch.map(\.batchID), [batchID, batchID])
@@ -161,22 +132,33 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
         await model.load()
         let cached = model.entries[0]
+        XCTAssertFalse(model.hasConfirmedMetadata)
 
         // Offline: each refuses with a reason and nothing reaches the server.
-        for action in 0..<3 {
+        for action in 0..<5 {
             model.errorMessage = nil
             switch action {
             case 0: await model.rename(cached, to: "g")
             case 1: await model.delete(cached)
-            default: await model.createFolder(named: "new")
+            case 2: await model.createFolder(named: "new")
+            case 3: await model.chmod(cached, permissionsText: "600")
+            default:
+                let batch = await model.chmodEntries(matching: ["/srv/f"], permissionsText: "600")
+                XCTAssertEqual(batch.failedPaths, ["/srv/f"], "batch chmod")
             }
             XCTAssertNotNil(model.errorMessage, "action \(action) should explain the refusal")
         }
         var calls = await backend.mutations
         XCTAssertEqual(calls, [])
+        var chmodCalls = await backend.chmodCalls
+        XCTAssertEqual(chmodCalls, [])
 
         // Back online: the refresh happens first, then the operations run.
         await backend.setListing("/srv", [entry("f", in: "/srv")])
+        await model.chmod(cached, permissionsText: "600")
+        chmodCalls = await backend.chmodCalls
+        XCTAssertEqual(chmodCalls, ["/srv/f"])
+        XCTAssertTrue(model.hasConfirmedMetadata)
         await model.delete(cached)
         await model.rename(model.entries[0], to: "g")
         await model.createFolder(named: "new")
@@ -320,36 +302,27 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(model.listingState, .live)
     }
 
-    func testNewFolderInTheHomeFolderUsesItsRealName() async throws {
-        let (cache, root) = tempCache()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let backend = GatedListingBackend(listings: ["/home/demo": []], home: "/home/demo")
-        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "~", backend: backend, offlineCache: cache)
-
-        await model.createFolder(named: "new", in: "~")
-        let calls = await backend.mutations
-        XCTAssertEqual(calls, ["mkdir /home/demo/new"])
-        XCTAssertNil(model.errorMessage)
-    }
-
     /// Create can be tapped just before the first listing replaces "~" with the real name.
     func testNewFolderConfirmedInTheHomeFolderSurvivesItsRealName() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
         let backend = GatedListingBackend(listings: ["/home/demo": [], "/b": []], home: "/home/demo")
         let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "~", backend: backend, offlineCache: cache)
-        await model.load()
+        await model.createFolder(named: "first", in: "~")
+        var calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /home/demo/first"])
+        XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.currentPath, "/home/demo")
 
         await model.createFolder(named: "new", in: "~")
-        var calls = await backend.mutations
-        XCTAssertEqual(calls, ["mkdir /home/demo/new"])
+        calls = await backend.mutations
+        XCTAssertEqual(calls, ["mkdir /home/demo/first", "mkdir /home/demo/new"])
         XCTAssertNil(model.errorMessage)
 
         await model.load(path: "/b")
         await model.createFolder(named: "other", in: "~")
         calls = await backend.mutations
-        XCTAssertEqual(calls, ["mkdir /home/demo/new"], "Another folder is open now")
+        XCTAssertEqual(calls, ["mkdir /home/demo/first", "mkdir /home/demo/new"], "Another folder is open now")
         XCTAssertNotNil(model.errorMessage)
     }
 

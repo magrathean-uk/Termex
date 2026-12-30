@@ -110,6 +110,12 @@ final class SnippetFeatureTests: XCTestCase {
         XCTAssertTrue(pasteOutput.isEmpty)
         XCTAssertTrue(snippetOutput.isEmpty)
 
+        var typedBracketed = typed
+        let sentBracketed = TerminalInputRouter.applyTypedInput(
+            [0x0D], state: &typedBracketed, settings: settings, bracketedPaste: true
+        )
+        XCTAssertEqual(Array(sentBracketed), Array("ls -la\r".utf8))
+
         for var state in [pasted, typed] {
             XCTAssertFalse(state.keptLineWhileDisconnected)
             XCTAssertTrue(state.isHoldingLine)

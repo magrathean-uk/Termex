@@ -13,16 +13,6 @@ final class WorkplaceRestoreTests: XCTestCase {
         super.tearDown()
     }
 
-    func testWorkplaceRouteRoundTripsIdentityOrderAndFocus() throws {
-        let route = PersistedRootRoute.workplace(workplaceID, serverIDs: [b, a], focusedPaneID: a)
-        let data = try JSONEncoder().encode(route)
-        let decoded = try JSONDecoder().decode(PersistedRootRoute.self, from: data)
-        XCTAssertEqual(decoded.kind, .workplace)
-        XCTAssertEqual(decoded.id, workplaceID)
-        XCTAssertEqual(decoded.serverIDs, [b, a])
-        XCTAssertEqual(decoded.focusedPaneID, a)
-    }
-
     func testLegacyWorkplaceRouteWithoutMembersStillDecodes() throws {
         let json = #"{"kind":"workplace","id":"BBBBBBBB-0000-0000-0000-000000000001"}"#
         let decoded = try JSONDecoder().decode(PersistedRootRoute.self, from: Data(json.utf8))
@@ -36,9 +26,12 @@ final class WorkplaceRestoreTests: XCTestCase {
     func testTemporaryAndClosedPanesSurviveARestore() throws {
         // The workplace lists a and b. In this window c was added and a was closed.
         let route = PersistedRootRoute.workplace(
-            workplaceID, serverIDs: [b, c], temporaryServerIDs: [c], closedServerIDs: [a]
+            workplaceID, serverIDs: [b, c], focusedPaneID: b, temporaryServerIDs: [c], closedServerIDs: [a]
         )
         let saved = try JSONDecoder().decode(PersistedRootRoute.self, from: JSONEncoder().encode(route))
+        XCTAssertEqual(saved.kind, .workplace)
+        XCTAssertEqual(saved.id, workplaceID)
+        XCTAssertEqual(saved.focusedPaneID, b)
         func restored(workplace: [UUID]) -> [UUID] {
             WorkplaceMembers.merged(
                 savedRouteIDs: saved.serverIDs,
@@ -63,6 +56,7 @@ final class WorkplaceRestoreTests: XCTestCase {
     }
 
     func testMergedKeepsSavedOrderAppendsNewAndDropsRemoved() {
+        XCTAssertEqual(WorkplaceMembers.merged(savedRouteIDs: [a, a, b], workplaceIDs: [a, b, b]), [a, b], "duplicate members")
         XCTAssertEqual(
             WorkplaceMembers.merged(savedRouteIDs: [b, a, c], workplaceIDs: [a, b]),
             [b, a]
@@ -70,14 +64,6 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertEqual(
             WorkplaceMembers.merged(savedRouteIDs: [b], workplaceIDs: [a, b, c]),
             [b, a, c]
-        )
-    }
-
-    func testMergedKeepsMembersWhoseProfileIsMissingAndCollapsesDuplicates() {
-        // Membership is by id; whether a profile exists is decided later, per pane.
-        XCTAssertEqual(
-            WorkplaceMembers.merged(savedRouteIDs: [a, a, b], workplaceIDs: [a, b, b]),
-            [a, b]
         )
     }
 

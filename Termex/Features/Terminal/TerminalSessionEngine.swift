@@ -193,6 +193,10 @@ final class TerminalSessionEngine {
     @ObservationIgnored var waitToClearStatus: @MainActor (TimeInterval) async -> Void = { delay in
         try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
     }
+    @ObservationIgnored var waitToReconnect: @MainActor (TimeInterval) async -> Void = { delay in
+        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
+    @ObservationIgnored var manualReconnectPollInterval: Duration = .milliseconds(100)
     /// Set when the idle policy closes the session, so the close that follows is
     /// reported as planned rather than as a transport failure and is not retried.
     private var idleDisconnectMessage: String?
@@ -2410,7 +2414,7 @@ final class TerminalSessionEngine {
         reconnectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             if delaySeconds > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                await self.waitToReconnect(delaySeconds)
             }
             guard !Task.isCancelled,
                   !self.userInitiatedDisconnect,
@@ -2708,7 +2712,7 @@ final class TerminalSessionEngine {
             // generation); it must then never start an SSH attempt.
             guard let self, !Task.isCancelled, self.connectionGeneration == generation else { return }
             for _ in 0..<20 where self.outputTask != nil {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(for: self.manualReconnectPollInterval)
                 guard !Task.isCancelled, self.connectionGeneration == generation else { return }
             }
             guard self.outputTask == nil else {

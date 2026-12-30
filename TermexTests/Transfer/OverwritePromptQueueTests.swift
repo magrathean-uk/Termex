@@ -337,6 +337,7 @@ final class OverwritePromptQueueTests: XCTestCase {
 @MainActor
 final class OverwriteSheetDisplayPathTests: XCTestCase {
     func testLocalPathIsShownFromAppContainer() {
+        XCTAssertEqual(OverwriteSheet.displayPath("/tmp/app", containerPath: "/tmp/app"), "/tmp/app")
         let container = "/private/var/mobile/Containers/Data/Application/ABC"
         XCTAssertEqual(
             OverwriteSheet.displayPath("\(container)/Downloads/report.txt", containerPath: container),
@@ -344,7 +345,4 @@ final class OverwriteSheetDisplayPathTests: XCTestCase {
         )
     }
 
-    func testContainerItselfIsUnchanged() {
-        XCTAssertEqual(OverwriteSheet.displayPath("/tmp/app", containerPath: "/tmp/app"), "/tmp/app")
-    }
 }

@@ -27,14 +27,9 @@ final class TransferClassificationTests: XCTestCase {
     func testRetryingCountsAsInProgressAndResumableNeedsAttention() {
         let records = [record(.running), record(.retrying), record(.queued), record(.resumable), record(.failed)]
         XCTAssertEqual(TransferClassification.inProgress(records).count, 3)
+        XCTAssertEqual(TransferClassification.inProgress(records + records).count, 3)
         XCTAssertEqual(TransferClassification.needsAttention(records).count, 2)
         XCTAssertTrue(TransferClassification.recent(records).isEmpty)
-    }
-
-    func testDuplicateIDsAreShownOnce() {
-        let id = UUID()
-        let records = [record(.retrying, id: id), record(.retrying, id: id)]
-        XCTAssertEqual(TransferClassification.inProgress(records).count, 1)
     }
 
     func testDetachedRemovalPublishesOnlyAfterSavingAndKeepsOtherWindowEdits() throws {

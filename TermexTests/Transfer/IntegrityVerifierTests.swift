@@ -7,42 +7,19 @@ final class IntegrityVerifierTests: XCTestCase {
     private let expectedDigest = String(repeating: "abc123ab", count: 8)
     private let otherHash = String(repeating: "def456de", count: 8)
 
-    func testVerifiedWhenRemoteHashMatches() async throws {
-        let executor = MockRemoteCommandExecutor(stdout: Data("\(expectedDigest)  /tmp/file\n".utf8))
-        let verifier = IntegrityVerifier(commandExecutor: executor)
-
-        let outcome = try await verifier.verify(remotePath: "/tmp/file", expectedLocalHex: expectedDigest.uppercased())
-
-        XCTAssertEqual(outcome, .verified)
-    }
-
-    func testMismatchIncludesBothHashes() async throws {
-        let executor = MockRemoteCommandExecutor(stdout: Data("\(otherHash)  /tmp/file\n".utf8))
-        let verifier = IntegrityVerifier(commandExecutor: executor)
-
-        let outcome = try await verifier.verify(remotePath: "/tmp/file", expectedLocalHex: expectedDigest)
-
-        XCTAssertEqual(outcome, .mismatch(local: expectedDigest, remote: otherHash))
-    }
-
-    func testFilenameEscapesDoNotChangeTheDigest() async throws {
-        let executor = MockRemoteCommandExecutor(stdout: Data("\\\(expectedDigest)  /tmp/with\\\\backslash\n".utf8))
-        let verifier = IntegrityVerifier(commandExecutor: executor)
-
-        let outcome = try await verifier.verify(remotePath: "/tmp/with\\backslash", expectedLocalHex: expectedDigest)
-
-        XCTAssertEqual(outcome, .verified)
-    }
-
-    func testFailedOrMalformedHashCommandHasNoDigest() async throws {
-        let cases = [
-            MockRemoteCommandExecutor(stdout: Data("\(expectedDigest)  /tmp/file\n".utf8), exitStatus: 1),
-            MockRemoteCommandExecutor(stdout: Data("Command disabled\n".utf8)),
+    func testHashOutputDecidesTheOutcome() async throws {
+        let cases: [(name: String, output: String, status: Int32, expected: IntegrityVerifier.Outcome)] = [
+            ("match", "\(expectedDigest)  /tmp/file\n", 0, .verified),
+            ("mismatch", "\(otherHash)  /tmp/file\n", 0, .mismatch(local: expectedDigest.uppercased(), remote: otherHash)),
+            ("escaped filename", "\\\(expectedDigest)  /tmp/file\n", 0, .verified),
+            ("failed command", "\(expectedDigest)  /tmp/file\n", 1, .toolUnavailable),
+            ("malformed output", "Command disabled\n", 0, .toolUnavailable),
         ]
-        for executor in cases {
-            let verifier = IntegrityVerifier(commandExecutor: executor)
-            let outcome = try await verifier.verify(remotePath: "/tmp/file", expectedLocalHex: expectedDigest)
-            XCTAssertEqual(outcome, .toolUnavailable)
+        for testCase in cases {
+            let executor = MockRemoteCommandExecutor(stdout: Data(testCase.output.utf8), exitStatus: testCase.status)
+            let outcome = try await IntegrityVerifier(commandExecutor: executor)
+                .verify(remotePath: "/tmp/file", expectedLocalHex: expectedDigest.uppercased())
+            XCTAssertEqual(outcome, testCase.expected, testCase.name)
         }
     }
 
@@ -99,24 +76,6 @@ final class IntegrityVerifierTests: XCTestCase {
         let silent = IntegrityVerifier(commandExecutor: ThrowingExecutor(error: SSHCoreError.timeout))
         let whenSilent = try await silent.canVerify(remotePath: "/srv/a")
         XCTAssertFalse(whenSilent)
-    }
-
-    func testTimeLimitIsBoundedForAnySizeTheServerNames() {
-        XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: UInt64.max), 3_600)
-    }
-}
-
-/// Has its own `execute(_:timeout:)`, as the SSH executor does.
-private final class TimeoutRecordingExecutor: RemoteCommandExecuting, @unchecked Sendable {
-    var timeouts: [TimeInterval] = []
-
-    func execute(_ command: String) async throws -> RemoteCommandResult {
-        try await execute(command, timeout: 0)
-    }
-
-    func execute(_ command: String, timeout: TimeInterval) async throws -> RemoteCommandResult {
-        timeouts.append(timeout)
-        return RemoteCommandResult(stdout: Data(), stderr: Data(), exitStatus: 127)
     }
 }
 

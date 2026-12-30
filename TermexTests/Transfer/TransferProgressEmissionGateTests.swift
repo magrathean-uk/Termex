@@ -41,23 +41,16 @@ final class TransferProgressEmissionGateTests: XCTestCase {
             (3.999, 1_000, false, false),
             (4, 1_100, false, true),
             (4.125, 1_200, true, false),
+            (4.135, 512 * 1024 * 1024, false, false),
         ]
         for step in steps {
             XCTAssertEqual(
-                gate.decision(transferred: step.bytes, total: 10_000, now: step.now),
+                gate.decision(transferred: step.bytes, total: 1 << 40, now: step.now),
                 .init(emit: step.emit, checkpoint: step.checkpoint),
                 "at \(step.now) s"
             )
-            XCTAssertEqual(gate.latest, .init(transferred: step.bytes, total: 10_000), "at \(step.now) s")
+            XCTAssertEqual(gate.latest, .init(transferred: step.bytes, total: 1 << 40), "at \(step.now) s")
         }
-    }
-
-    func testByteVolumeAloneDoesNotEmit() {
-        let gate = TransferProgressEmissionGate(now: 0, minimumInterval: 0.25)
-        _ = gate.decision(transferred: 1, total: 1 << 40, now: 0)
-        let d = gate.decision(transferred: 512 * 1024 * 1024, total: 1 << 40, now: 0.01)
-        XCTAssertFalse(d.emit)
-        XCTAssertFalse(d.checkpoint)
     }
 
     /// A folder download reports a new total, already reached, after each file.

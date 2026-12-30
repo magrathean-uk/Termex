@@ -395,20 +395,6 @@ final class StoreUpgradeTests: XCTestCase {
         )
     }
 
-    func testTrustedHostsOfVersion3MoveToTheLocalStore() throws {
-        let directory = try makeDirectory()
-        let serverID = UUID()
-        // 3.0.0 kept them in the synced store and had no local one.
-        try writeEarlierStore(named: "SyncedData.store", in: directory, serverID: serverID)
-
-        let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
-
-        let context = ModelContext(container)
-        XCTAssertEqual(try only(ServerProfile.self, in: context).id, serverID)
-        XCTAssertEqual(try only(KeyRecord.self, in: context).keychainID, "key-id")
-        XCTAssertEqual(try only(KnownHostRecord.self, in: context).keyFingerprint, "SHA256:host")
-    }
-
     /// The only copy of the trusted hosts must not be opened, and so lose them, before they are set aside.
     func testStoreOfVersion3StaysUntouchedUntilItsCopyIsComplete() throws {
         let store = "SyncedData.store"
@@ -460,6 +446,7 @@ final class StoreUpgradeTests: XCTestCase {
             let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
             let context = ModelContext(container)
             XCTAssertEqual(try only(ServerProfile.self, in: context).id, serverID)
+            XCTAssertEqual(try only(KeyRecord.self, in: context).keychainID, "key-id")
             XCTAssertEqual(try only(KnownHostRecord.self, in: context).keyFingerprint, "SHA256:host")
             context.insert(
                 KnownHostRecord(

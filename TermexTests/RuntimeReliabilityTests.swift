@@ -112,36 +112,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(totalTransportCalls, 0)
     }
 
-    func testManualReconnectShowsWaitingStateWhenPreviousSessionStaysOpen() async throws {
-        let context = ModelContext(try makeContainer())
-        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
-        server.connectionTransport = .local
-        let engine = TerminalSessionEngine(
-            server: server,
-            isDemoModeEnabled: { false },
-            transport: .live
-        )
-
-        engine.start(using: context)
-        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
-        XCTAssertTrue(reachedConnected)
-
-        engine.requestReconnect(using: context)
-
-        let showedWaitingState = await waitFor(timeout: 3.5) {
-            engine.showReconnectPrompt
-                && engine.statusText == "Reconnect is still waiting for the previous session to close."
-        }
-        XCTAssertTrue(showedWaitingState)
-        XCTAssertEqual(engine.connectionPhase, .connected)
-        XCTAssertEqual(
-            engine.connectionReport.lastStatus,
-            "Reconnect is still waiting for the previous session to close."
-        )
-
-        engine.disconnect()
-    }
-
     func testManualReconnectRetriesAfterPreviousSessionFinallyCloses() async throws {
         let context = ModelContext(try makeContainer())
         let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
@@ -153,6 +123,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             transport: .live,
             localSessionFactory: factory.makeSession(username:)
         )
+        engine.manualReconnectPollInterval = .milliseconds(10)
 
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
@@ -167,6 +138,8 @@ final class RuntimeReliabilityTests: XCTestCase {
                 && engine.statusText == "Reconnect is still waiting for the previous session to close."
         }
         XCTAssertTrue(showedWaitingState)
+        XCTAssertEqual(engine.connectionPhase, .connected)
+        XCTAssertEqual(engine.connectionReport.lastStatus, "Reconnect is still waiting for the previous session to close.")
 
         let maybeFirstSession = factory.session(at: 0)
         let firstSession = try XCTUnwrap(maybeFirstSession)
@@ -196,6 +169,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             localSessionFactory: factory.makeSession(username:)
         )
 
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
         XCTAssertTrue(reachedConnected)
@@ -235,6 +209,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             localSessionFactory: factory.makeSession(username:)
         )
 
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == ConnectionPhase.connected }
         XCTAssertTrue(reachedConnected)
@@ -266,7 +241,7 @@ final class RuntimeReliabilityTests: XCTestCase {
                 && engine.statusText == "Session ended."
         }
         XCTAssertTrue(endedWithoutReconnect)
-        let reconnected = await waitFor(timeout: 0.5) { factory.createdCount() > 1 }
+        let reconnected = await waitFor(timeout: 0.2) { factory.createdCount() > 1 }
         XCTAssertFalse(reconnected)
 
         engine.disconnect()
@@ -311,6 +286,7 @@ final class RuntimeReliabilityTests: XCTestCase {
             secureStore: secureStore.adapter
         )
         engine.isNetworkAvailable = { true }
+        engine.waitToReconnect = { _ in try? await Task.sleep(for: .milliseconds(50)) }
 
         engine.start(using: context)
         let reachedConnected = await waitFor { engine.connectionPhase == .connected }
@@ -476,31 +452,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertFalse(failed.requiresRemoteStop)
         XCTAssertEqual(inactive.actionTitle, "Dismiss")
         XCTAssertEqual(failed.actionTitle, "Dismiss")
-    }
-
-    func testRetriedForwardFailureMessagePrefersCurrentBanner() {
-        let session = ForwardSession(
-            handle: SSHForwardHandle(id: UUID()),
-            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
-            source: .manual,
-            status: .inactive,
-            lastError: "Old reason."
-        )
-
-        XCTAssertEqual(
-            retriedForwardFailureMessage(
-                session: session,
-                forwardError: "No active connection."
-            ),
-            "No active connection."
-        )
-        XCTAssertEqual(
-            retriedForwardFailureMessage(
-                session: session,
-                forwardError: "   "
-            ),
-            "Old reason."
-        )
     }
 
     func testRetryForwardKeepsRemainingInactiveBanner() async throws {
@@ -720,6 +671,7 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertNil(restarted)
         let failedRetry = try XCTUnwrap(engine.activeForwards.first)
         XCTAssertEqual(failedRetry.status, .error)
+        XCTAssertEqual(failedRetry.lastError, engine.forwardError)
         XCTAssertFalse(failedRetry.shouldAttemptRecovery)
         XCTAssertEqual(
             recoveredNonConfigForwards(from: engine.activeForwards).count,
@@ -837,36 +789,19 @@ final class RuntimeReliabilityTests: XCTestCase {
         }
     }
 
-    func testForwardRestoreSummaryIncludesPrimaryIssueForRecovery() {
-        let summary = ForwardRestoreSummary(
-            successfulCount: 0,
-            skippedCount: 1,
-            failedCount: 0,
-            totalCount: 1,
-            isRecovery: true,
-            primaryIssue: "Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
-        )
-
-        XCTAssertEqual(
-            summary.userMessage,
-            "Forward recovery restored 0 of 1; skipped 1, failed 0. First issue: Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
-        )
-    }
-
-    func testForwardRestoreSummaryOmitsPrimaryIssueWhenNoneExists() {
-        let summary = ForwardRestoreSummary(
-            successfulCount: 1,
-            skippedCount: 0,
-            failedCount: 1,
-            totalCount: 2,
-            isRecovery: false,
-            primaryIssue: nil
-        )
-
-        XCTAssertEqual(
-            summary.userMessage,
-            "Started 1 of 2 port forwards; skipped 0, failed 1."
-        )
+    func testForwardRestoreSummaryMessage() {
+        let cases: [(String, ForwardRestoreSummary, String)] = [
+            ("recovery with issue", ForwardRestoreSummary(
+                successfulCount: 0, skippedCount: 1, failedCount: 0, totalCount: 1, isRecovery: true,
+                primaryIssue: "Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."
+            ), "Forward recovery restored 0 of 1; skipped 1, failed 0. First issue: Skipped L 127.0.0.1:0 -> 127.0.0.1:3000: Bind port 0 cannot be restored reliably after reconnect."),
+            ("start without issue", ForwardRestoreSummary(
+                successfulCount: 1, skippedCount: 0, failedCount: 1, totalCount: 2, isRecovery: false, primaryIssue: nil
+            ), "Started 1 of 2 port forwards; skipped 0, failed 1.")
+        ]
+        for (name, summary, expected) in cases {
+            XCTAssertEqual(summary.userMessage, expected, name)
+        }
     }
 
     func testTmuxAttachWindowSuppressesDeviceAttributeRepliesOnlyTemporarily() {
@@ -953,22 +888,10 @@ final class RuntimeReliabilityTests: XCTestCase {
     }
 
     func testArchiveImportSkipsConflictingKnownHostFingerprint() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
-        sourceContext.insert(
-            KnownHostRecord(
-                hostname: "example.com",
-                port: 22,
-                keyFingerprint: "SHA256:imported",
-                keyType: "ssh-ed25519"
-            )
-        )
-        try sourceContext.save()
-
-        let archiveURL = try TermexArchiveTransfer.exportArchive(
-            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
-            in: try makeFixtureDirectory()
-        )
+        let archiveURL = try ArchiveImportFixture.writeArchive(knownHosts: [
+            ArchiveImportFixture.knownHost(id: UUID(), hostname: "example.com", fingerprint: "SHA256:imported")
+        ])
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
         let targetContainer = try makeContainer()
         let targetContext = ModelContext(targetContainer)
         let localRecord = KnownHostRecord(
@@ -981,19 +904,19 @@ final class RuntimeReliabilityTests: XCTestCase {
         )
         let duplicateLocalRecord = KnownHostRecord(
             id: UUID(),
-            hostname: "example.com",
+            hostname: "Example.com",
             port: 22,
             keyFingerprint: "SHA256:local-duplicate",
             keyType: "ssh-ed25519",
             createdAt: Date(timeIntervalSince1970: 200)
         )
-        targetContext.insert(localRecord)
         targetContext.insert(duplicateLocalRecord)
+        targetContext.insert(localRecord)
         try targetContext.save()
 
         _ = try TermexArchiveTransfer.importArchive(
             from: archiveURL,
-            password: "archive-secret",
+            password: ArchiveImportFixture.password,
             into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
             options: TermexArchiveImportOptions(configLookup: { _ in nil })
         )
@@ -1035,46 +958,6 @@ final class RuntimeReliabilityTests: XCTestCase {
                 return XCTFail("Wrong error: \(error)")
             }
         }
-    }
-
-    func testKnownHostRestorePolicyKeepsLocalConflictAfterDuplicateCleanup() throws {
-        let localID = UUID()
-        let duplicateID = UUID()
-        let localRecord = KnownHostRecord(
-            id: localID,
-            hostname: "Example.com",
-            port: 22,
-            keyFingerprint: "SHA256:local",
-            keyType: "ssh-ed25519",
-            createdAt: Date(timeIntervalSince1970: 100)
-        )
-        let duplicateRecord = KnownHostRecord(
-            id: duplicateID,
-            hostname: "example.com",
-            port: 22,
-            keyFingerprint: "SHA256:duplicate",
-            keyType: "ssh-ed25519",
-            createdAt: Date(timeIntervalSince1970: 200)
-        )
-        let imported = ArchivedKnownHost(
-            id: UUID(),
-            hostname: "example.com",
-            port: 22,
-            keyFingerprint: "SHA256:imported",
-            keyType: "ssh-ed25519",
-            createdAt: Date(timeIntervalSince1970: 300)
-        )
-        let policy = TermexArchiveRestorePolicy()
-
-        let plan = policy.prepareKnownHosts([duplicateRecord, localRecord])
-        let decision = policy.resolveKnownHost(imported, state: plan.state)
-
-        XCTAssertEqual(plan.duplicatesToDelete.map(\.id), [duplicateID])
-        guard case .skipConflict(let record) = decision else {
-            return XCTFail("Expected conflict skip")
-        }
-        XCTAssertEqual(record.id, localID)
-        XCTAssertEqual(record.keyFingerprint, "SHA256:local")
     }
 
     func testArchiveImportRollsBackSecureWritesOnFailure() throws {

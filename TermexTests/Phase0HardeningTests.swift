@@ -184,6 +184,7 @@ final class Phase0HardeningTests: XCTestCase {
         // 5 GB → 15s base + ~102s.
         let large = IntegrityVerifier.timeout(forSizeBytes: 5 * 1024 * 1024 * 1024)
         XCTAssertGreaterThan(large, 100)
+        XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: UInt64.max), 3_600)
     }
 
     // MARK: - Transfers

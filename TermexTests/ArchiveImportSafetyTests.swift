@@ -252,23 +252,18 @@ final class ArchiveImportSafetyTests: XCTestCase {
         return context.container
     }
 
-    func testBothSpellingsFindTheSamePinAfterImportOfMatchingKey() async throws {
-        let container = try await importCaseVariantProfile(archiveFingerprint: "SHA256:trusted")
-        for hostname in ["host.example", "Host.Example"] {
-            let trusted = await trustOutcome(hostname, fingerprint: "SHA256:trusted", container: container)
-            XCTAssertEqual(trusted, .trusted, hostname)
-            let changed = await trustOutcome(hostname, fingerprint: "SHA256:changed", container: container)
-            XCTAssertEqual(changed, .mismatch, "a different key is a mismatch, not first use (\(hostname))")
-        }
-    }
-
-    func testConflictingArchiveKeyLeavesBothSpellingsPinnedToTheDeviceKey() async throws {
-        let container = try await importCaseVariantProfile(archiveFingerprint: "SHA256:archive")
-        for hostname in ["host.example", "Host.Example"] {
-            let trusted = await trustOutcome(hostname, fingerprint: "SHA256:trusted", container: container)
-            XCTAssertEqual(trusted, .trusted, hostname)
-            let archived = await trustOutcome(hostname, fingerprint: "SHA256:archive", container: container)
-            XCTAssertEqual(archived, .mismatch, hostname)
+    func testDifferentCaseImportKeepsOneDevicePin() async throws {
+        for (name, archived, rejected) in [
+            ("matching key", "SHA256:trusted", "SHA256:changed"),
+            ("conflicting key", "SHA256:archive", "SHA256:archive")
+        ] {
+            let container = try await importCaseVariantProfile(archiveFingerprint: archived)
+            for hostname in ["host.example", "Host.Example"] {
+                let trusted = await trustOutcome(hostname, fingerprint: "SHA256:trusted", container: container)
+                XCTAssertEqual(trusted, .trusted, "\(name): \(hostname)")
+                let changed = await trustOutcome(hostname, fingerprint: rejected, container: container)
+                XCTAssertEqual(changed, .mismatch, "\(name): \(hostname)")
+            }
         }
     }
 

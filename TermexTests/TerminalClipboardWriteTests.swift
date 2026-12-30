@@ -91,21 +91,16 @@ final class TerminalClipboardWriteTests: XCTestCase {
         XCTAssertEqual(harness.board.string, "mine")
     }
 
-    func testNothingIsWrittenWithoutSomeoneToTellTheUser() throws {
-        let harness = try makeHarness()
-        let attachment = attachView(to: harness, reportsEvents: false)
-        harness.controller.feed(request("silent"))
-        withExtendedLifetime(attachment) {}
-        XCTAssertEqual(harness.board.string, "kept")
-    }
-
-    func testNothingIsWrittenWhenSwitchedOff() throws {
-        let harness = try makeHarness()
-        let attachment = attachView(to: harness, allowed: false)
-        harness.controller.feed(request("not allowed"))
-        withExtendedLifetime(attachment) {}
-        XCTAssertEqual(harness.board.string, "kept")
-        XCTAssertTrue(harness.events.received.isEmpty)
+    func testNothingIsWrittenWhenSwitchedOffOrUnreported() throws {
+        for (reportsEvents, allowed) in [(false, true), (true, false)] {
+            let harness = try makeHarness()
+            let attachment = attachView(to: harness, reportsEvents: reportsEvents, allowed: allowed)
+            harness.controller.feed(request("not allowed"))
+            withExtendedLifetime(attachment) {}
+            let name = "reportsEvents: \(reportsEvents), allowed: \(allowed)"
+            XCTAssertEqual(harness.board.string, "kept", name)
+            XCTAssertTrue(harness.events.received.isEmpty, name)
+        }
     }
 
     func testHiddenTerminalCannotWrite() throws {

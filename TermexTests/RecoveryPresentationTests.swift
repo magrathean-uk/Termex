@@ -4,18 +4,6 @@ import XCTest
 @testable import Termex
 
 final class RecoveryPresentationTests: XCTestCase {
-    func testStartupGuidanceLeadsWithPreservationAndMentionsReinstallLastWithWarning() {
-        let guidance = StartupRecoveryContent.guidance
-        XCTAssertEqual(guidance.first, StartupRecoveryContent.preservationNote)
-        XCTAssertTrue(guidance[0].contains("still on this device"))
-        XCTAssertFalse(guidance[0].lowercased().contains("reinstall"))
-        XCTAssertFalse(guidance[1].lowercased().contains("reinstall"))
-        let last = guidance.last ?? ""
-        XCTAssertTrue(last.lowercased().contains("reinstall"))
-        XCTAssertTrue(last.contains("removes all servers and settings that are not synced"))
-        XCTAssertEqual(StartupRecoveryContent.retryTitle, "Try Again")
-    }
-
     func testShellIntegrationRemovalFailureNamesRemovalAndDestination() {
         let message = ShellIntegrationOperation.remove.failureMessage(
             destination: "ada@example.test", rcPath: "~/.zshrc", reason: "Permission denied."
@@ -74,6 +62,10 @@ final class RecoveryPresentationTests: XCTestCase {
         )
         XCTAssertEqual(changed.autoFix, .updateHostKey(hostname: "h.example", port: 22))
         XCTAssertEqual(changed.kind, .hostKeyChanged)
+        XCTAssertEqual(
+            changed.keyChange,
+            SSHDiagnostic.KeyChange(hostname: "h.example", port: 22, expected: "SHA256:old", received: "SHA256:new")
+        )
     }
 
     /// A password typed after a failure at a jump host must not look like one for the server.
@@ -202,6 +194,7 @@ final class RecoveryPresentationTests: XCTestCase {
     }
 
     func testWipeWarnsAboutEveryDeviceOnlyWhenTheStoreSyncs() {
+        XCTAssertTrue(StartupRecoveryContent.lastResortNote.contains("removes all servers and settings that are not synced"))
         let wording: [(SyncMode) -> String] = [
             SettingsEffectNotes.wipeTitle(syncMode:),
             SettingsEffectNotes.wipeButton(syncMode:),

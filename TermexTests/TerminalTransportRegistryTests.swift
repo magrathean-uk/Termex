@@ -14,68 +14,21 @@ final class TerminalTransportRegistryTests: XCTestCase {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    func testLocalTransportSessionStreamsPromptAndCommandOutput() async throws {
-        let session = try makeLocalSession()
-
-        try await session.send("pwd\r")
-
-        let output = await allOutput(closing: session)
-        XCTAssertEqual(output, "Termex local terminal\r\n~$ pwd\r\n~\r\n~$ ")
-    }
-
-    func testLocalTransportDropsKnownEscapeSequencesInsteadOfTypingPrintableTail() async throws {
-        let session = try makeLocalSession()
-
-        try await session.send(Data([0x1B, 0x5B, 0x41]))
-        try await session.send("pwd\r")
-
-        let output = await allOutput(closing: session)
-        XCTAssertEqual(output, "Termex local terminal\r\n~$ pwd\r\n~\r\n~$ ")
-    }
-
-    func testLocalTransportPreservesUnicodeAcrossByteBoundaries() async throws {
-        let session = try makeLocalSession()
+    func testLocalTransportOutputForInput() async throws {
         let text = "café 東京 👩🏽‍💻"
-
-        for byte in "echo \(text)\r".utf8 {
-            try await session.send(Data([byte]))
+        let cases: [(name: String, chunks: [Data], output: String)] = [
+            ("command", [Data("pwd\r".utf8)], "Termex local terminal\r\n~$ pwd\r\n~\r\n~$ "),
+            ("escape sequence", [Data([0x1B, 0x5B, 0x41]), Data("pwd\r".utf8)], "Termex local terminal\r\n~$ pwd\r\n~\r\n~$ "),
+            ("split Unicode", "echo \(text)\r".utf8.map { Data([$0]) }, "Termex local terminal\r\n~$ echo \(text)\r\n\(text)\r\n~$ "),
+            ("Unicode backspace", [Data("echo café\u{7F}é\r".utf8)], "Termex local terminal\r\n~$ echo café\u{8} \u{8}é\r\ncafé\r\n~$ "),
+            ("escape before Unicode", [Data("echo \u{1B}éx \u{1B}[東京y\r".utf8)], "Termex local terminal\r\n~$ echo éx 東京y\r\néx 東京y\r\n~$ ")
+        ]
+        for test in cases {
+            let session = try makeLocalSession()
+            for chunk in test.chunks { try await session.send(chunk) }
+            let output = await allOutput(closing: session)
+            XCTAssertEqual(output, test.output, test.name)
         }
-        await session.close()
-
-        var bytes: [UInt8] = []
-        for await chunk in session.output {
-            bytes.append(contentsOf: chunk)
-        }
-        XCTAssertEqual(
-            String(decoding: bytes, as: UTF8.self),
-            "Termex local terminal\r\n~$ echo \(text)\r\n\(text)\r\n~$ "
-        )
-    }
-
-    func testLocalTransportBackspaceRemovesWholeUnicodeCharacter() async throws {
-        let session = try makeLocalSession()
-
-        try await session.send("echo café\u{7F}é\r")
-        await session.close()
-
-        var bytes: [UInt8] = []
-        for await chunk in session.output {
-            bytes.append(contentsOf: chunk)
-        }
-        XCTAssertTrue(String(decoding: bytes, as: UTF8.self).hasSuffix("\r\ncafé\r\n~$ "))
-    }
-
-    func testLocalTransportRecoversFromEscapeBeforeUnicode() async throws {
-        let session = try makeLocalSession()
-
-        try await session.send("echo \u{1B}éx \u{1B}[東京y\r")
-        await session.close()
-
-        var bytes: [UInt8] = []
-        for await chunk in session.output {
-            bytes.append(contentsOf: chunk)
-        }
-        XCTAssertTrue(String(decoding: bytes, as: UTF8.self).hasSuffix("\r\néx 東京y\r\n~$ "))
     }
 
     func testInputAfterExitIsNotHandled() async throws {

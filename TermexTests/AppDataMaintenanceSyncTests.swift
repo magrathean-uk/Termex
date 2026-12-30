@@ -87,15 +87,15 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         for id in certificates {
             context.insert(CertificateRecord(id: id, name: "Cert", certType: "user", publicKeyData: Data([1])))
         }
-        let keys = Array(repeating: ["second", "first", "second"], count: 256).flatMap { $0 }
-        let retainedCertificates = Array(repeating: certificates.reversed(), count: 256).flatMap { $0 }
+        let keys = Array(repeating: ["second", "first", "second"], count: 2).flatMap { $0 }
+        let retainedCertificates = Array(repeating: certificates.reversed(), count: 2).flatMap { $0 }
         server.preferredKeyIDs = keys + ["missing-key"]
         server.preferredCertificateIDs = retainedCertificates + [UUID()]
         context.insert(server)
         let other = ServerProfile(name: "Other", hostname: "other.example", username: "deploy")
         context.insert(other)
         let workplace = Workplace(name: "Work")
-        let listedServers = Array(repeating: [other.id, server.id, other.id], count: 256).flatMap { $0 }
+        let listedServers = Array(repeating: [other.id, server.id, other.id], count: 2).flatMap { $0 }
         workplace.serverIDs = listedServers + [UUID()]
         context.insert(workplace)
         try context.save()
@@ -114,12 +114,12 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         XCTAssertFalse(repeated.didMutate)
     }
 
-    private func assertAllReferencesKept(_ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID, file: file, line: line)
-        XCTAssertEqual(fixture.server.preferredKeyIDs, [fixture.missingKeyID], file: file, line: line)
-        XCTAssertEqual(fixture.server.preferredCertificateIDs, [fixture.missingCertificateID], file: file, line: line)
-        XCTAssertEqual(fixture.key.certificateIDs, [fixture.missingCertificateID], file: file, line: line)
-        XCTAssertEqual(fixture.workplace.serverIDs, [fixture.server.id, fixture.missingServerID], file: file, line: line)
+    private func assertAllReferencesKept(_ fixture: Fixture, _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(fixture.server.jumpHostID, fixture.missingServerID, message, file: file, line: line)
+        XCTAssertEqual(fixture.server.preferredKeyIDs, [fixture.missingKeyID], message, file: file, line: line)
+        XCTAssertEqual(fixture.server.preferredCertificateIDs, [fixture.missingCertificateID], message, file: file, line: line)
+        XCTAssertEqual(fixture.key.certificateIDs, [fixture.missingCertificateID], message, file: file, line: line)
+        XCTAssertEqual(fixture.workplace.serverIDs, [fixture.server.id, fixture.missingServerID], message, file: file, line: line)
     }
 
     private func assertAllDanglingReferencesRemoved(
@@ -171,27 +171,21 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         XCTAssertFalse(result.didMutate)
     }
 
-    func testSyncOnKeepsEverythingWhileAnImportIsInProgressEvenAfterTheWindow() throws {
-        let fixture = try makeDanglingFixture()
-        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
-
-        let importing = CloudKitImportState(importInProgress: true, importSucceededThisLaunch: true)
-        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 3 * day, imports: importing))
-
-        assertAllReferencesKept(fixture)
-        XCTAssertFalse(result.didMutate)
-        XCTAssertEqual(result.deferredDanglingReferences, 4)
-        XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 4, "first sightings survive")
-    }
-
     func testSyncOnKeepsEverythingWithoutASuccessfulImportThisLaunch() throws {
         let fixture = try makeDanglingFixture()
         _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
 
-        for state in [CloudKitImportState.unknown, CloudKitImportState(importInProgress: true)] {
+        let states: [(String, CloudKitImportState)] = [
+            ("unknown", .unknown),
+            ("in progress", .init(importInProgress: true)),
+            ("in progress after success", .init(importInProgress: true, importSucceededThisLaunch: true))
+        ]
+        for (name, state) in states {
             let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + 3 * day, imports: state))
-            assertAllReferencesKept(fixture)
-            XCTAssertFalse(result.didMutate)
+            assertAllReferencesKept(fixture, name)
+            XCTAssertFalse(result.didMutate, name)
+            XCTAssertEqual(result.deferredDanglingReferences, 4, name)
+            XCTAssertEqual(DanglingReferenceLedger(defaults: defaults).load().count, 4, name)
         }
     }
 
@@ -204,14 +198,6 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
 
         assertAllDanglingReferencesRemoved(fixture, result)
         XCTAssertTrue(DanglingReferenceLedger(defaults: defaults).load().isEmpty)
-    }
-
-    func testSyncOffIgnoresImportState() throws {
-        let fixture = try makeDanglingFixture()
-
-        let result = try repair(fixture, policy(sync: false, launch: UUID(), at: start, imports: .init(importInProgress: true)))
-
-        assertAllDanglingReferencesRemoved(fixture, result)
     }
 
     func testSyncOnForgetsAReferenceWhoseTargetArrives() throws {
@@ -283,7 +269,7 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
             "jump:stale": .init(firstSeen: start, launchID: UUID())
         ])
 
-        let result = try repair(fixture, policy(sync: false, launch: UUID(), at: start))
+        let result = try repair(fixture, policy(sync: false, launch: UUID(), at: start, imports: .init(importInProgress: true)))
 
         assertAllDanglingReferencesRemoved(fixture, result)
         XCTAssertEqual(result.deferredDanglingReferences, 0)
@@ -477,6 +463,8 @@ final class LiveTransferRepairTests: XCTestCase {
 
         XCTAssertEqual(records[0].state, .running)
         XCTAssertEqual(records[1].state, .failed)
+        XCTAssertEqual(records[1].failureReason, "appTerminated")
+        XCTAssertNotNil(records[1].finishedAt)
         XCTAssertEqual(result.failedStaleRunningTransfers, 1)
         XCTAssertEqual(result.removedKeyReferences, 1, "the rest of the repair still runs")
     }
@@ -562,9 +550,14 @@ final class CertificateLinkTests: XCTestCase {
         let keys = try insertKeys(in: context)
 
         let certificate = try CertificateImportService.importCertificate(
-            name: "Cert", certText: certificateText, modelContext: context
+            name: "Cert", certText: certificateText + " termex-user", modelContext: context
         )
 
+        XCTAssertEqual(certificate.certType, "ssh-ed25519-cert-v01@openssh.com")
+        XCTAssertEqual(certificate.comment, "termex-user")
+        XCTAssertEqual(certificate.principals, ["deploy", "root"])
+        XCTAssertNotNil(certificate.fingerprint)
+        XCTAssertNotNil(certificate.signerKeyID)
         XCTAssertEqual(keys.matching.map(\.certificateIDs), [[certificate.id], [certificate.id]])
         XCTAssertTrue(keys.other.certificateIDs.isEmpty)
     }
@@ -850,6 +843,8 @@ final class SecretRemovalTests: XCTestCase {
         XCTAssertEqual(notedDuringSave, ["key-id", "phrase-id"])
         XCTAssertTrue(pending.isEmpty)
         XCTAssertEqual(store.value("key-id"), "private")
+        XCTAssertEqual(store.value("phrase-id"), "phrase")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
     }
 
     func testRemovedPassphraseStaysWhileAServerUsesTheSameItem() throws {

@@ -3,17 +3,17 @@ import SSHCore
 @testable import Termex
 
 final class TmuxAttachMonitorTests: XCTestCase {
-    func testResolveReportsCreatedAndSessionGoneDistinctlyFromAttached() {
-        let created = TmuxAttachMonitor.resolve(buffer: Array("x \(TmuxAttachResult.created.marker) y".utf8))
-        XCTAssertEqual(created.attachResult, .created)
-        XCTAssertFalse(String(decoding: created.cleanedBuffer, as: UTF8.self).contains(TmuxAttachResult.created.marker))
-
-        let gone = TmuxAttachMonitor.resolve(buffer: Array(TmuxAttachResult.sessionGone.marker.utf8))
-        XCTAssertEqual(gone.attachResult, .sessionGone)
-        XCTAssertEqual(
-            TmuxAttachMonitor.resolve(buffer: Array(TmuxAttachResult.attached.marker.utf8)).attachResult,
-            .attached
-        )
+    func testResolveReportsEachAttachResult() {
+        let cases: [(String, TmuxAttachResult)] = [
+            ("created", .created), ("gone", .sessionGone), ("attached", .attached),
+            ("tmux missing", .tmuxMissing), ("tmux too old", .tmuxTooOld),
+            ("working directory missing", .workingDirectoryMissing), ("attach failed", .attachFailed),
+        ]
+        for (name, result) in cases {
+            let resolution = TmuxAttachMonitor.resolve(buffer: Array("x \(result.marker) y".utf8))
+            XCTAssertEqual(resolution.attachResult, result, name)
+            XCTAssertFalse(String(decoding: resolution.cleanedBuffer, as: UTF8.self).contains(result.marker), name)
+        }
     }
 
     /// A server that goes on printing without a marker must not fill the memory.
@@ -26,26 +26,6 @@ final class TmuxAttachMonitorTests: XCTestCase {
             coordinator.consume(Array(TmuxAttachResult.sessionGone.marker.utf8)).attachResult, .sessionGone,
             "the earlier output is still kept"
         )
-    }
-
-    func testResolveReportsSpecificAttachFailures() {
-        let tmuxMissing = TmuxAttachMonitor.resolve(
-            buffer: Array(TmuxAttachResult.tmuxMissing.marker.utf8)
-        )
-        XCTAssertEqual(tmuxMissing.attachResult, .tmuxMissing)
-
-        let tmuxTooOld = TmuxAttachMonitor.resolve(buffer: Array(TmuxAttachResult.tmuxTooOld.marker.utf8))
-        XCTAssertEqual(tmuxTooOld.attachResult, .tmuxTooOld)
-
-        let workingDirectoryMissing = TmuxAttachMonitor.resolve(
-            buffer: Array(TmuxAttachResult.workingDirectoryMissing.marker.utf8)
-        )
-        XCTAssertEqual(workingDirectoryMissing.attachResult, .workingDirectoryMissing)
-
-        let attachFailed = TmuxAttachMonitor.resolve(
-            buffer: Array(TmuxAttachResult.attachFailed.marker.utf8)
-        )
-        XCTAssertEqual(attachFailed.attachResult, .attachFailed)
     }
 
     func testResolveReportsLoaderAndClientEndWithoutDecidingTheAttach() {
@@ -62,16 +42,6 @@ final class TmuxAttachMonitorTests: XCTestCase {
         }
     }
 
-    func testResolveTracksStartupCommandFailureWithoutFailingAttach() {
-        let resolution = TmuxAttachMonitor.resolve(
-            buffer: Array("prefix \(TmuxAttachResult.startupCommandFailed.marker) suffix".utf8)
-        )
-
-        XCTAssertNil(resolution.attachResult)
-        XCTAssertTrue(resolution.startupCommandFailed)
-        XCTAssertFalse(String(decoding: resolution.cleanedBuffer, as: UTF8.self).contains(TmuxAttachResult.startupCommandFailed.marker))
-    }
-
     func testResolvePreservesAttachSuccessWhenStartupCommandAlsoFails() {
         let resolution = TmuxAttachMonitor.resolve(
             buffer: Array("\(TmuxAttachResult.startupCommandFailed.marker)\n\(TmuxAttachResult.attached.marker)".utf8)
@@ -79,6 +49,13 @@ final class TmuxAttachMonitorTests: XCTestCase {
 
         XCTAssertEqual(resolution.attachResult, .attached)
         XCTAssertTrue(resolution.startupCommandFailed)
+
+        let markerOnly = TmuxAttachMonitor.resolve(
+            buffer: Array("prefix \(TmuxAttachResult.startupCommandFailed.marker) suffix".utf8)
+        )
+        XCTAssertNil(markerOnly.attachResult)
+        XCTAssertTrue(markerOnly.startupCommandFailed)
+        XCTAssertFalse(String(decoding: markerOnly.cleanedBuffer, as: UTF8.self).contains(TmuxAttachResult.startupCommandFailed.marker))
     }
 
     /// A packet can end in the middle of a character, both while the attach is

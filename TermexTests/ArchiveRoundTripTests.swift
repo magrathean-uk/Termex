@@ -219,20 +219,6 @@ final class ArchiveRoundTripTests: XCTestCase {
         XCTAssertTrue(target.summary.summaryText.contains("1 snippet"), target.summary.summaryText)
     }
 
-    func testAnArchiveWithoutSnippetsKeepsThoseOnTheDeviceAndSaysSo() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        context.insert(Snippet(name: "Local", command: "date"))
-        try context.save()
-        let url = try ArchiveImportFixture.writeArchive()
-        defer { try? FileManager.default.removeItem(at: url) }
-        let summary = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context,
-            secureStore: ArchiveImportMemoryStore().adapter
-        )
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Local"])
-        XCTAssertTrue(summary.summaryText.contains("It holds no snippets."), summary.summaryText)
-    }
-
     // MARK: Known hosts
 
     func testKnownHostsKeepAKeyLineOnlyWhenItIsThePinnedKey() throws {
@@ -493,21 +479,6 @@ final class ArchiveRoundTripTests: XCTestCase {
         XCTAssertEqual(summary.insertedServers, 1)
     }
 
-    func testLeftoverArchiveStaysOutOfBackupsAndIsRemovedAtLaunch() throws {
-        let base = makeExportFolder()
-        let url = try export(in: base)
-        let folder = url.deletingLastPathComponent()
-        XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
-        let unfinished = folder.appendingPathComponent(".unfinished")
-        try Data("synthetic".utf8).write(to: unfinished)
-
-        TermexArchiveTransfer.removeLeftoverArchives(in: base)
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: unfinished.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: base.path))
-    }
-
     func testLaunchCleansBothArchiveLocationsButPrivateExportsLeaveThemAlone() throws {
         let support = try makeOwnedFolder()
         let caches = try makeOwnedFolder()
@@ -522,8 +493,14 @@ final class ArchiveRoundTripTests: XCTestCase {
             let sentinel = support.appendingPathComponent("unrelated")
             try Data("keep".utf8).write(to: sentinel)
             let folder = makeExportFolder()
-            _ = try export(in: folder)
+            let exported = try export(in: folder)
+            let exportFolder = exported.deletingLastPathComponent()
+            XCTAssertEqual(try exportFolder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+            let unfinished = exportFolder.appendingPathComponent(".unfinished")
+            try Data("synthetic".utf8).write(to: unfinished)
             TermexArchiveTransfer.removeLeftoverArchives(in: folder)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: exported.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: unfinished.path))
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
             for file in archives {
                 XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))

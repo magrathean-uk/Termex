@@ -86,28 +86,30 @@ final class SecureStoreSaveSafetyTests: XCTestCase {
     private func assertSaveFails(
         _ keychain: FakeKeychain,
         with expected: OSStatus,
+        message: String = "",
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        XCTAssertThrowsError(try LocalSecureStore.save(id: "a", data: new, keychain: keychain.operations), file: file, line: line) { error in
+        XCTAssertThrowsError(try LocalSecureStore.save(id: "a", data: new, keychain: keychain.operations), message, file: file, line: line) { error in
             guard case LocalSecureStore.LocalStoreError.saveFailed(let status) = error else {
-                return XCTFail("Unexpected error \(error)", file: file, line: line)
+                return XCTFail("\(message): unexpected error \(error)", file: file, line: line)
             }
-            XCTAssertEqual(status, expected, file: file, line: line)
+            XCTAssertEqual(status, expected, message, file: file, line: line)
         }
     }
 
     /// The old secret is still stored but the update cannot see it (another writer, or a
     /// Keychain that reports it missing), so save falls through to add, and add fails.
     func testFailedAddKeepsPreviousSecret() {
-        let keychain = FakeKeychain(existing: old)
-        keychain.failUpdateWith = errSecItemNotFound
-        keychain.failAddWith = errSecInteractionNotAllowed
+        for (name, previous) in [("existing secret", old as Data?), ("no secret", nil)] {
+            let keychain = FakeKeychain(existing: previous)
+            keychain.failUpdateWith = errSecItemNotFound
+            keychain.failAddWith = errSecInteractionNotAllowed
 
-        assertSaveFails(keychain, with: errSecInteractionNotAllowed)
-
-        XCTAssertEqual(keychain.addCalls, 1, "the failing add was not exercised")
-        XCTAssertEqual(keychain.stored, old)
+            assertSaveFails(keychain, with: errSecInteractionNotAllowed, message: name)
+            XCTAssertEqual(keychain.addCalls, 1, name)
+            XCTAssertEqual(keychain.stored, previous, name)
+        }
     }
 
     func testFailedUpdateKeepsPreviousSecretAndDoesNotAdd() {
@@ -120,16 +122,6 @@ final class SecureStoreSaveSafetyTests: XCTestCase {
             XCTAssertEqual(keychain.stored, old)
             XCTAssertEqual(keychain.addCalls, 0, "a non-missing update error must not fall through to add")
         }
-    }
-
-    func testFailedAddWithNothingStoredThrows() {
-        let keychain = FakeKeychain(existing: nil)
-        keychain.failAddWith = errSecInteractionNotAllowed
-
-        assertSaveFails(keychain, with: errSecInteractionNotAllowed)
-
-        XCTAssertEqual(keychain.addCalls, 1)
-        XCTAssertNil(keychain.stored)
     }
 
     func testConcurrentAddOfSameIDEndsWithOurValue() throws {

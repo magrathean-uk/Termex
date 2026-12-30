@@ -2,24 +2,17 @@ import XCTest
 @testable import Termex
 
 final class TransferRateEstimatorTests: XCTestCase {
-    func testSteadyRate() {
-        var est = TransferRateEstimator(alpha: 0.5)
-        est.update(bytes: 0, at: 0)
-        est.update(bytes: 1_000_000, at: 1)   // 1 MB/s
-        let rate = est.update(bytes: 2_000_000, at: 2)
-        XCTAssertEqual(rate, 1_000_000, accuracy: 1)
-    }
-
     func testEtaNeedsBothFourSamplesAndTwoSeconds() {
         /// 1 MB/s throughout, with 10 MB in all.
         func eta(sampledAt times: [TimeInterval]) -> TimeInterval? {
-            var est = TransferRateEstimator(alpha: 1)
+            var est = TransferRateEstimator(alpha: 0.5)
+            var rate: Double = 0
             var bytes: UInt64 = 0
             for time in times {
                 bytes = UInt64(time * 1_000_000)
-                est.update(bytes: bytes, at: time)
+                rate = est.update(bytes: bytes, at: time)
             }
-            XCTAssertEqual(est.bytesPerSecond, 1_000_000, accuracy: 1)
+            XCTAssertEqual(rate, 1_000_000, accuracy: 1)
             return est.eta(bytesTransferred: bytes, bytesTotal: 10_000_000)
         }
 

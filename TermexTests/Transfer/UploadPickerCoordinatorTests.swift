@@ -44,29 +44,23 @@ final class UploadPickerCoordinatorTests: XCTestCase {
 
     // MARK: Destination
 
-    func testDestinationNeverReportedIsDeliberateHome() {
-        XCTAssertEqual(UploadDestination.resolve(reportedPath: nil, reportCount: 0, staleThroughCount: 0), .homeFallback)
-    }
-
-    func testDestinationReportedAfterLastEventIsCurrent() {
-        XCTAssertEqual(
-            UploadDestination.resolve(reportedPath: "/srv/app", reportCount: 3, staleThroughCount: 2),
-            .folder("/srv/app")
-        )
-    }
-
-    func testDestinationReportedBeforeReconnectOrCdIsStaleNotHome() {
-        XCTAssertEqual(
-            UploadDestination.resolve(reportedPath: "/srv/app", reportCount: 3, staleThroughCount: 3),
-            .needsConfirmation(lastKnown: "/srv/app")
-        )
-    }
-
-    func testEmptyReportedPathIsUnknownNotHome() {
-        XCTAssertEqual(
-            UploadDestination.resolve(reportedPath: "  ", reportCount: 2, staleThroughCount: 0),
-            .needsConfirmation(lastKnown: nil)
-        )
+    func testDestinationFromTheShellReport() {
+        let cases: [(name: String, path: String?, count: Int, stale: Int, expected: UploadDestination)] = [
+            // No report means the deliberate home fallback.
+            ("never reported", nil, 0, 0, .homeFallback),
+            // A report after the last event is current.
+            ("current report", "/srv/app", 3, 2, .folder("/srv/app")),
+            // Equal counts leave the report stale.
+            ("stale report", "/srv/app", 3, 3, .needsConfirmation(lastKnown: "/srv/app")),
+            // An empty report is unknown.
+            ("empty report", "  ", 2, 0, .needsConfirmation(lastKnown: nil)),
+        ]
+        for testCase in cases {
+            XCTAssertEqual(
+                UploadDestination.resolve(reportedPath: testCase.path, reportCount: testCase.count, staleThroughCount: testCase.stale),
+                testCase.expected, testCase.name
+            )
+        }
     }
 
     func testFolderOnAnotherMachineIsNeverTakenAsTheDestination() {
@@ -211,7 +205,7 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         XCTAssertEqual(plan?.isHomeFallback, true)
     }
 
-    func testStaleFolderAlwaysPromptsEvenForSmallBatchAndHiddenWarning() {
+    func testStaleFolderRequiresValidChoiceAndUsesIt() {
         defaults.set(true, forKey: UploadPickerCoordinator.hideLargeTransferWarningKey)
         let engine = FakeUploadEngine()
         let sut = coordinator(sizes: ["a": 1])
@@ -219,11 +213,7 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         XCTAssertEqual(result, .awaitingConfirmation)
         XCTAssertEqual(sut.prompt?.suggestedFolder, "/srv/old")
         XCTAssertTrue(engine.uploads.isEmpty)
-    }
-
-    func testStaleFolderRequiresValidChoiceAndUsesIt() {
-        let engine = FakeUploadEngine()
-        let sut = coordinator(sizes: ["a": 1])
+        sut.cancel()
         sut.submit(urls: urls("a"), engine: engine, destination: .needsConfirmation(lastKnown: nil))
         XCTAssertNil(sut.confirm(dontShowAgain: false, folder: nil))
         XCTAssertNil(sut.confirm(dontShowAgain: false, folder: "relative/dir"))
@@ -244,17 +234,11 @@ final class UploadPickerCoordinatorTests: XCTestCase {
 
 @MainActor
 final class OverwriteSheetLocationTests: XCTestCase {
-    func testSplitsFolderAndFilename() {
+    func testLocationSplitsFolderAndName() {
         let location = OverwriteSheet.location(of: "/srv/app/report.txt", containerPath: "/nowhere")
         XCTAssertEqual(location.folder, "/srv/app")
         XCTAssertEqual(location.name, "report.txt")
-    }
-
-    func testHomeRelativeRemoteFolder() {
         XCTAssertEqual(OverwriteSheet.location(of: "~/a.txt", containerPath: "/nowhere").folder, "~")
-    }
-
-    func testBareFilenameHasNamedFallbackFolder() {
         XCTAssertEqual(OverwriteSheet.location(of: "a.txt", containerPath: "/nowhere").folder, "the current folder")
     }
 }

@@ -79,6 +79,7 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         local.environmentVariables = [ServerEnvironmentVariable(key: "LANG", value: "C")]
         local.startupCommand = "date"
         context.insert(local)
+        context.insert(Snippet(name: "Local", command: "date"))
         try context.save()
 
         // The fixture's server has none of the three fields, like an archive made before 3.1.
@@ -86,11 +87,13 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             servers: [ArchiveImportFixture.server(id: serverID, name: "From archive")]
         )
         defer { try? FileManager.default.removeItem(at: url) }
-        _ = try TermexArchiveTransfer.importArchive(
+        let summary = try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context,
             secureStore: ArchiveImportMemoryStore().adapter
         )
 
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Local"])
+        XCTAssertTrue(summary.summaryText.contains("It holds no snippets."), summary.summaryText)
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.name, "From archive")
         XCTAssertEqual(server.startupSnippetIDs, [snippetID])
