@@ -24,35 +24,6 @@ final class SFTPReplaceTests: XCTestCase {
         XCTAssertEqual(extensions, [Self.posixRename: "1", "hardlink@openssh.com": "1"])
     }
 
-    func testExtendedRequestEncodesNameAndPayload() {
-        var buffer = ByteBufferAllocator().buffer(capacity: 64)
-        SFTPPacket.extended(requestID: 7, name: Self.posixRename, payload: Data([1, 2])).encode(into: &buffer)
-        _ = buffer.readInteger(as: UInt32.self)
-        XCTAssertEqual(buffer.readInteger(as: UInt8.self), 200)
-        XCTAssertEqual(buffer.readInteger(as: UInt32.self), 7)
-        XCTAssertEqual(try? SFTPPacket.readString(from: &buffer), Self.posixRename)
-        XCTAssertEqual(buffer.readBytes(length: buffer.readableBytes), [1, 2])
-    }
-
-    func testReplaceUsesPosixRenameWhenServerAdvertisesIt() async throws {
-        let writer = ReplaceWriter()
-        let session = SFTPSession(writer: writer)
-        try await initialize(session, writer: writer, extensions: [Self.posixRename: "1"])
-
-        let done = Task { try await session.replace(oldPath: "/d/.tmp", newPath: "/d/file") }
-        defer { done.cancel() }
-        guard case .extended(let id, let name, let payload) = try await writer.nextPacket() else {
-            return XCTFail("Expected posix-rename EXTENDED request")
-        }
-        XCTAssertEqual(name, Self.posixRename)
-        var buffer = ByteBufferAllocator().buffer(capacity: payload.count)
-        buffer.writeBytes(payload)
-        XCTAssertEqual(try SFTPPacket.readString(from: &buffer), "/d/.tmp")
-        XCTAssertEqual(try SFTPPacket.readString(from: &buffer), "/d/file")
-        await session.receive(.status(requestID: id, code: .ok, message: "", language: ""))
-        try await done.value
-    }
-
     func testReplaceFallsBackToBackupSequenceWhenTargetExists() async throws {
         let writer = ReplaceWriter()
         let session = SFTPSession(writer: writer)

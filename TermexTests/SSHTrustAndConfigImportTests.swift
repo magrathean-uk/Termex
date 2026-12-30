@@ -630,17 +630,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         return (userPublicKey, certificateText)
     }
 
-    private func waitForPrompt(timeout: TimeInterval = 1.0) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if KnownHostsPromptCoordinator.shared.pendingRequest != nil {
-                return true
-            }
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        return false
-    }
-
     private func waitFor(timeout: TimeInterval = 1.0, condition: @MainActor @escaping () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -650,19 +639,6 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return condition()
-    }
-}
-
-private struct StaticSSHFPResolver: SSHFPResolving {
-    var allRecords: [SSHFPRecord]
-
-    init(records: [SSHFPRecord]) {
-        self.allRecords = records
-    }
-
-    func records(hostname: String) async throws -> [SSHFPRecord] {
-        _ = hostname
-        return allRecords
     }
 }
 

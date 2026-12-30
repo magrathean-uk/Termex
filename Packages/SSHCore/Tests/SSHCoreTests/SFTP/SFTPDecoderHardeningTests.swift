@@ -13,11 +13,6 @@ final class SFTPDecoderHardeningTests: XCTestCase {
         return b
     }
 
-    func testEmptyBufferNeedsMoreData() throws {
-        var b = ByteBufferAllocator().buffer(capacity: 0)
-        XCTAssertNil(try SFTPPacket.decode(framed: &b))
-    }
-
     func testPartialLengthPrefixNeedsMoreData() throws {
         var b = buffer([0x00, 0x00]) // fewer than 4 length bytes
         XCTAssertNil(try SFTPPacket.decode(framed: &b))

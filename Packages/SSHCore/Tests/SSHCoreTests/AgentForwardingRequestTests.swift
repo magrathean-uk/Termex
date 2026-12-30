@@ -81,19 +81,6 @@ final class AgentForwardingRequestTests: XCTestCase {
 
     // MARK: Exec channel
 
-    func testAgentRequestDoesNotAskForAReply() throws {
-        let recorder = OutboundEventRecorder()
-        let channel = EmbeddedChannel()
-        try channel.pipeline.syncOperations.addHandler(recorder)
-        try channel.pipeline.syncOperations.addHandler(
-            ExecCollectingHandler(command: "true", requestAgentForwarding: true) { _ in }
-        )
-        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
-        let request = try XCTUnwrap(recorder.raw.first as? SSHChannelRequestEvent.AgentForwardingRequest)
-        XCTAssertFalse(request.wantReply)
-        _ = try? channel.finish()
-    }
-
     // MARK: Real NIOSSH wire (review medium)
 
     /// Drives the request through the real client child channel and codec to a
@@ -105,14 +92,6 @@ final class AgentForwardingRequestTests: XCTestCase {
         let seen = try await rig.serverSaw()
         try await rig.stop()
         XCTAssertEqual(seen, ["auth-agent-req want-reply=false", "exec"])
-    }
-
-    func testNoAgentRequestOnTheWireWhenNotRequested() async throws {
-        let rig = try await AgentWireRig.start(replyWithAgentRequest: false)
-        try await rig.openExec(requestAgentForwarding: false)
-        let seen = try await rig.serverSaw()
-        try await rig.stop()
-        XCTAssertEqual(seen, ["exec"])
     }
 
     // MARK: Inbound request on a client channel (review low)

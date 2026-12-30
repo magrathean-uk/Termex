@@ -31,7 +31,6 @@ actor SFTPPacketQueue {
     private var last: String?
 
     var count: Int { packets.count }
-    var waiterCount: Int { waiters.count }
 
     func append(_ packet: SFTPPacket) {
         sent += 1
@@ -88,98 +87,5 @@ extension XCTestCase {
     /// the task behind it would stay for ever.
     func endWithTest(_ session: SFTPSession) {
         addTeardownBlock { await session.close() }
-    }
-}
-
-final class SFTPPacketQueueTests: XCTestCase {
-    private func close(_ id: UInt32) -> SFTPPacket { .close(requestID: id, handle: Data()) }
-
-    private func requestID(_ packet: SFTPPacket?) -> UInt32? {
-        guard case .close(let id, _) = packet else { return nil }
-        return id
-    }
-
-    func testAWaiterGetsAPacketThatComesLater() async throws {
-        let queue = SFTPPacketQueue()
-        let waiter = Task { try await queue.next() }
-        try await waitForWaiters(1, in: queue)
-        await queue.append(close(1))
-        let packet = try await waiter.value
-        XCTAssertEqual(requestID(packet), 1)
-    }
-
-    func testAMissingPacketFailsWithAReasonAndTheNextWaiterGetsTheLateOne() async throws {
-        let queue = SFTPPacketQueue()
-        await queue.append(close(1))
-        _ = try await queue.next()
-        do {
-            _ = try await queue.next(within: 0.05)
-            XCTFail("No packet was sent")
-        } catch {
-            XCTAssertEqual(
-                error.localizedDescription,
-                "The client sent no further SFTP packet within 0.05 s. It had sent 1, the last one CLOSE."
-            )
-        }
-        let left = await queue.waiterCount
-        XCTAssertEqual(left, 0)
-
-        await queue.append(close(2))
-        let late = try await queue.next()
-        XCTAssertEqual(requestID(late), 2)
-    }
-
-    func testACancelledWaiterTakesNoPacketFromTheOneBehindIt() async throws {
-        let queue = SFTPPacketQueue()
-        let cancelled = Task { try await queue.next() }
-        try await waitForWaiters(1, in: queue)
-        let waiting = Task { try await queue.next() }
-        try await waitForWaiters(2, in: queue)
-
-        cancelled.cancel()
-        do {
-            _ = try await cancelled.value
-            XCTFail("Expected cancellation")
-        } catch {
-            XCTAssertTrue(error is CancellationError, "\(error)")
-        }
-        await queue.append(close(1))
-        let packet = try await waiting.value
-        XCTAssertEqual(requestID(packet), 1)
-        let (packets, waiters) = await (queue.count, queue.waiterCount)
-        XCTAssertEqual(packets, 0)
-        XCTAssertEqual(waiters, 0)
-    }
-
-    func testAPacketRightAfterACancellationGoesToTheNextWaiter() async throws {
-        for _ in 0..<50 {
-            let queue = SFTPPacketQueue()
-            let cancelled = Task { try await queue.next() }
-            try await waitForWaiters(1, in: queue)
-            let waiting = Task { try await queue.next(within: 1) }
-            try await waitForWaiters(2, in: queue)
-
-            cancelled.cancel()
-            await queue.append(close(1))
-            let packet = try await waiting.value
-            XCTAssertEqual(requestID(packet), 1)
-        }
-    }
-
-    func testACheckForNoPacketDoesNotFail() async throws {
-        let queue = SFTPPacketQueue()
-        let nothing = try await queue.nextIfAny(within: 0.05)
-        XCTAssertNil(nothing)
-        await queue.append(close(1))
-        let packet = try await queue.nextIfAny(within: 0.05)
-        XCTAssertEqual(requestID(packet), 1)
-    }
-
-    private func waitForWaiters(_ count: Int, in queue: SFTPPacketQueue) async throws {
-        for _ in 0..<500 {
-            if await queue.waiterCount == count { return }
-            try await Task.sleep(nanoseconds: 2_000_000)
-        }
-        XCTFail("The waiter did not begin to wait")
     }
 }

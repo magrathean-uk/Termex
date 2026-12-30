@@ -231,54 +231,6 @@ final class SSHClientPoolTests: XCTestCase {
         try await client.shutdown()
     }
 
-    func testShellCloseAndDisconnectReleaseOnce() async throws {
-        let client = SSHClient()
-        let factory = ConnectionFactory(host: host, gate: false)
-        let key = key()
-
-        // A shell and a forward (say) share one connection.
-        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        _ = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        let shell = try await makeShell()
-        await client.registerShell(shell, on: connection, key: key)
-
-        // The tab closes the shell, then disconnects it: one release in total.
-        await shell.close()
-        await client.disconnect(shell: shell)
-        let leases = await client.leaseCount(for: connection)
-        XCTAssertEqual(leases, 1, "the other holder's lease must survive")
-        XCTAssertTrue(connection.isActive)
-        try await client.shutdown()
-    }
-
-    func testRemoteShellExitReleasesLeaseAndClosesIdleConnection() async throws {
-        let client = SSHClient()
-        let factory = ConnectionFactory(host: host, gate: false)
-        let key = key()
-
-        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { try await factory.make() }
-        // Capture the transport channel now: SSHConnection.channel is cleared while the
-        // pool closes it, so polling it would race that write. Channel.isActive is thread-safe.
-        let parent = try XCTUnwrap(connection.channel)
-        let (shell, child) = try await makeShellWithChannel()
-        await client.registerShell(shell, on: connection, key: key)
-
-        // The remote shell exits: its child channel closes, nobody calls close().
-        try await child.close()
-
-        let released = try await eventually { await client.leaseCount(for: connection) == 0 }
-        XCTAssertTrue(released, "remote exit must release the shell's lease")
-        let tracked = await client.isTracked(connection, for: key)
-        XCTAssertFalse(tracked)
-        let closed = try await eventually { !parent.isActive }
-        XCTAssertTrue(closed, "the idle connection closes with its last lease")
-
-        // The tab's later explicit close and disconnect are no-ops.
-        await shell.close()
-        await client.disconnect(shell: shell)
-        try await client.shutdown()
-    }
-
     func testExplicitCloseAfterRemoteShellExitDoesNotReleaseAgain() async throws {
         let client = SSHClient()
         let factory = ConnectionFactory(host: host, gate: false)

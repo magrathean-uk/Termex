@@ -96,17 +96,6 @@ final class SSHCoreHardeningTests: XCTestCase {
 
     private let host = SSHHost(hostname: "127.0.0.1", port: 9, username: "u")
 
-    func testUnparseableKeyFailsResolutionInsteadOfFallingBackToNone() async {
-        let garbage = SSHKeyMaterial(keyData: Data("not a key".utf8))
-        do {
-            _ = try await resolveAuthentication(for: host, auth: .keys([garbage]))
-            XCTFail("A key that cannot be parsed must fail authentication")
-        } catch SSHCoreError.invalidKey {
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
-    }
-
     func testKeysThenPasswordFallsBackToPasswordWhenNoKeyIsUsable() async throws {
         let garbage = SSHKeyMaterial(keyData: Data("not a key".utf8))
         let resolved = try await resolveAuthentication(

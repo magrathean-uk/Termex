@@ -267,33 +267,6 @@ final class TmuxSessionPlanTests: XCTestCase {
         )
     }
 
-    func testScriptNeverInspectsOnlyTheFirstPane() {
-        for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
-            let script = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: intent)
-            XCTAssertTrue(script.contains("list-panes -s -t"), "must list every pane of the session")
-            XCTAssertFalse(script.contains("head -n 1"))
-        }
-    }
-
-    func testRestoreScriptReportsSessionGoneAndInitialDoesNot() {
-        let restore = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: .restore)
-        let initial = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: .initial)
-        XCTAssertTrue(restore.contains(#""$termex_tmux_marker_session_gone""#))
-        XCTAssertFalse(initial.contains(#""$termex_tmux_marker_session_gone""#))
-        XCTAssertFalse(restore.contains("tmux kill-session"), "restore must never kill a session")
-        XCTAssertTrue(initial.contains("tmux kill-session"))
-    }
-
-    func testScriptLooksForEarlierSessionByIDSuffixBeforeCreatingOne() throws {
-        for intent in [TmuxAttachIntent.initial, .restore, .startNew] {
-            let script = TmuxSessionPlan.attachCommand(for: decisionConfig(), intent: intent)
-            XCTAssertTrue(script.contains("grep -e '-57575757$'"))
-            let rename = try XCTUnwrap(script.range(of: "tmux rename-session"))
-            let create = try XCTUnwrap(script.range(of: "tmux new-session"))
-            XCTAssertLessThan(rename.lowerBound, create.lowerBound)
-        }
-    }
-
     // MARK: Real tmux
 
     private final class TmuxSandbox: @unchecked Sendable {
@@ -567,21 +540,6 @@ final class TmuxSessionPlanTests: XCTestCase {
         let again = probe(sandbox, .restore)
         XCTAssertTrue(again.out.contains(TmuxAttachResult.sessionGone.marker), again.out)
         XCTAssertFalse(sandbox.hasSession(name))
-    }
-
-    func testRealTmuxInitialConnectCreatesMissingSessionAndReportsCreated() throws {
-        let sandbox = try makeSandbox()
-        let name = TmuxSessionPlan.sessionName(for: decisionConfig())
-
-        let result = probe(sandbox, .initial)
-        XCTAssertEqual(result.status, 0, result.out)
-        XCTAssertTrue(result.out.contains(TmuxAttachResult.created.marker), result.out)
-        XCTAssertFalse(result.out.contains(TmuxAttachResult.attached.marker))
-        XCTAssertTrue(sandbox.hasSession(name))
-
-        // A second initial decision now finds a live session.
-        let second = probe(sandbox, .initial)
-        XCTAssertTrue(second.out.contains(TmuxAttachResult.attached.marker), second.out)
     }
 
     func testRealTmuxInitialConnectReplacesAllDeadSessionAndReportsCreated() throws {

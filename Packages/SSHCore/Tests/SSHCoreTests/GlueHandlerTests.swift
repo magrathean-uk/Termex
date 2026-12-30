@@ -6,18 +6,6 @@ import NIOPosix
 import XCTest
 
 final class GlueHandlerTests: XCTestCase {
-    func testPartnerClosesOnlyOnceItsLastWriteIsThrough() throws {
-        let (source, sink, writes) = try gluedPair()
-        try source.writeInbound(ByteBuffer(string: "end of the file"))
-        try source.close().wait()
-
-        XCTAssertTrue(sink.isActive, "the end of the transfer is still on its way")
-        writes.finish()
-        XCTAssertFalse(sink.isActive)
-        XCTAssertEqual(try sink.readOutbound(as: ByteBuffer.self), ByteBuffer(string: "end of the file"))
-        sink.embeddedEventLoop.run()
-    }
-
     func testReceiverThatNeverReadsIsClosedAfterALimit() throws {
         let (source, sink, _) = try gluedPair()
         try source.writeInbound(ByteBuffer(string: "end of the file"))

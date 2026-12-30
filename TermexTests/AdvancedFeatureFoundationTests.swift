@@ -1574,7 +1574,6 @@ private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend, @unch
 
 private actor ProbeTermexSecurityKeySignProvider: OpenSSHSecurityKeySignProvider {
     private let response: OpenSSHSecurityKeySignResponse
-    private var request: OpenSSHSecurityKeySignRequest?
 
     init(
         response: OpenSSHSecurityKeySignResponse = OpenSSHSecurityKeySignResponse(
@@ -1587,12 +1586,7 @@ private actor ProbeTermexSecurityKeySignProvider: OpenSSHSecurityKeySignProvider
     }
 
     func sign(_ request: OpenSSHSecurityKeySignRequest) async throws -> OpenSSHSecurityKeySignResponse {
-        self.request = request
-        return response
-    }
-
-    func recordedRequest() -> OpenSSHSecurityKeySignRequest? {
-        request
+        response
     }
 }
 
@@ -1664,43 +1658,6 @@ private func makeSecurityKeyFixture(
     \(raw.base64EncodedString())
     -----END OPENSSH PRIVATE KEY-----
     """
-}
-
-private struct SSHWireTestReader {
-    private var data: Data
-    private var offset = 0
-
-    init(data: Data) {
-        self.data = data
-    }
-
-    mutating func readStringAsString() -> String? {
-        guard let data = readString() else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    mutating func readString() -> Data? {
-        guard let length = readUInt32(),
-              offset + Int(length) <= data.count
-        else {
-            return nil
-        }
-        defer { offset += Int(length) }
-        return data[offset..<(offset + Int(length))]
-    }
-
-    mutating func readUInt8() -> UInt8? {
-        guard offset < data.count else { return nil }
-        defer { offset += 1 }
-        return data[offset]
-    }
-
-    mutating func readUInt32() -> UInt32? {
-        guard offset + 4 <= data.count else { return nil }
-        let value = data[offset..<(offset + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-        offset += 4
-        return value
-    }
 }
 
 private final class RecordingSecureStore: @unchecked Sendable {
