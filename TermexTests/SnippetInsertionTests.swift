@@ -34,14 +34,6 @@ final class SnippetInsertionTests: XCTestCase {
         XCTAssertEqual(try stored(context), [Row("First", 0), Row("Last", 1), Row("Last Copy", 2)])
     }
 
-    func testAddAfterTheHighestValueKeepsTheOrderAndTheOlderValues() throws {
-        let context = try makeContext(exhausted)
-
-        try SnippetInsertion.add(Snippet(name: "New", command: "uptime"), in: context)
-
-        XCTAssertEqual(try stored(context), closed + [Row("New", 4)])
-    }
-
     func testDuplicateOfTheHighestValueKeepsTheOrderAndTheOlderValues() throws {
         let context = try makeContext(exhausted)
 

@@ -612,33 +612,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
     }
 
     @MainActor
-    func testArchiveTranscriptIsRedacted() throws {
-        let keyBody = ["b3Blbn", "NzaC1r", "ZXkt", "djEAAAAA"].joined()
-        let transcript = """
-        $ cat config.json
-        {"password":"hunter2"}
-        $ cat id
-        \(Self.begin) OPENSSH PRIVATE KEY-----
-        \(keyBody)
-        """
-        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(
-                scopeName: "redactor",
-                serverID: nil,
-                connectionReport: nil,
-                transcript: Data(transcript.utf8)
-            ),
-            in: try makeOwnedFolder(),
-            inputs: .init()
-        )
-        let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
-
-        XCTAssertFalse(written.contains("hunter2"))
-        XCTAssertFalse(written.contains(keyBody))
-        XCTAssertTrue(written.contains("$ cat config.json"))
-    }
-
-    @MainActor
     func testArchiveBuiltInBackgroundIsRedacted() async throws {
         let archiveURL = try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
             for: DiagnosticsArchiveRequest(

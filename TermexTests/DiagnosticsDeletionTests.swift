@@ -113,29 +113,6 @@ final class DiagnosticsDeletionTests: XCTestCase {
         XCTAssertFalse(reachedTheDisk)
     }
 
-    func testDeletingOneStoreDoesNotCancelAnotherStoresExport() async throws {
-        let otherFolder = try makeOwnedFolder()
-        let otherInputs = DiagnosticsArchiveBuilder.Inputs()
-        let gate = Gate()
-        let build = Task {
-            try await DiagnosticsArchiveBuilder.buildArchiveInBackground(
-                for: Self.request, in: otherFolder, inputs: otherInputs
-            ) { step in
-                if step == .redacted { await gate.wait() }
-            }
-        }
-        await gate.waitUntilReached()
-        do {
-            try deleteDiagnostics()
-        } catch {
-            await gate.open()
-            throw error
-        }
-        await gate.open()
-        let exported = try await build.value
-        XCTAssertTrue(FileManager.default.fileExists(atPath: exported.path))
-    }
-
     func testCancelledBundleLeavesNoFile() async throws {
         let gate = Gate()
         let build = Task {

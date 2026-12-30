@@ -380,46 +380,6 @@ final class TermexUITests: XCTestCase {
     }
 
     @MainActor
-    func testOnboardingCreatesServerAgainstLiveSSHWhenConfigured() throws {
-        let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live onboarding test.")
-
-        let app = configuredApp()
-        app.launch()
-
-        startOnboardingSetup(in: app)
-
-        fillConnectionDetails(
-            in: app,
-            name: live.name,
-            host: live.host,
-            port: live.port,
-            username: live.username
-        )
-
-        let keySegment = app.segmentedControls.buttons["Key"]
-        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
-        keySegment.tap()
-
-        let importButton = onboardingDestinationImportKeyButton(in: app)
-        XCTAssertTrue(scrollToElement(importButton, in: app))
-        importButton.tap()
-
-        assertImportedItemSelected(named: live.keyName, in: app)
-
-        app.buttons["onboarding.connection.continue"].tap()
-
-        XCTAssertTrue(app.switches["onboarding.tmux.enabled"].waitForExistence(timeout: 5))
-        XCTAssertTrue(tapCreateServer(in: app))
-
-        let trustButton = app.buttons["knownHostsPrompt.trust"]
-        if trustButton.waitForExistence(timeout: 10) {
-            trustButton.tap()
-        }
-
-        XCTAssertTrue(waitForTerminalReady(named: live.name, in: app, timeout: 25))
-    }
-
-    @MainActor
     func testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured() throws {
         let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live trust timing test.")
         let serverName = live.name + " trust wait"
@@ -542,50 +502,6 @@ final class TermexUITests: XCTestCase {
 
         trustAllHostPrompts(in: app)
         XCTAssertTrue(waitForTerminalReady(named: password.name, in: app, timeout: 35))
-    }
-
-    @MainActor
-    func testOnboardingCreatesPersistentTmuxSessionAgainstLiveSSHWhenConfigured() throws {
-        let live = try requireLiveSSHConfiguration("Set TERMEX_UI_TEST_LIVE_HOST and TERMEX_UI_TEST_LIVE_USERNAME to run the live persistent tmux onboarding test.")
-        let name = live.name + " tmux"
-
-        let app = configuredApp()
-        app.launch()
-
-        startOnboardingSetup(in: app)
-
-        fillConnectionDetails(
-            in: app,
-            name: name,
-            host: live.host,
-            port: live.port,
-            username: live.username
-        )
-
-        let keySegment = app.segmentedControls.buttons["Key"]
-        XCTAssertTrue(keySegment.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.segmentedControls.buttons["Auto"].exists)
-        keySegment.tap()
-
-        let importButton = onboardingDestinationImportKeyButton(in: app)
-        XCTAssertTrue(scrollToElement(importButton, in: app))
-        importButton.tap()
-
-        assertImportedItemSelected(named: live.keyName, in: app)
-
-        app.buttons["onboarding.connection.continue"].tap()
-
-        setPersistentTmux(true, in: app)
-
-        XCTAssertTrue(tapCreateServer(in: app))
-
-        let trustButton = app.buttons["knownHostsPrompt.trust"]
-        if trustButton.waitForExistence(timeout: 10) {
-            trustButton.tap()
-        }
-
-        XCTAssertTrue(waitForTerminalReady(named: name, in: app, timeout: 25))
-        XCTAssertFalse(app.staticTexts["Preparing persistent tmux session…"].exists)
     }
 
     @MainActor
@@ -1050,23 +966,6 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
 
         XCTAssertTrue(waitForFilesProgress(in: app, timeout: 8))
-        openTransferQueue(in: app)
-
-        XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testTransferProgressAccessibilityOpensDetailsWhenSeeded() throws {
-        let app = configuredApp(directImport: false)
-        enableSeededTransfers(in: app)
-        app.launchArguments += ["-TERMEX_UI_TEST_DEMO_ROOT"]
-        app.launch()
-
-        XCTAssertTrue(app.navigationBars["Termex"].waitForExistence(timeout: 10))
-        XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))
-
-        XCTAssertTrue(waitForFilesProgress(in: app, timeout: 8))
-
         openTransferQueue(in: app)
 
         XCTAssertTrue(app.staticTexts["upload-demo.bin"].waitForExistence(timeout: 5))

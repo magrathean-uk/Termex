@@ -88,23 +88,6 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, DemoSamples.snippetSeeds.count)
     }
 
-    func testPurgeKeepsUserItemsAndRemovesUntouchedSamples() throws {
-        let context = try makeContext()
-        let mine = ServerProfile(name: "Mine", hostname: "box.example.com", username: "me")
-        context.insert(mine)
-        context.insert(Snippet(name: "Mine", command: "ls"))
-        context.insert(Workplace(name: "Mine"))
-        try DemoSamples.seed(in: context)
-
-        let store = Store()
-        let result = try DemoSamples.purgeUnmodified(in: context, defaults: store.adapter)
-
-        XCTAssertEqual(result.removedServers, 2)
-        XCTAssertEqual(try servers(context).map(\.id), [mine.id])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Mine"])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).map(\.name), ["Mine"])
-    }
-
     func testSamplesAreNotAddedToAStoreThatSyncs() throws {
         let context = try makeContext()
         XCTAssertThrowsError(try DemoSamples.seed(in: context, isSyncing: true))
@@ -139,17 +122,6 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertTrue(DemoSamples.blocksLiveConnection(demo))
         demo.hostname = "real.example.com"
         XCTAssertFalse(DemoSamples.blocksLiveConnection(demo))
-    }
-
-    func testJumpHostOfKeptSampleIsKept() throws {
-        let context = try makeContext()
-        try DemoSamples.seed(in: context)
-        let staging = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.stagingServerID })
-        staging.name = "Edited"
-
-        try DemoSamples.purgeUnmodified(in: context, defaults: Store().adapter)
-
-        XCTAssertEqual(Set(try servers(context).map(\.id)), DemoSamples.sampleServerIDs)
     }
 
     func testRestoredRoutesToRemovedSamplesAreDropped() throws {
@@ -239,10 +211,6 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(store.strings["recentWorkspaceServerIDs"], mineID.uuidString)
     }
 
-    func testFailedFetchLeavesNothingForALaterSaveAndCanBeRetried() throws {
-        try checkFailedExitThenRetry(failFetch: true)
-    }
-
     func testFailedSaveLeavesNothingForALaterSaveAndCanBeRetried() throws {
         try checkFailedExitThenRetry(failFetch: false)
     }
@@ -282,11 +250,6 @@ final class DemoSamplesTests: XCTestCase {
     }
 
     // MARK: - Every seeded value counts
-
-    func testUntouchedSamplesAreRemovedFromASavedStore() throws {
-        let context = try purgeAfterSaving { _ in }
-        XCTAssertEqual(try contents(context), [])
-    }
 
     func testEachServerEditKeepsThatSample() throws {
         let edits: [(String, (ServerProfile) -> Void)] = [

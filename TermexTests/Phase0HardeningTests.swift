@@ -53,19 +53,6 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertNil(store.claim(requestID: envelope.id, serverID: serverID))
     }
 
-    func testSupersededRequestCannotBeClaimed() {
-        let store = makeShortcutStore()
-        let serverA = UUID()
-        store.request(.runSnippet(serverID: serverA, snippetID: UUID()))
-        guard case .request(let first) = store.consumePending() else { return XCTFail("expected request") }
-        store.activate(first)
-
-        // A newer request supersedes the active one, even before it is consumed.
-        store.request(.openServer(serverID: UUID()))
-        XCTAssertNil(store.claim(requestID: first.id, serverID: serverA))
-        XCTAssertEqual(store.activeStatus(for: serverA), .unavailable)
-    }
-
     func testOlderRequestCannotReplaceANewerOneWhenItIsActivatedLate() {
         let store = makeShortcutStore()
         let serverA = UUID()

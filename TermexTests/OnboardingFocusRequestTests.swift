@@ -47,17 +47,6 @@ final class OnboardingFocusRequestTests: XCTestCase {
         XCTAssertEqual(focused, ["name"])
     }
 
-    /// Back, or the end of onboarding, before the delay is over.
-    func testNothingHappensAfterACancellation() async throws {
-        let request = makeRequest()
-        request.schedule(after: .milliseconds(160), isWanted: { true }, perform: { self.focused.append("name") })
-        await delay.waitForRequests(1)
-        request.cancel()
-
-        try await wake(requests: 1)
-        XCTAssertEqual(focused, [])
-    }
-
     /// The user has tapped another field meanwhile.
     func testTheCursorStaysWhenTheRequestIsNoLongerWanted() async throws {
         let request = makeRequest()

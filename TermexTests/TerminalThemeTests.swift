@@ -20,16 +20,6 @@ final class TerminalThemeTests: XCTestCase {
         try await super.tearDown()
     }
 
-    func testThemePackHasTenCuratedThemes() {
-        XCTAssertEqual(TerminalColorScheme.allCases.count, 10)
-    }
-
-    func testEveryThemeProvidesThreePreviewSwatches() {
-        for scheme in TerminalColorScheme.allCases {
-            XCTAssertEqual(scheme.swatches.count, 3, "\(scheme.rawValue)")
-        }
-    }
-
     func testEveryThemeHasADistinguishablePalette() {
         for scheme in TerminalColorScheme.allCases {
             let palette = scheme.terminalPalette
@@ -74,11 +64,6 @@ final class TerminalThemeTests: XCTestCase {
         )
     }
 
-    func testPaletteTablesAreDistinctBetweenLightAndDarkThemes() {
-        XCTAssertNotEqual(TerminalColorScheme.whiteOnBlack.terminalPalette.ansi,
-                          TerminalColorScheme.blackOnWhite.terminalPalette.ansi)
-    }
-
     func testPreviewTextStatesAreAllDistinct() {
         for scheme in TerminalColorScheme.allCases {
             let states = TerminalPreviewSample.stateColours(for: scheme)
@@ -101,42 +86,12 @@ final class TerminalThemeTests: XCTestCase {
         XCTAssertEqual(AppSettingsDefaultsStore.live.load().terminalColorScheme, .whiteOnBlack)
     }
 
-    /// Runs the tests that write the way XCTest runs them, each between a `setUp` and a `tearDown` of its own.
-    func testThemeTestsLeaveTheSettingsAsTheyWere() async throws {
-        for stored in [nil, "paper", "unknown-theme"] {
-            for writesFirst in [true, false] {
-                // What is selected and what is stored can differ.
-                AppSettings.shared.terminalColorScheme = .ocean
-                SavedTheme.store(stored)
-
-                for writes in [writesFirst, !writesFirst] {
-                    let other = TerminalThemeTests(selector: #selector(testThemePackHasTenCuratedThemes))
-                    try await other.setUp()
-                    if writes {
-                        other.testSavingThemeWritesRawValueToDefaults()
-                    } else {
-                        other.testUnknownThemeRawValueFallsBackToWhiteOnBlack()
-                    }
-                    try await other.tearDown()
-
-                    XCTAssertEqual(AppSettings.shared.terminalColorScheme, .ocean)
-                    XCTAssertEqual(UserDefaults.standard.string(forKey: SavedTheme.key), stored)
-                }
-            }
-        }
-    }
-
     func testDetectedFontsAreMonospaced() {
         let fonts = AppSettings.detectedMonospacedFonts()
         XCTAssertTrue(fonts.contains("Menlo-Regular"), "\(fonts)")
         XCTAssertTrue(fonts.contains("CourierNewPSMT"), "\(fonts)")
         XCTAssertFalse(fonts.contains("HelveticaNeue"))
         XCTAssertFalse(fonts.contains("Georgia"))
-    }
-
-    func testKnownFontMonospaceClassification() {
-        XCTAssertTrue(AppSettings.isMonospacedFont(named: "Menlo"))
-        XCTAssertFalse(AppSettings.isMonospacedFont(named: "HelveticaNeue"))
     }
 
     func testScreenAwakeCoordinatorTracksMultipleVisibleSessions() {

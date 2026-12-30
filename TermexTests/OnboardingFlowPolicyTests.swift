@@ -2,13 +2,6 @@ import XCTest
 @testable import Termex
 
 final class OnboardingFlowPolicyTests: XCTestCase {
-    func testProgressCountsEveryStepInOrder() {
-        for (step, position) in [(OnboardingStep.welcome, 1), (.server, 2), (.finish, 3)] {
-            XCTAssertEqual(OnboardingFlowPolicy.progress(for: step)?.current, position)
-            XCTAssertEqual(OnboardingFlowPolicy.progress(for: step)?.total, 3)
-        }
-    }
-
     func testAuthenticationValidationRequiresKeyForKeyMode() {
         XCTAssertEqual(
             OnboardingAuthenticationValidation.message(

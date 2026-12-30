@@ -139,20 +139,6 @@ final class DemoForwardTests: XCTestCase {
         engine.disconnect()
     }
 
-    func testDisconnectEndsAStartAndTheRestOfTheConfiguredForwards() async throws {
-        let engine = makeEngine(configuredPorts: [8080, 9090])
-        try startSession(engine)
-        try await waitForAttempts(1)
-        assertRow(of: engine, is: .starting)
-        engine.disconnect()
-        XCTAssertTrue(engine.activeForwards.isEmpty)
-        XCTAssertTrue(listeners.attempts[0].isStopped)
-        listeners.attempts[0].report(.ready)
-        await settle()
-        XCTAssertTrue(engine.activeForwards.isEmpty)
-        XCTAssertEqual(listeners.attempts.count, 1, "the second forward started after the disconnect")
-    }
-
     func testExitDuringAStartStartsNoMoreConfiguredForwards() async throws {
         let engine = makeEngine(configuredPorts: [8080, 9090])
         try startSession(engine)

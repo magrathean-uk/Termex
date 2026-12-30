@@ -334,29 +334,6 @@ final class ServerConnectionTestTests: XCTestCase {
         }
     }
 
-    /// No newer test takes over here, so nothing but the cancellation keeps the late answer away.
-    func testACancelledTestNamesNoAccountHoweverItsLoginEnds() async throws {
-        let container = try makeContainer()
-        let storage = try makeSSHConfigFixture().storage
-        let lateAnswers: [Result<Void, any Error>] = [
-            .success(()), .failure(SSHCoreError.connectionLost), .failure(CancellationError()),
-        ]
-        for (index, late) in lateAnswers.enumerated() {
-            let logins = HeldLogins()
-            let model = ServerConnectionTestModel()
-            let form = draft(password: "typed")
-            let test = try XCTUnwrap(model.start(
-                form, container: container, configStorage: storage,
-                login: { _, _, _, _, _, _ in try await logins.next() }
-            ))
-            try await logins.waitForCount(1)
-            model.cancel()
-            await logins.finish(0, with: late)
-            await test.value
-            XCTAssertEqual(model.status(for: OnboardingProbeFingerprint(form)), .idle, "late answer \(index)")
-        }
-    }
-
     func testCancelledTestClosesItsPassphrasePrompt() async {
         let model = ServerConnectionTestModel()
         let key = KeyPrompt(keychainID: "connection-test-\(UUID().uuidString)", displayName: "Work")

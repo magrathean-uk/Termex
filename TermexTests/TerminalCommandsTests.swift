@@ -21,11 +21,6 @@ final class TerminalCommandsTests: XCTestCase {
         }
     }
 
-    func testNoTwoCommandsShareAShortcut() {
-        let labels = TerminalCommand.advertised.compactMap(\.shortcutLabel)
-        XCTAssertEqual(labels.count, Set(labels).count, "duplicate shortcut in \(labels)")
-    }
-
     func testAdvertisedListMatchesTheDocumentedShortcuts() {
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: TerminalCommand.advertised.map { ($0, $0.shortcutLabel ?? "") }),

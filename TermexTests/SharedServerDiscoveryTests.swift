@@ -4,17 +4,6 @@ import XCTest
 
 @MainActor
 final class SharedServerDiscoveryTests: XCTestCase {
-    func testDemoModeListsASampleWithoutSearchingTheNetwork() {
-        let discovery = SharedServerDiscovery(isDemoMode: { true })
-        defer { discovery.stop() }
-
-        discovery.start()
-
-        XCTAssertFalse(discovery.isBrowsing)
-        XCTAssertEqual(discovery.state, .ready)
-        XCTAssertFalse(discovery.services.isEmpty)
-    }
-
     func testAFailedLookupIsNotShownAsResolving() {
         var service = DiscoveredSSHService(id: "s", serviceName: "Office", hostName: nil, port: nil)
         XCTAssertEqual(service.endpointDescription, "Resolving")

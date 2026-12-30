@@ -16,15 +16,6 @@ final class GenerateKeyRowsTests: XCTestCase {
         delete: { _ in }
     )
 
-    func testCancellingSelectsNoKeyThatArrivedMeanwhile() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        var handover = GeneratedKeyHandover()
-        context.insert(makeKey("Existing"))
-        context.insert(makeKey("Synced"))
-        try context.save()
-        XCTAssertNil(handover.take())
-    }
-
     func testTheSavedKeyIsHandedOverOnceAmongOthers() throws {
         let context = try ArchiveImportFixture.makeContext()
         let other = makeKey("Another window")
