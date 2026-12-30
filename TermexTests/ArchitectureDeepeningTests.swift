@@ -54,6 +54,11 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(draft?.customJumpHost?.port, 2201)
     }
 
+    func testSyncedSchemaLeavesKnownHostsLocalOnly() {
+        XCTAssertFalse(TermexModelSchemas.syncedModelTypes.containsType(KnownHostRecord.self))
+        XCTAssertTrue(TermexModelSchemas.localModelTypes.containsType(KnownHostRecord.self))
+    }
+
     func testCredentialHealthReportsServerPasswordPreferredKeyAndPassphraseGaps() {
         let passwordID = "password-id"
         let keyID = "key-id"

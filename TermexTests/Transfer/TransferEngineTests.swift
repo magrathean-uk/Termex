@@ -502,6 +502,26 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: temporaryPath))
     }
 
+    func testCancelBeforeRunMarksCancelled() async throws {
+        let harness = try makeHarness(autoStart: false)
+        let local = try harness.makeLocalFile(named: "later.txt", contents: "later")
+
+        harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
+        let id = try XCTUnwrap(harness.engine.active.first?.id)
+        harness.engine.cancel(recordID: id)
+        harness.engine.startQueuedTransfers()
+        try await harness.waitForRecentCount(1)
+        try await harness.waitForIdle()
+
+        let snapshot = try {
+            let record = try XCTUnwrap(harness.engine.recent.first)
+            return (state: record.state, reason: record.failureReason)
+        }()
+        XCTAssertEqual(snapshot.state, .cancelled)
+        XCTAssertEqual(snapshot.reason, "userCancelled")
+        XCTAssertTrue(harness.backend.uploadedPaths.isEmpty)
+    }
+
     func testUploadOverALinkIsStagedBesideTheFileThatItReplaces() async throws {
         let harness = try makeHarness()
         harness.backend.existingRemotePaths = ["/enabled/site"]

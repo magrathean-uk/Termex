@@ -795,6 +795,15 @@ final class TerminalInputTransformerTests: XCTestCase {
         }
     }
 
+    func testLineModeToolbarAltCursorKeyIsDroppedAndLineKept() {
+        var state = TerminalInputModifierState()
+        _ = typed("ls", &state)
+        XCTAssertTrue(toolbar(.alt, &state).isEmpty)
+        XCTAssertTrue(toolbar(.up, &state).isEmpty, "toolbar Alt+Up reached the remote in line mode")
+        XCTAssertEqual(state.altMode, .inactive)
+        XCTAssertEqual(typed([0x0D], &state), Array("ls\r".utf8))
+    }
+
     func testLineModeTabKeepsTheHeldLineAndShowsTheHint() {
         for viaToolbar in [false, true] {
             var state = TerminalInputModifierState()
