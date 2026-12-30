@@ -175,6 +175,9 @@ release metadata, not here.
   was typed and the other pasted, and the key tray shows the held lines. Show Text counts for the line on screen only,
   so the next one, which can be a password, starts hidden. The text is hidden again when you leave the app, so the app
   switcher does not show it.
+- The Files button of the key tray no longer grows over the edge of the screen and over Show Text, where a tap opened the
+  Files menu.
+- The Transfers list stays smooth with a long queue, because it is sorted once for each update.
 - The question about held text that is left when Force Line Mode goes off names only the number of lines. The text,
   which can be a password, is shown after Show Text and hidden again when you leave the app.
 - Transcript search keeps your query when you close it and finds matches in text that remains after the start of a line

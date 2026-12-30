@@ -874,18 +874,19 @@ final class TermexUITests: XCTestCase {
             let edit = app.buttons["Edit Server"].firstMatch
             guard edit.waitForExistence(timeout: 5) else { return XCTFail("Could not edit the demo server") }
             edit.tap()
-            let form = app.collectionViews.containing(.textField, identifier: "editServer.name").firstMatch
-            XCTAssertTrue(form.waitForExistence(timeout: 5))
+            // Found by its bar, because the fields leave the screen while the form scrolls.
+            let bar = app.navigationBars["Edit Server"]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
             let advanced = app.buttons["Advanced terminal options"].firstMatch
-            for _ in 0..<12 where !advanced.isHittable { form.swipeUp() }
+            for _ in 0..<12 where !advanced.isHittable { app.swipeUp() }
             guard advanced.isHittable else { return XCTFail("Could not open the advanced terminal options") }
             advanced.tap()
             let lineMode = app.switches["Force Line Mode"].firstMatch
-            for _ in 0..<8 where !lineMode.isHittable { form.swipeUp() }
+            for _ in 0..<8 where !lineMode.isHittable { app.swipeUp() }
             guard lineMode.isHittable else { return XCTFail("Could not change Force Line Mode") }
             if lineMode.value as? String != (isOn ? "1" : "0") { lineMode.tap() }
             app.buttons["editServer.save"].tap()
-            XCTAssertTrue(waitForVisibility(of: form, visible: false))
+            XCTAssertTrue(waitForVisibility(of: bar, visible: false))
         }
         setLineMode(true)
         XCTAssertTrue(openDemoServerTerminalFromRoot(in: app))

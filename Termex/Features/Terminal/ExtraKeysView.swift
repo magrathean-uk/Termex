@@ -514,22 +514,25 @@ struct ExtraKeysView: View {
             )
             .accessibilityIdentifier("terminal.transfer.cwdInfo")
         } label: {
-            ZStack {
-                Image(systemName: "folder")
-                if let progress = files.progress {
-                    Gauge(value: progress, in: 0...1) { EmptyView() }
-                        .gaugeStyle(.accessoryCircularCapacity)
-                        .tint(.green)
-                        .scaleEffect(0.55)
-                        .allowsHitTesting(false)
+            // The glass style adds its own space around the icon. A label of the full height would make the
+            // button larger than its slot, and it would cover the note and Show Text above it.
+            Image(systemName: "folder")
+                .overlay {
+                    if let progress = files.progress {
+                        Gauge(value: progress, in: 0...1) { EmptyView() }
+                            .gaugeStyle(.accessoryCircularCapacity)
+                            .tint(.green)
+                            .scaleEffect(0.55)
+                            .fixedSize()
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
-            .frame(width: barHeight, height: barHeight)
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .controlSize(.large)
         .tint(.primary)
+        .frame(width: barHeight, height: barHeight)
         .accessibilityLabel("Files")
         .accessibilityValue(files.progress.map { "Transfer \(Int(($0 * 100).rounded())) per cent" } ?? "")
         .accessibilityHint(

@@ -40,7 +40,7 @@ text only after a tap on Show Text, because it can be a password. That request c
 | Return, Esc, a control key or Backspace empties the line | Gone, with its button. The next line starts hidden. |
 | The app leaves the front, also for the app switcher or Control Centre | Hidden, and still hidden on return. The line itself is kept. |
 | The user leaves the terminal or chooses another workspace pane | Hidden on return. The line itself is kept. |
-| Force Line Mode goes off while text is held | "Send Held Text?" gives only the number of lines. Show Text opens "Held Text" with the text, which leaving the app closes again. Only Send or Discard ends the question. |
+| Force Line Mode goes off while text is held | "Send Held Text?" gives only the number of lines. Show Text opens "Held Text" with the text, which leaving the app closes again. Cancel keeps the line, and the question comes back with the terminal. |
 
 `TerminalInputSessionTests` covers these rules for the key tray, and that the first question does not print the text.
 `testHeldTerminalTextStaysPrivateUntilRevealed` covers the button, the keyboard, leaving the app and the next line in
