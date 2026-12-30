@@ -1185,6 +1185,54 @@ final class RuntimeReliabilityTests: XCTestCase {
         }
     }
 
+    func testArchiveImportRejectsUnsupportedIterationCount() throws {
+        let sourceContainer = try makeContainer()
+        let sourceContext = ModelContext(sourceContainer)
+        sourceContext.insert(
+            ServerProfile(
+                name: "Test",
+                hostname: "example.com",
+                username: "root"
+            )
+        )
+        try sourceContext.save()
+
+        let archiveURL = try TermexArchiveTransfer.exportArchive(
+            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
+            in: try makeFixtureDirectory()
+        )
+        let tamperedURL = archiveURL.deletingLastPathComponent()
+            .appendingPathComponent("iterations-\(archiveURL.lastPathComponent)")
+        let archiveData = try Data(contentsOf: archiveURL)
+        let archiveObject = try JSONSerialization.jsonObject(with: archiveData)
+        guard var archiveJSON = archiveObject as? [String: Any],
+              var envelope = archiveJSON["envelope"] as? [String: Any]
+        else {
+            XCTFail("Archive shape changed")
+            return
+        }
+        envelope["iterations"] = 5_000_000
+        archiveJSON["envelope"] = envelope
+        let tamperedData = try JSONSerialization.data(withJSONObject: archiveJSON)
+        try tamperedData.write(to: tamperedURL, options: .atomic)
+
+        let targetContainer = try makeContainer()
+        let targetContext = ModelContext(targetContainer)
+
+        XCTAssertThrowsError(
+            try TermexArchiveTransfer.importArchive(
+                from: tamperedURL,
+                password: "archive-secret",
+                into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
+                options: TermexArchiveImportOptions(configLookup: { _ in nil })
+            )
+        ) { error in
+            guard case .unsupportedSecurityParameters = error as? TermexArchiveTransferError else {
+                return XCTFail("Wrong error: \(error)")
+            }
+        }
+    }
+
     func testServerScopedDiagnosticsArchiveFiltersMirroredLogs() throws {
         let folder = try makeFixtureDirectory()
         let log = folder.appendingPathComponent("mirror.txt")

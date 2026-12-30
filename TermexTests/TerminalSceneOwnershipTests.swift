@@ -13,6 +13,14 @@ final class TerminalSceneOwnershipTests: XCTestCase {
         XCTAssertEqual(registry.owner(of: server), "A")
     }
 
+    func testExplicitMoveTransfersAndReportsPreviousOwner() {
+        var registry = TerminalSurfaceOwnership()
+        _ = registry.claim(server, for: "A")
+        XCTAssertEqual(registry.move(server, to: "B"), "A")
+        XCTAssertEqual(registry.owner(of: server), "B")
+        XCTAssertNil(registry.move(server, to: "B"))
+    }
+
     func testLateReleaseFromOldWindowKeepsNewOwnersClaim() {
         var registry = TerminalSurfaceOwnership()
         _ = registry.claim(server, for: "A")

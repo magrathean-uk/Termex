@@ -5,6 +5,18 @@ import XCTest
 
 @MainActor
 final class OverwritePromptQueueTests: XCTestCase {
+    func testCancelledTaskResolvesPromptAsCancel() async throws {
+        let registry = TransferEngineRegistry()
+        let waiting = Task { await registry.presentOverwritePrompt(path: "/a", batchSize: 1) }
+        try await waitUntil { registry.overwritePrompt != nil }
+
+        waiting.cancel()
+
+        let decision = await waiting.value
+        XCTAssertEqual(decision, .cancel)
+        try await waitUntil { registry.overwritePrompt == nil }
+    }
+
     func testStoppingAllEnginesCancelsTransfersAndForgetsLogins() async throws {
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: AppModeManager.demoModeDefaultsKey)

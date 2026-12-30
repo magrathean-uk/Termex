@@ -862,6 +862,28 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         }
     }
 
+    func testOfflineRemoteFileCacheRoundTripsDirectorySnapshot() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermexOfflineCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = OfflineRemoteFileCache(rootURL: root)
+        let serverID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        let snapshot = OfflineRemoteDirectorySnapshot(
+            serverID: serverID,
+            remotePath: "/srv/app",
+            capturedAt: Date(timeIntervalSince1970: 10),
+            entries: [
+                OfflineRemoteDirectoryEntry(filename: "logs", path: "/srv/app/logs", kindRaw: "directory", size: nil),
+                OfflineRemoteDirectoryEntry(filename: "app.log", path: "/srv/app/app.log", kindRaw: "file", size: 128),
+            ]
+        )
+
+        try cache.save(snapshot)
+        let loaded = try XCTUnwrap(cache.loadDirectory(serverID: serverID, remotePath: "/srv/app"))
+
+        XCTAssertEqual(loaded, snapshot)
+    }
+
     @MainActor
     func testRemoteBrowserFallsBackToOfflineSnapshot() async throws {
         let root = FileManager.default.temporaryDirectory
