@@ -305,6 +305,17 @@ final class SSHTrustAndConfigImportTests: XCTestCase {
         )
     }
 
+    func testConfigOnlyHopWithoutIdentityFileSelectsImportedDefaultKey() {
+        let records = ["a-one", "a-two", "a-three", "a-four"].map {
+            KeyRecord(name: $0, keyType: "ssh-ed25519", keychainID: "unrelated-" + $0)
+        } + [KeyRecord(name: "id_ed25519", keyType: "ssh-ed25519", keychainID: "imported-id_ed25519")]
+        let hop = ResolvedHostConfig(hostAlias: "bastion", hostName: "bastion.example.com")
+        XCTAssertTrue(hop.identityFiles.isEmpty)
+        XCTAssertFalse(hop.identityFilesForKeyMatching.isEmpty)
+        XCTAssertEqual(preferredKeyIDs(from: hop, records: records), ["imported-id_ed25519"])
+        XCTAssertEqual(unmatchedIdentityFilePaths(config: hop, records: records), [])
+    }
+
     func testDefaultKeyNameNeverReplacesTheTickedKey() {
         // What the resolver returns for every host once any config is imported.
         let unrelated = ResolvedHostConfig(hostAlias: "prod", hostName: "prod.example.com")

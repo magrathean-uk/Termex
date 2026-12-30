@@ -58,13 +58,13 @@ final class RecoveryPresentationTests: XCTestCase {
         }
 
         let changed = SSHDiagnostic.from(
-            KnownHostsError.keyMismatch(hostname: "h.example", port: 22, expected: "SHA256:old", received: "SHA256:new")
+            KnownHostsError.keyMismatch(hostname: "h.example", port: 2222, expected: "SHA256:old", received: "SHA256:new")
         )
-        XCTAssertEqual(changed.autoFix, .updateHostKey(hostname: "h.example", port: 22))
+        XCTAssertEqual(changed.autoFix, .updateHostKey(hostname: "h.example", port: 2222))
         XCTAssertEqual(changed.kind, .hostKeyChanged)
         XCTAssertEqual(
             changed.keyChange,
-            SSHDiagnostic.KeyChange(hostname: "h.example", port: 22, expected: "SHA256:old", received: "SHA256:new")
+            SSHDiagnostic.KeyChange(hostname: "h.example", port: 2222, expected: "SHA256:old", received: "SHA256:new")
         )
     }
 

@@ -8,6 +8,101 @@ import XCTest
 
 @MainActor
 final class RuntimeReliabilityTests: XCTestCase {
+    func testManualReconnectShowsWaitingStateWhenPreviousSessionStaysOpen() async throws {
+        let context = ModelContext(try makeContainer())
+        let server = ServerProfile(name: "Local", hostname: "localhost", username: "local")
+        server.connectionTransport = .local
+        let engine = TerminalSessionEngine(
+            server: server,
+            isDemoModeEnabled: { false },
+            transport: .live
+        )
+
+        engine.start(using: context)
+        let reachedConnected = await waitFor { engine.connectionPhase == .connected }
+        XCTAssertTrue(reachedConnected)
+
+        engine.requestReconnect(using: context)
+
+        let showedWaitingState = await waitFor(timeout: 3.5) {
+            engine.showReconnectPrompt
+                && engine.statusText == "Reconnect is still waiting for the previous session to close."
+        }
+        XCTAssertTrue(showedWaitingState)
+        XCTAssertEqual(engine.connectionPhase, .connected)
+        XCTAssertEqual(
+            engine.connectionReport.lastStatus,
+            "Reconnect is still waiting for the previous session to close."
+        )
+
+        engine.disconnect()
+    }
+
+    func testRetriedForwardFailureMessagePrefersCurrentBanner() {
+        let session = ForwardSession(
+            handle: SSHForwardHandle(id: UUID()),
+            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
+            source: .manual,
+            status: .inactive,
+            lastError: "Old reason."
+        )
+
+        XCTAssertEqual(
+            retriedForwardFailureMessage(
+                session: session,
+                forwardError: "No active connection."
+            ),
+            "No active connection."
+        )
+        XCTAssertEqual(
+            retriedForwardFailureMessage(
+                session: session,
+                forwardError: "   "
+            ),
+            "Old reason."
+        )
+    }
+
+    func testKnownHostRestorePolicyKeepsLocalConflictAfterDuplicateCleanup() throws {
+        let localID = UUID()
+        let duplicateID = UUID()
+        let localRecord = KnownHostRecord(
+            id: localID,
+            hostname: "Example.com",
+            port: 22,
+            keyFingerprint: "SHA256:local",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let duplicateRecord = KnownHostRecord(
+            id: duplicateID,
+            hostname: "example.com",
+            port: 22,
+            keyFingerprint: "SHA256:duplicate",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 200)
+        )
+        let imported = ArchivedKnownHost(
+            id: UUID(),
+            hostname: "example.com",
+            port: 22,
+            keyFingerprint: "SHA256:imported",
+            keyType: "ssh-ed25519",
+            createdAt: Date(timeIntervalSince1970: 300)
+        )
+        let policy = TermexArchiveRestorePolicy()
+
+        let plan = policy.prepareKnownHosts([duplicateRecord, localRecord])
+        let decision = policy.resolveKnownHost(imported, state: plan.state)
+
+        XCTAssertEqual(plan.duplicatesToDelete.map(\.id), [duplicateID])
+        guard case .skipConflict(let record) = decision else {
+            return XCTFail("Expected conflict skip")
+        }
+        XCTAssertEqual(record.id, localID)
+        XCTAssertEqual(record.keyFingerprint, "SHA256:local")
+    }
+
     func testAutoResumeReconnectBudgetAllowsMultipleAttempts() {
         var budget = TerminalSessionViewModel.AutoResumeReconnectBudget()
 

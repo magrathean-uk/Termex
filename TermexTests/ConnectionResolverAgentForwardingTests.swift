@@ -51,6 +51,42 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         XCTAssertEqual(customPorts.proxyHops.first?.host.port, 2223)
     }
 
+    func testSavedAliasAndJumpUseTheSameResolvedEndpoint() async throws {
+        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
+                             KnownHostRecord.self, Workplace.self, Snippet.self])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
+        )
+        let context = ModelContext(container)
+        let sshConfig = try makeSSHConfigFixture()
+        try sshConfig.importConfig(
+            "Host alias\n  HostName alias.example\n  Port 2200\nHost *.example\n  Port 2222\n"
+        )
+        let gateway = ServerProfile(
+            name: "Gateway label", hostname: "gateway.example", username: "jump",
+            passwordKeychainID: "jump-password"
+        )
+        context.insert(gateway)
+        try context.save()
+        let store = AgentForwardingTestStore(keyID: "jump-password", key: Data("password".utf8))
+        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
+        let server = ServerProfile(name: "alias", hostname: "saved.example", username: "deploy", jumpHostID: gateway.id)
+        let plan = try await ConnectionResolver.resolve(
+            snapshot: ServerSnapshot(server: server), context: context, keyResolver: resolver,
+            secureStore: store.adapter, passwordOverride: "password",
+            configStorage: sshConfig.storage
+        )
+        // The name finds the block, but the saved host name decides where the password goes.
+        XCTAssertEqual(plan.host.hostname, "saved.example")
+        XCTAssertEqual(plan.host.port, 2200)
+        XCTAssertEqual(plan.report.effectiveHost, "deploy@saved.example:2200")
+        XCTAssertEqual(plan.proxyHops.count, 1)
+        XCTAssertEqual(plan.proxyHops.first?.host.hostname, "gateway.example")
+        XCTAssertEqual(plan.proxyHops.first?.host.port, 2222)
+        XCTAssertEqual(plan.report.proxySummary, "jump@gateway.example:2222")
+    }
+
     func testForwardingPrecedenceControlsProviderAndKeyReads() async throws {
         // Password authentication deliberately excludes the agent-only key.
         // config: nil = no ssh_config, "" = matching Host block without ForwardAgent.

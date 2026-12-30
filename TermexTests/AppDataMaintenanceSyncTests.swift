@@ -87,15 +87,15 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         for id in certificates {
             context.insert(CertificateRecord(id: id, name: "Cert", certType: "user", publicKeyData: Data([1])))
         }
-        let keys = Array(repeating: ["second", "first", "second"], count: 2).flatMap { $0 }
-        let retainedCertificates = Array(repeating: certificates.reversed(), count: 2).flatMap { $0 }
+        let keys = Array(repeating: ["second", "first", "second"], count: 256).flatMap { $0 }
+        let retainedCertificates = Array(repeating: certificates.reversed(), count: 256).flatMap { $0 }
         server.preferredKeyIDs = keys + ["missing-key"]
         server.preferredCertificateIDs = retainedCertificates + [UUID()]
         context.insert(server)
         let other = ServerProfile(name: "Other", hostname: "other.example", username: "deploy")
         context.insert(other)
         let workplace = Workplace(name: "Work")
-        let listedServers = Array(repeating: [other.id, server.id, other.id], count: 2).flatMap { $0 }
+        let listedServers = Array(repeating: [other.id, server.id, other.id], count: 256).flatMap { $0 }
         workplace.serverIDs = listedServers + [UUID()]
         context.insert(workplace)
         try context.save()
@@ -550,7 +550,7 @@ final class CertificateLinkTests: XCTestCase {
         let keys = try insertKeys(in: context)
 
         let certificate = try CertificateImportService.importCertificate(
-            name: "Cert", certText: certificateText + " termex-user", modelContext: context
+            name: "", certText: certificateText + " termex-user", modelContext: context
         )
 
         XCTAssertEqual(certificate.certType, "ssh-ed25519-cert-v01@openssh.com")
@@ -845,6 +845,14 @@ final class SecretRemovalTests: XCTestCase {
         XCTAssertEqual(store.value("key-id"), "private")
         XCTAssertEqual(store.value("phrase-id"), "phrase")
         XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 1)
+
+        try CredentialRepair.deleteKeys(
+            [key], servers: [], in: context, secureStore: store.adapter, defaults: defaults, unlockCache: KeyUnlockCache()
+        )
+        XCTAssertEqual(Set(store.deletedIDs), ["key-id", "phrase-id"])
+        XCTAssertNil(store.value("key-id"))
+        XCTAssertNil(store.value("phrase-id"))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<KeyRecord>()).count, 0)
     }
 
     func testRemovedPassphraseStaysWhileAServerUsesTheSameItem() throws {

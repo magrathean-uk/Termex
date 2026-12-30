@@ -95,6 +95,16 @@ final class TerminalPasteProductionPathTests: XCTestCase {
         h.coordinator.send(source: h.view, data: bytes[...])
     }
 
+    func testForceLineModeInsertedSnippetJoinsTheHeldLineInOrder() {
+        let h = makeHarness(forceLineMode: true, bracketedPaste: true)
+        type(Array("sudo ".utf8), h)
+        h.input.handleSnippet("uptime")
+        XCTAssertTrue(h.sink.sent.isEmpty, "the snippet went out before Enter: \(h.sink.sent)")
+        type(Array(" -p\r".utf8), h)
+
+        XCTAssertEqual(h.sink.sent, Array("sudo uptime -p\r".utf8))
+    }
+
     func testPasteWithEmbeddedEndMarkerStaysInsideOneBracket() {
         let h = makeHarness(forceLineMode: false, bracketedPaste: true)
         XCTAssertTrue(h.view.getTerminal().bracketedPasteMode)

@@ -23,6 +23,15 @@ final class IntegrityVerifierTests: XCTestCase {
         }
     }
 
+    func testFilenameEscapesDoNotChangeTheDigest() async throws {
+        let executor = MockRemoteCommandExecutor(stdout: Data("\\\(expectedDigest)  /tmp/with\\\\backslash\n".utf8))
+        let verifier = IntegrityVerifier(commandExecutor: executor)
+
+        let outcome = try await verifier.verify(remotePath: "/tmp/with\\backslash", expectedLocalHex: expectedDigest)
+
+        XCTAssertEqual(outcome, .verified)
+    }
+
     func testEscapesSingleQuotesInRemotePath() async throws {
         let executor = MockRemoteCommandExecutor(stdout: Data("\(expectedDigest)  /tmp/a'b\n".utf8))
         let verifier = IntegrityVerifier(commandExecutor: executor)

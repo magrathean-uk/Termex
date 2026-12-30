@@ -53,7 +53,10 @@ final class UploadStagingMaintenanceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let ledger = DanglingReferenceLedger(defaults: defaults)
-        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: ledger)
+        let settledSuite = "UploadStagingMaintenanceTests.settled.\(UUID().uuidString)"
+        let settledDefaults = try XCTUnwrap(UserDefaults(suiteName: settledSuite))
+        defer { settledDefaults.removePersistentDomain(forName: settledSuite) }
+        let policy = DanglingReferencePolicy(syncEnabled: false, ledger: DanglingReferenceLedger(defaults: settledDefaults))
         let pending = DanglingReferencePolicy(syncEnabled: true, ledger: ledger, importState: .unknown)
         let store = ArchiveImportMemoryStore()
         try AppDataMaintenance.repairDanglingReferences(in: context, secureStore: store.adapter, policy: pending, protectedUploadPaths: { [liveOnly.path] }, liveTransferIDs: { [] }, uploadStagingRoot: stagingRoot, draftStore: draftStore)
@@ -1119,6 +1122,9 @@ final class TransferEngineTests: XCTestCase {
             harness, name: "kept.bin", remoteAtStart: RemoteFileMetadata(size: 10, modifiedTime: 100)
         )
         harness.backend.pathRequests = []
+        let reconnectGate = ReconnectWaitGate()
+        defer { reconnectGate.release() }
+        harness.engine.waitForReconnect = { _ in await reconnectGate.wait() }
         harness.backend.metadataError = SSHCoreError.connectionLost
         harness.backend.hold("metadata:/remote/kept.bin")
         failed.isResumable = false
@@ -1132,6 +1138,7 @@ final class TransferEngineTests: XCTestCase {
         XCTAssertTrue(harness.backend.downloadAttempts.isEmpty)
         XCTAssertEqual(FileManager.default.contents(atPath: temporaryPath), Data("abc".utf8))
         harness.engine.cancelAll()
+        reconnectGate.release()
     }
 
     /// The tag the live backend writes from FSTAT of the opened handle.
@@ -1312,8 +1319,9 @@ final class TransferEngineTests: XCTestCase {
             harness.engine.retry(record)
             try await harness.waitForIdle()
             XCTAssertTrue(harness.backend.downloadAttempts.isEmpty, record.remotePath)
-            XCTAssertEqual(record.state, .failed, record.remotePath)
-            XCTAssertEqual(record.failureReason, "unsafeDestination", record.remotePath)
+            let afterRetry = try XCTUnwrap(harness.engine.recent.first { $0.id == record.id }, record.remotePath)
+            XCTAssertEqual(afterRetry.state, .failed, record.remotePath)
+            XCTAssertEqual(afterRetry.failureReason, "unsafeDestination", record.remotePath)
         }
     }
 
@@ -1548,10 +1556,11 @@ final class TransferEngineTests: XCTestCase {
             let queued = try harness.makeLocalFile(named: "queued.bin", contents: "ghijkl")
 
             harness.engine.enqueueUpload(localFiles: [local, queued], to: "/remote")
-            try await harness.waitUntil { !harness.engine.isWorkerRunning }
+            if hasProgress { try await harness.waitUntil { !harness.engine.isWorkerRunning } }
             do {
                 let record = try XCTUnwrap(harness.engine.active.first, name)
                 record.state = .running
+                record.failureReason = nil
                 if hasProgress {
                     record.temporaryPath = "/remote/.termex-tmp-resume.bin"
                     record.bytesTotal = 6
@@ -1567,6 +1576,7 @@ final class TransferEngineTests: XCTestCase {
             try await harness.waitForRecentCount(2)
             try await harness.waitForIdle()
 
+            XCTAssertEqual(harness.engine.recent.count, 2, name)
             XCTAssertEqual(Set(harness.engine.recent.map(\.state)), Set([.completedVerified]), name)
             XCTAssertEqual(harness.backend.uploadResumeOffsets, hasProgress ? [3, 0] : [0, 0], name)
             XCTAssertEqual(harness.backgroundRetryNotificationCount, isEnabled ? 2 : 0, name)
@@ -1617,12 +1627,16 @@ final class TransferEngineTests: XCTestCase {
 
     func testReconnectedTransferShowsRunningOnceDataFlows() async throws {
         let harness = try makeHarness()
+        let reconnectGate = ReconnectWaitGate()
+        defer { reconnectGate.release() }
+        harness.engine.waitForReconnect = { _ in await reconnectGate.wait() }
         harness.backend.transientUploadErrors = [SFTPError.channelClosed]
         harness.backend.stallUploadCount = 1
         let local = try harness.makeLocalFile(named: "reconnected.bin", contents: "abcdef")
 
         harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
         try await harness.waitForActiveRecord { $0.state == .retrying }
+        reconnectGate.release()
         try await harness.waitForActiveRecord { $0.state == .running && $0.bytesTransferred > 0 }
 
         XCTAssertEqual(harness.engine.active.first?.retryCount, 1)
@@ -1818,6 +1832,9 @@ final class TransferEngineTests: XCTestCase {
 
     func testVerificationTransportFailureKeepsExistingFileDuringRetry() async throws {
         let harness = try makeHarness()
+        let reconnectGate = ReconnectWaitGate()
+        defer { reconnectGate.release() }
+        harness.engine.waitForReconnect = { _ in await reconnectGate.wait() }
         let destination = harness.directory.appendingPathComponent("timeout.bin")
         try Data("original".utf8).write(to: destination)
         harness.policy.uiPresenter = { _, _, _ in .overwrite(applyToAll: false) }
@@ -1826,6 +1843,7 @@ final class TransferEngineTests: XCTestCase {
         try await harness.waitForActiveRecord { $0.state == .retrying }
         XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
         harness.engine.cancelAll()
+        reconnectGate.release()
         try await harness.waitForIdle()
         XCTAssertEqual(try Data(contentsOf: destination), Data("original".utf8))
     }
@@ -2149,6 +2167,7 @@ final class TransferEngineTests: XCTestCase {
         harness.engine.enqueueUpload(localFiles: [local], to: "/remote")
         let cancelled = try XCTUnwrap(harness.engine.active.first)
         harness.engine.cancel(recordID: cancelled.id)
+        XCTAssertTrue(harness.engine.isWorkerRunning, "the copy has not ended yet")
         try await harness.waitUntil { !harness.engine.isWorkerRunning }
         XCTAssertEqual(cancelled.state, .cancelled)
         XCTAssertEqual(harness.backend.uploadedPaths, ["/remote/.partial"])
@@ -2331,6 +2350,9 @@ final class TransferEngineTests: XCTestCase {
             record.bytesTransferred = 0
             record.resumeOffset = 0
 
+            let reconnectGate = ReconnectWaitGate()
+            defer { reconnectGate.release() }
+            harness.engine.waitForReconnect = { _ in await reconnectGate.wait() }
             harness.backend.transientDirectoryErrors = [error]
             harness.engine.retryResumableTransfersIfNetworkAvailable()
             try await harness.waitUntil {
@@ -2343,6 +2365,7 @@ final class TransferEngineTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
 
             if !retriesByItself { harness.engine.retry(record) }
+            reconnectGate.release()
             try await harness.waitUntil { record.state == .completedUnverified }
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), ["new"])
         }
@@ -3216,5 +3239,22 @@ private final class MockTransferBackend: TransferBackend, @unchecked Sendable {
         note("close")
         closeCount += 1
         await pass("close")
+    }
+}
+
+@MainActor
+private final class ReconnectWaitGate {
+    private var released = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        guard !released else { return }
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
     }
 }

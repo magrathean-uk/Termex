@@ -64,6 +64,17 @@ final class WorkspaceFocusRequestTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
     }
 
+    func testRestoredPaneDoesNotTakeTheKeyboardFromATappedOne() async throws {
+        let delay = Delay(), window = Window(), request = makeRequest(delay)
+        window.ask(request, for: a, from: nil)
+        window.focused = b
+
+        try await wake(delay, requests: 1)
+
+        XCTAssertEqual(window.focused, b)
+        XCTAssertEqual(window.outcomes.map(\.outcome), [.nothing])
+    }
+
     func testChosenPaneGetsTheKeyboardWhenTheRequestIsDue() async throws {
         let delay = Delay(), window = Window(), request = makeRequest(delay)
         window.focused = a

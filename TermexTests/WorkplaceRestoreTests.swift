@@ -13,6 +13,16 @@ final class WorkplaceRestoreTests: XCTestCase {
         super.tearDown()
     }
 
+    func testWorkplaceRouteRoundTripsIdentityOrderAndFocus() throws {
+        let route = PersistedRootRoute.workplace(workplaceID, serverIDs: [b, a], focusedPaneID: a)
+        let data = try JSONEncoder().encode(route)
+        let decoded = try JSONDecoder().decode(PersistedRootRoute.self, from: data)
+        XCTAssertEqual(decoded.kind, .workplace)
+        XCTAssertEqual(decoded.id, workplaceID)
+        XCTAssertEqual(decoded.serverIDs, [b, a])
+        XCTAssertEqual(decoded.focusedPaneID, a)
+    }
+
     func testLegacyWorkplaceRouteWithoutMembersStillDecodes() throws {
         let json = #"{"kind":"workplace","id":"BBBBBBBB-0000-0000-0000-000000000001"}"#
         let decoded = try JSONDecoder().decode(PersistedRootRoute.self, from: Data(json.utf8))

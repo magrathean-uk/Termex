@@ -568,6 +568,19 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(store.saveAttemptIDs, [newID, newID])
     }
 
+    /// Save attempts remain visible after the saved item is deleted.
+    func testRecordingStoreRemembersASaveThatWasDeletedAgain() throws {
+        let store = RecordingSecureStore()
+        store.seed(id: "seeded", value: "old-secret")
+        XCTAssertEqual(store.saveAttemptIDs, [])
+
+        try store.adapter.save("staged", Data("secret".utf8))
+        store.adapter.delete("staged")
+
+        XCTAssertEqual(store.savedIDs, ["seeded"])
+        XCTAssertEqual(store.saveAttemptIDs, ["staged"])
+    }
+
     func testRenamedServerKeepsItsPasswordIdentifierOnlyWhenSSHConfigLeadsToTheSamePlace() throws {
         let aliases = [
             "alpha": ResolvedHostConfig(hostAlias: "alpha", hostName: "alpha.example"),

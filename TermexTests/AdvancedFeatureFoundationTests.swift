@@ -12,6 +12,25 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
+    func testSecurityKeySSHSupportDetectsOpenSSHSkAlgorithms() {
+        XCTAssertEqual(
+            SecurityKeySSHSupport.detectKeyType("sk-ecdsa-sha2-nistp256@openssh.com"),
+            .supported(.ecdsaP256)
+        )
+        XCTAssertEqual(
+            SecurityKeySSHSupport.detectKeyType("sk-ssh-ed25519@openssh.com"),
+            .supported(.ed25519)
+        )
+        XCTAssertEqual(
+            SecurityKeySSHSupport.detectKeyType("ssh-ed25519"),
+            .notSecurityKey
+        )
+        XCTAssertEqual(
+            SecurityKeySSHSupport.detectKeyType("sk-unknown@example.com"),
+            .unsupportedAlgorithm("sk-unknown@example.com")
+        )
+    }
+
     func testAppReviewBuildDoesNotDeclareHardwareAccessorySupport() throws {
         let plistURL = repoRoot.appendingPathComponent("Termex/Resources/Termex-Info.plist")
         let data = try Data(contentsOf: plistURL)
@@ -395,6 +414,19 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let restored = StartupCommandPlan.parseEnvironmentLines(rendered)
         XCTAssertEqual(restored.map(\.value), variables.map(\.value))
         XCTAssertEqual(StartupCommandPlan.environmentDictionary(from: restored), ["A": "value  ", "C": "  "])
+    }
+
+    func testDisabledEnvironmentVariablesSurviveAnEdit() {
+        let stored = [
+            ServerEnvironmentVariable(key: "A", value: "1"),
+            ServerEnvironmentVariable(key: "B", value: "x=y z", enabled: false),
+        ]
+
+        let edited = StartupCommandPlan.parseEnvironmentLines(StartupCommandPlan.environmentText(from: stored) + "\n# a note")
+
+        XCTAssertEqual(edited.map(\.key), ["A", "B"])
+        XCTAssertEqual(edited.map(\.value), ["1", "x=y z"])
+        XCTAssertEqual(edited.map(\.enabled), [true, false])
     }
 
     func testEnvironmentTextNamesTheFirstLineThatCannotBeSaved() {
@@ -1024,6 +1056,15 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             viewModel.errorMessage,
             "Updated mode for 1 item. Failed for 1 item. First failure: logs: boom"
         )
+    }
+
+    func testAuthorizedKeysInstallPlanEscapesKey() {
+        let publicKey = "ssh-ed25519 AAAA'test user@example"
+        let command = AuthorizedKeysInstallPlan.command(publicKey: publicKey)
+
+        XCTAssertTrue(command.contains("mkdir -p ~/.ssh"))
+        XCTAssertTrue(command.contains("'ssh-ed25519 AAAA'\"'\"'test user@example'"))
+        XCTAssertTrue(command.contains("chmod 600 ~/.ssh/authorized_keys"))
     }
 
     /// Runs the command against real files: a last line without a line end stays apart from the

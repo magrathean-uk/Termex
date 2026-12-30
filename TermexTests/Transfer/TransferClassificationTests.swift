@@ -32,6 +32,12 @@ final class TransferClassificationTests: XCTestCase {
         XCTAssertTrue(TransferClassification.recent(records).isEmpty)
     }
 
+    func testDuplicateIDsAreShownOnce() {
+        let id = UUID()
+        let records = [record(.retrying, id: id), record(.retrying, id: id)]
+        XCTAssertEqual(TransferClassification.inProgress(records).count, 1)
+    }
+
     func testDetachedRemovalPublishesOnlyAfterSavingAndKeepsOtherWindowEdits() throws {
         struct SaveFailure: Error {}
         let name = "DetachedRemoval.\(UUID().uuidString)"

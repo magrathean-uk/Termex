@@ -36,7 +36,7 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         )
     }
 
-    private func makeLibrary(serverCount: Int = 20, keyCount: Int = 5) -> ([ServerProfile], [KeyRecord]) {
+    private func makeLibrary(serverCount: Int = 200, keyCount: Int = 50) -> ([ServerProfile], [KeyRecord]) {
         let keys = (0..<keyCount).map { index in
             KeyRecord(
                 name: "Key \(index)",
@@ -80,17 +80,17 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         let healthStore = CredentialHealthStore(secureStore: makeStore(counter: counter, missing: ["pw-0"]))
 
         healthStore.refresh(servers: servers, keys: keys)
-        XCTAssertEqual(counter.all.count, 30)
+        XCTAssertEqual(counter.all.count, 300)
         XCTAssertEqual(healthStore.issueCount, 1)
         XCTAssertEqual(healthStore.summary(for: servers[0]), "Password missing on this device")
 
         // A progress tick re-renders with unchanged inputs.
         for _ in 0..<20 { healthStore.refresh(servers: servers, keys: keys) }
-        XCTAssertEqual(counter.all.count, 30)
+        XCTAssertEqual(counter.all.count, 300)
         XCTAssertEqual(healthStore.rebuildCount, 1)
 
         // Key removal changes inputs: rows and total refresh together.
-        keys.removeAll { $0.keychainID == "key-4" }
+        keys.removeAll { $0.keychainID == "key-5" }
         healthStore.refresh(servers: servers, keys: keys)
         XCTAssertEqual(healthStore.rebuildCount, 2)
 
