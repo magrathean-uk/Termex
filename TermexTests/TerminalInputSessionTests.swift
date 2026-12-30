@@ -192,7 +192,12 @@ final class TerminalInputSessionTests: XCTestCase {
             XCTAssertFalse(input.hasLeftoverLine)
             around.settings.forceLineMode = false
             XCTAssertTrue(input.hasLeftoverLine)
-            XCTAssertTrue(input.leftoverLineMessage.contains("uptime"))
+            XCTAssertFalse(input.leftoverLineMessage.contains("uptime"), "the text was shown without a request")
+            XCTAssertTrue(input.leftoverLineTextMessage.contains("uptime"))
+            var reveal = HeldTextReveal()
+            XCTAssertFalse(reveal.shows(input.leftoverLineStatus))
+            reveal.toggle(for: input.leftoverLineStatus)
+            XCTAssertTrue(reveal.shows(input.leftoverLineStatus))
             if sends { input.sendLeftoverLine() } else { input.discardLeftoverLine() }
             XCTAssertEqual(around.sent, sends ? Array("uptime".utf8) : [])
             XCTAssertFalse(input.state.isHoldingLine)

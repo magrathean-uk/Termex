@@ -144,9 +144,25 @@ final class TerminalInputSession {
         state.isHoldingLine && !settings().forceLineMode && isConnected()
     }
 
+    /// The question about the leftover text. It does not print the text, which can be a password.
     var leftoverLineMessage: String {
+        let lines = TerminalInputPreview.lineCount(of: state.heldBytes)
+        return "Line mode is off now, but \(lines == 1 ? "1 line" : "\(lines) lines") typed or pasted before "
+            + "\(lines == 1 ? "has" : "have") not been sent. The text can be a password, so it is not shown."
+    }
+
+    /// The same question with the text, for when the user asks to see it.
+    var leftoverLineTextMessage: String {
         "Line mode is off now, but this text was typed or pasted before and has not been sent:\n\n"
             + TerminalInputPreview.text(for: state.heldBytes)
+    }
+
+    /// The leftover line, for `HeldTextReveal`.
+    var leftoverLineStatus: ExtraKeyLineModeStatus {
+        ExtraKeyLineModeStatus(
+            heldText: TerminalInputPreview.text(for: state.heldBytes),
+            heldLineID: state.heldLineID
+        )
     }
 
     /// Sends the leftover text as it is, without a Return.

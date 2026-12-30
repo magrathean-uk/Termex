@@ -253,7 +253,10 @@ struct ExtraKeysView: View {
         .onDisappear { cancelRepeat() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancelRepeat() }
-            heldTextReveal.sceneChanged(to: phase)
+            // Without animation, so that the app switcher picture has no half-faded text.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { heldTextReveal.sceneChanged(to: phase) }
         }
     }
 
