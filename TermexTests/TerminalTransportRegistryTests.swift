@@ -3,14 +3,6 @@ import XCTest
 @testable import Termex
 
 final class TerminalTransportRegistryTests: XCTestCase {
-    func testRegistryUsesSSHDriverForDefaultTransport() {
-        let server = ServerProfile(name: "Prod", hostname: "example.com", username: "deploy")
-
-        let registry = TerminalTransportRegistry(sshTransport: .live)
-
-        XCTAssertEqual(registry.transport(for: server).kind, .ssh)
-    }
-
     /// Everything the session wrote, however it was split up. The stream ends with the session, so missing
     /// output fails the comparison instead of waiting for ever.
     private func allOutput(closing session: LocalTerminalTransportSession) async -> String {

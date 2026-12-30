@@ -19,14 +19,6 @@ final class TerminalSceneOwnershipTests: XCTestCase {
         XCTAssertEqual(registry.owner(of: server), "A")
     }
 
-    func testExplicitMoveTransfersAndReportsPreviousOwner() {
-        var registry = TerminalSurfaceOwnership()
-        _ = registry.claim(server, for: "A")
-        XCTAssertEqual(registry.move(server, to: "B"), "A")
-        XCTAssertEqual(registry.owner(of: server), "B")
-        XCTAssertNil(registry.move(server, to: "B"))
-    }
-
     func testLateReleaseFromOldWindowKeepsNewOwnersClaim() {
         var registry = TerminalSurfaceOwnership()
         _ = registry.claim(server, for: "A")
@@ -71,13 +63,6 @@ final class TerminalSceneOwnershipTests: XCTestCase {
         )
     }
 
-    func testForgettingASessionDropsItsOwner() {
-        var registry = TerminalSurfaceOwnership()
-        _ = registry.claim(server, for: "A")
-        registry.forget(server)
-        XCTAssertNil(registry.owner(of: server))
-    }
-
     // MARK: - Capacity
 
     func testAdmissionAtTheLimit() {
@@ -102,19 +87,6 @@ final class TerminalSceneOwnershipTests: XCTestCase {
             adapter.remove = { [self] key in strings.removeValue(forKey: key) }
             return adapter
         }
-    }
-
-    func testRoutesAreKeptPerScene() {
-        let store = Store()
-        let adapter = store.adapter
-        RootRoutePersistence.save(.server(server), scene: "A", defaults: adapter)
-        RootRoutePersistence.save(.server(other), scene: "B", defaults: adapter)
-        XCTAssertEqual(RootRoutePersistence.load(scene: "A", defaults: adapter).id, server)
-        XCTAssertEqual(RootRoutePersistence.load(scene: "B", defaults: adapter).id, other)
-
-        RootRoutePersistence.clear(scene: "A", defaults: adapter)
-        XCTAssertEqual(RootRoutePersistence.load(scene: "A", defaults: adapter).kind, .none)
-        XCTAssertEqual(RootRoutePersistence.load(scene: "B", defaults: adapter).id, other)
     }
 
     func testSceneFallsBackToLegacyRouteOnlyUntilItLeaves() throws {

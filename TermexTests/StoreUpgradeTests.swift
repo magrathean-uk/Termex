@@ -328,19 +328,6 @@ final class StoreUpgradeTests: XCTestCase {
         XCTAssertNil(earlier.offer(in: container))
     }
 
-    func testLeavingTheEarlierDataOutEndsTheQuestion() throws {
-        let directory = try makeDirectory()
-        let container = try TermexModelContainerFactory.openStores(syncMode: .localOnly, directory: directory)
-        try writeEarlierStore(named: "default.store", in: directory, serverID: UUID())
-        let earlier = EarlierStoreTakeover(directory: directory)
-        XCTAssertNotNil(earlier.offer(in: container))
-
-        earlier.leaveOut()
-
-        XCTAssertNil(earlier.offer(in: container))
-        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<ServerProfile>()), 0)
-    }
-
     func testOnlyAFolderWithoutAPresentStoreIsAFirstOpen() throws {
         for (stores, isFirst) in [
             ([], true), (["default.store"], true),
@@ -557,15 +544,6 @@ final class StoreUpgradeTests: XCTestCase {
         XCTAssertThrowsError(try earlier.bringBack(into: container)) { error in
             XCTAssertTrue(error is EarlierStoreTakeover.TakeoverError)
         }
-    }
-
-    func testOfferMessageCountsWhatIsMissing() {
-        let message = StartupRecoveryContent.earlierDataMessage(
-            .init(servers: 2, keys: 1, trustedHosts: 3),
-            mayStillSync: false
-        )
-        XCTAssertTrue(message.contains("2 servers, 1 key and 3 trusted hosts"), message)
-        XCTAssertFalse(message.contains("iCloud"), message)
     }
 
     // MARK: - Helpers

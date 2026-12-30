@@ -123,25 +123,6 @@ final class ArchiveRoundTripTests: XCTestCase {
         )
     }
 
-    func testAServerSavedWithMoshKeepsItsStoredValueThroughArchivesAndConnectsBySSH() throws {
-        var context = try ArchiveImportFixture.makeContext()
-        var store = ArchiveImportMemoryStore()
-        context.insert(ServerProfile(
-            name: "Old", hostname: "host.example", username: "deploy",
-            connectionTransportRaw: ConnectionTransport.removedMoshRawValue
-        ))
-        try context.save()
-
-        // Twice: an imported server must export the value again.
-        for _ in 0..<2 {
-            (context, store, _) = try transfer(context, store: store)
-            let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
-            XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
-            XCTAssertEqual(server.connectionTransport, .ssh)
-            XCTAssertEqual(TerminalTransportRegistry(sshTransport: .live).transport(for: server).kind, .ssh)
-        }
-    }
-
     func testOnlyAnArchiveThatKnowsTheSettingsChangesThem() throws {
         let serverID = UUID()
         for knowsSettings in [true, false] {

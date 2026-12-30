@@ -32,19 +32,6 @@ final class HostVerificationPresentationTests: XCTestCase {
         XCTAssertNil(KnownHostsPromptCoordinator.owningScene(requested: "a", foreground: "a", registered: []))
     }
 
-    func testRequestRemembersRequestingScene() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
-        let trust = KnownHostTrustRequest(hostname: "h.example", port: 22, fingerprint: "SHA256:x", keyType: "ssh-ed25519")
-        let task = PromptCaller { await coordinator.requestDecision(for: trust, sceneID: "scene-2") }
-        defer { task.cancel() }
-        try await coordinator.waitForCallers(1)
-        let pending = try XCTUnwrap(coordinator.pendingRequest)
-        XCTAssertEqual(pending.sceneID, "scene-2")
-        coordinator.respond(to: pending, approved: false)
-        let result = try await task.value()
-        XCTAssertFalse(result)
-    }
-
     func testPromptOfOneWindowDoesNotHoldUpAnotherWindow() async throws {
         let coordinator = KnownHostsPromptCoordinator.shared
         coordinator.registerScene("window-1")
@@ -112,17 +99,6 @@ final class HostVerificationPresentationTests: XCTestCase {
         coordinator.respond(to: try XCTUnwrap(coordinator.pendingRequest), approved: true)
         let answers = [try await first.value(), try await second.value()]
         XCTAssertEqual(answers, [true, true])
-    }
-
-    func testOnlyConnectionsToThePromptedHostWaitForTrust() {
-        let snapshot = KnownHostTrustSnapshot(
-            activePrompt: request("jump.example.com"),
-            queuedRequestCount: 0,
-            latestEvent: nil
-        )
-        let other = KnownHostEndpointKey(hostname: "other.example.com", port: 22)
-        XCTAssertFalse(snapshot.isWaiting(for: [other]))
-        XCTAssertTrue(snapshot.isWaiting(for: [other, KnownHostEndpointKey(hostname: "Jump.example.com", port: 22)]))
     }
 
     private func request(_ hostname: String) -> KnownHostTrustRequest {

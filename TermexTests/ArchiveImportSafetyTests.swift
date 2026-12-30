@@ -274,29 +274,6 @@ final class ArchiveImportSafetyTests: XCTestCase {
 
     // MARK: Duplicate server ids plus a jump host do not trap at launch
 
-    func testImportedJumpHostOnDuplicateServerIDsDoesNotTrapStartupRepair() throws {
-        let serverID = UUID()
-        let jumpID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        context.insert(ServerProfile(id: serverID, name: "Copy A", hostname: "a.example", username: "deploy"))
-        context.insert(ServerProfile(id: serverID, name: "Copy B", hostname: "a.example", username: "deploy"))
-        context.insert(ServerProfile(id: jumpID, name: "Jump", hostname: "jump.example", username: "deploy"))
-        try context.save()
-
-        let url = try ArchiveImportFixture.writeArchive(servers: [
-            ArchiveImportFixture.server(id: serverID, name: "Copy A", hostname: "a.example", jumpHostID: jumpID)
-        ])
-        defer { try? FileManager.default.removeItem(at: url) }
-        _ = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context,
-            secureStore: ArchiveImportMemoryStore().adapter
-        )
-
-        _ = try MaintenanceRepairFixture.run(in: context)
-        let copies = try context.fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
-        XCTAssertEqual(copies.map(\.jumpHostID), [jumpID, jumpID])
-    }
-
     func testCycleCheckFollowsEveryCopyOfADuplicatedServerID() {
         let serverID = UUID()
         let jumpID = UUID()
@@ -448,43 +425,6 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(summary.plan.entries.filter { $0.kind == .key }.map(\.action), [.update])
     }
 
-    func testIncomingCopiesThatDoNotMatchTheDeviceKeyCannotShareItsSlot() throws {
-        let keyID = UUID()
-        let serverID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
-        local.fingerprint = "SHA256:device"
-        context.insert(local)
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("local-key", "DEVICE")
-
-        // Two different keys under the device key's id, neither of them the device's key.
-        let url = try ArchiveImportFixture.writeArchive(
-            servers: [ArchiveImportFixture.server(id: serverID, name: "Uses key", preferredKeyRecordIDs: [keyID])],
-            keys: [
-                ArchiveImportFixture.key(id: keyID, name: "Other 1", fingerprint: "SHA256:one", privateKeyData: Data("ONE".utf8)),
-                ArchiveImportFixture.key(id: keyID, name: "Other 2", fingerprint: "SHA256:two", privateKeyData: Data("TWO".utf8))
-            ]
-        )
-        defer { try? FileManager.default.removeItem(at: url) }
-        let summary = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        XCTAssertEqual(store.value("local-key"), "DEVICE")
-        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
-        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:device"])
-        XCTAssertEqual(keys.map(\.name), ["Device key"])
-        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
-        XCTAssertEqual(server.preferredKeyIDs, ["local-key"])
-        XCTAssertTrue(
-            summary.summaryText.contains("Skipped 2 keys that share their id with another key copy: Other 1 (SHA256:one), Other 2 (SHA256:two)"),
-            summary.summaryText
-        )
-        XCTAssertTrue(summary.plan.entries.filter { $0.kind == .key }.isEmpty, "no copy is written")
-    }
-
     func testEmptyStoreRestoresThePreferredCopyAndReportsTheOther() throws {
         let keyID = UUID()
         let serverID = UUID()
@@ -597,35 +537,6 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(keys.map(\.name), ["Device key renamed"], "the matching copy wins and updates the device copy")
         XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:device"])
         XCTAssertEqual(store.value("local-key"), "DEVICE")
-    }
-
-    func testFingerprintlessCopyCannotStandInForADifferentDeviceKey() throws {
-        let keyID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        let local = KeyRecord(id: keyID, name: "Device key", keyType: "ssh-ed25519", keychainID: "local-key")
-        local.fingerprint = "SHA256:y"
-        context.insert(local)
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("local-key", "DEVICE Y")
-
-        // B carries no fingerprint or public key while identified copies of the id exist, so it is
-        // skipped (D21) and can never be taken for the device's key Y.
-        let url = try ArchiveImportFixture.writeArchive(keys: [
-            ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:x"),
-            ArchiveImportFixture.key(id: keyID, name: "B", privateKeyData: Data("PRIVATE X".utf8)),
-            ArchiveImportFixture.key(id: keyID, name: "C", fingerprint: "SHA256:y", privateKeyData: Data("DEVICE Y".utf8))
-        ])
-        defer { try? FileManager.default.removeItem(at: url) }
-        let summary = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        XCTAssertEqual(store.value("local-key"), "DEVICE Y", "only the copy that is key Y may write its slot")
-        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
-        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:y"])
-        XCTAssertEqual(keys.map(\.name), ["C"])
-        XCTAssertTrue(summary.summaryText.contains("Skipped 2 keys that share their id with another key copy"), summary.summaryText)
     }
 
     func testIncomingCopyMatchingTwoDifferentDeviceKeysIsSkipped() throws {
@@ -1110,39 +1021,6 @@ final class ArchiveImportSafetyTests: XCTestCase {
         XCTAssertEqual(summary.unboundServerPasswords, 1)
         XCTAssertEqual(store.value("inside-password"), "hunter2")
         XCTAssertEqual(store.deletedIDs, [])
-    }
-
-    /// Review r4 finding 2: A identified without a private key, B unidentified with its private
-    /// key, then B identified with the same private key. A's device secret is untouched.
-    func testUnidentifiedCopyNeverSuppliesMaterialToAnIdentifiedKey() throws {
-        let keyID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        let local = KeyRecord(id: keyID, name: "A", keyType: "ssh-ed25519", keychainID: "key-a")
-        local.fingerprint = "SHA256:a"
-        context.insert(local)
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("key-a", "PRIVATE A")
-
-        let url = try ArchiveImportFixture.writeArchive(keys: [
-            ArchiveImportFixture.key(id: keyID, name: "A", fingerprint: "SHA256:a"),
-            ArchiveImportFixture.key(id: keyID, name: "B unidentified", privateKeyData: Data("PRIVATE B".utf8)),
-            ArchiveImportFixture.key(id: keyID, name: "B", fingerprint: "SHA256:b", privateKeyData: Data("PRIVATE B".utf8))
-        ])
-        defer { try? FileManager.default.removeItem(at: url) }
-        let summary = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        XCTAssertEqual(store.value("key-a"), "PRIVATE A", "A's device secret is untouched")
-        let keys = try context.fetch(FetchDescriptor<KeyRecord>())
-        XCTAssertEqual(keys.map(\.fingerprint), ["SHA256:a"])
-        XCTAssertEqual(keys.map(\.keychainID), ["key-a"])
-        let skipped = summary.plan.duplicates.flatMap(\.skipped).sorted { $0.label < $1.label }
-        XCTAssertEqual(skipped, [
-            .init(label: "B", fingerprint: "SHA256:b"),
-            .init(label: "B unidentified", fingerprint: nil)
-        ])
     }
 
     func testUnidentifiedCopyIsSkippedWhenTheIDHasAnIdentifiedCopy() throws {

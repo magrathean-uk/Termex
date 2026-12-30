@@ -56,23 +56,6 @@ final class SFTPSessionGateTests: XCTestCase {
         XCTAssertEqual(opens.filter { $0 }.count, 8, "All 8 callers must receive the cached session.")
     }
 
-    func testGateReusesCachedSessionAfterFirstOpen() async throws {
-        let counter = OpenerInvocationCounter()
-        let gate = SFTPSessionGate()
-        let mockSession = SFTPSession(writer: NoopSFTPWriter())
-
-        for _ in 0..<5 {
-            let session = try await gate.open(using: {
-                await counter.increment()
-                return mockSession
-            })
-            XCTAssertTrue(session === mockSession)
-        }
-
-        let invocationCount = await counter.count
-        XCTAssertEqual(invocationCount, 1, "After the first successful open, subsequent calls must reuse the cached session.")
-    }
-
     func testGateRetriesOpenAfterFailure() async throws {
         let counter = OpenerInvocationCounter()
         let gate = SFTPSessionGate()

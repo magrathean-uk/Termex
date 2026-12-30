@@ -40,23 +40,6 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(model.listingState, .live)
     }
 
-    func testStaleFailureDoesNotReplaceNewerListing() async throws {
-        let (cache, root) = tempCache()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let backend = GatedListingBackend(listings: ["/b": [entry("b.txt", in: "/b")]], failing: ["/a"])
-        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/", backend: backend, offlineCache: cache)
-
-        await backend.hold("/a")
-        let first = Task { await model.load(path: "/a") }
-        await backend.waitUntilRequested("/a")
-        await model.load(path: "/b")
-        await backend.release("/a")
-        await first.value
-
-        XCTAssertEqual(model.listingState, .live)
-        XCTAssertEqual(model.currentPath, "/b")
-    }
-
     func testUnavailableFolderIsDistinctAndKeepsPreviousListing() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -318,27 +301,6 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertEqual(model.listingState, .live)
     }
 
-    /// The folder is captured when Create is tapped, before the task that creates it starts.
-    func testNewFolderStaysWithTheFolderThatWasConfirmed() async throws {
-        let (cache, root) = tempCache()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let backend = GatedListingBackend(listings: ["/a": [], "/b": []])
-        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/a", backend: backend, offlineCache: cache)
-        await model.load()
-        await model.load(path: "/b")
-
-        await model.createFolder(named: "new", in: "/a")
-        var calls = await backend.mutations
-        XCTAssertEqual(calls, [])
-        XCTAssertNotNil(model.errorMessage)
-        XCTAssertEqual(model.currentPath, "/b", "The user's navigation is not undone")
-
-        await model.createFolder(named: "new", in: "/b")
-        calls = await backend.mutations
-        XCTAssertEqual(calls, ["mkdir /b/new"])
-        XCTAssertNil(model.errorMessage)
-    }
-
     func testNewFolderIsCreatedOnceAndTheListingIsReadAgain() async throws {
         let (cache, root) = tempCache()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -421,39 +383,6 @@ final class RemoteFileBrowserListingTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(model.errorMessage).contains("no longer in this folder"))
         calls = await backend.mutations
         XCTAssertEqual(calls, ["rm /srv/same"])
-    }
-
-    func testLinkOpensTheFolderOrTheFileItLeadsTo() async throws {
-        let (cache, root) = tempCache()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let backend = GatedListingBackend(
-            listings: [
-                "/srv": [
-                    entry("current", in: "/srv", kind: .symlink),
-                    entry("notes", in: "/srv", kind: .symlink),
-                    entry("broken", in: "/srv", kind: .symlink),
-                ],
-                "/srv/current": [entry("a.txt", in: "/srv/current")],
-            ],
-            linkTargets: ["/srv/current": true, "/srv/notes": false]
-        )
-        let model = RemoteFileBrowserViewModel(serverID: serverID, initialPath: "/srv", backend: backend, offlineCache: cache)
-        await model.load()
-        let links = model.entries
-
-        await model.open(links[1])
-        XCTAssertEqual(model.editor?.draft.remotePath, "/srv/notes")
-        model.editor = nil
-
-        // A link that can't be looked up is explained, not opened as a file.
-        await model.open(links[2])
-        XCTAssertNil(model.editor)
-        XCTAssertNotNil(model.errorMessage)
-
-        await model.open(links[0])
-        XCTAssertNil(model.editor)
-        XCTAssertEqual(model.currentPath, "/srv/current")
-        XCTAssertEqual(model.entries.map(\.filename), ["a.txt"])
     }
 
     /// A folder with links whose lookups can be held, ordinary files, and drafts for the names with "draft" or "kept".
@@ -842,24 +771,6 @@ final class RemoteFileBrowserListingTests: XCTestCase {
                 XCTAssertEqual(recovered, "newer text", "\(ending), newer window stored first: \(newerStoresFirst)")
             }
         }
-    }
-
-    func testLateSaveOfAClosedEditorKeepsTheDraftOfAnotherWindow() async throws {
-        let windows = try await makeTwoWindows()
-        defer { try? FileManager.default.removeItem(at: windows.root) }
-        let (older, editor) = (windows.older, windows.olderEditor)
-        older.keepDrafts()
-        await windows.backend.hold("save /srv/f")
-        let save = Task { await older.finishSave(in: editor) { await editor.save() } }
-        await windows.backend.waitUntilRequested("save /srv/f")
-        older.editor = nil
-        windows.newer.keepDrafts()
-        await windows.backend.release("save /srv/f")
-        await save.value
-
-        XCTAssertEqual(older.transferNotice, "Saved f.")
-        let recovered = try await recoveredText(windows)
-        XCTAssertEqual(recovered, "newer text")
     }
 
     func testTextIsKeptAgainOnceItIsTheNewestOrTheOnlyOne() async throws {

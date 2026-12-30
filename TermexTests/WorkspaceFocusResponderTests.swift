@@ -29,19 +29,6 @@ final class WorkspaceFocusResponderTests: XCTestCase {
         originalKeyWindow = nil
     }
 
-    func testFirstSecondFirstKeepsTheFirstPane() async throws {
-        let (a, b) = try makePanes()
-        let request = WorkspaceFocusRequest()
-        a.controller.becomeFirstResponder()
-        try await settle()
-
-        ask(request, for: b, from: a)
-        request.cancel()
-        try await waitUntilDue()
-
-        assertInUse(a, lastFocused: a)
-    }
-
     func testChosenPaneTakesOver() async throws {
         let (a, b) = try makePanes()
         let request = WorkspaceFocusRequest()

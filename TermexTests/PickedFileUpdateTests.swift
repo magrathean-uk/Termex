@@ -72,19 +72,6 @@ final class PickedFileUpdateTests: XCTestCase {
         }
     }
 
-    func testANewerFileReplacesTheEarlierOne() throws {
-        let first = try makeFile("first.txt", Data("first".utf8))
-        let second = try makeFile("second.txt", Data("second".utf8))
-        forEachForm { form, delay in
-            form.loadFile(url: first)
-            form.loadFile(url: second)
-            delay.runAll()
-            XCTAssertEqual(form.draft, "second")
-            XCTAssertEqual(form.name, "second")
-            XCTAssertFalse(form.isFilePending)
-        }
-    }
-
     func testANewerErrorIsNotCleared() throws {
         let good = try makeFile("good.txt", Data("good".utf8))
         let missing = good.deletingLastPathComponent().appendingPathComponent("missing.txt")

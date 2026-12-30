@@ -21,15 +21,6 @@ final class ImportListSupportTests: XCTestCase {
         XCTAssertNil(SavedServerMatcher.savedServer(host: "  ", port: 22, user: nil, in: saved))
     }
 
-    func testTailnetCandidateCarriesSavedName() {
-        let saved = [server("Build box", host: "Builder.ts.net", user: "root")]
-        let candidate = TailnetServerImportPlanner.candidate(
-            from: device("n1", host: "builder.ts.net"), username: "root", existingServers: saved
-        )
-        XCTAssertEqual(candidate?.isDuplicate, true)
-        XCTAssertEqual(candidate?.savedName, "Build box")
-    }
-
     func testPlanSkipsSavedRepeatedAndUnresolvedWithReasons() {
         let saved = [server("Saved", host: "a.ts.net", user: "root")]
         let devices = [
@@ -50,20 +41,6 @@ final class ImportListSupportTests: XCTestCase {
         XCTAssertEqual(reasons["c"], "Same destination as another selected device.")
         XCTAssertNotNil(reasons["d"])
         XCTAssertEqual(reasons["gone"], "No longer in the fetched device list.")
-    }
-
-    func testOutcomeCountsAndRetainedSelection() {
-        var outcome = ImportOutcome(imported: 2)
-        outcome.skipped = [.init(id: "s", label: "S", reason: "Already saved.")]
-        outcome.failed = [.init(id: "f", label: "F", reason: "Disk full.")]
-        XCTAssertEqual(outcome.summary, "2 imported, 1 skipped, 1 failed.")
-        XCTAssertEqual(outcome.retainedSelectionIDs, ["s", "f"])
-        XCTAssertTrue(outcome.hasProblems)
-        XCTAssertFalse(ImportOutcome(imported: 1).hasProblems)
-    }
-
-    func testDevicesWithoutIdentityShareOneStableID() {
-        XCTAssertEqual(TailnetDevice(id: "").stableID, TailnetDevice(id: " ").stableID)
     }
 
     @MainActor

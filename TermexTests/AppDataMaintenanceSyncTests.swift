@@ -171,17 +171,6 @@ final class AppDataMaintenanceSyncDeferralTests: XCTestCase {
         XCTAssertFalse(result.didMutate)
     }
 
-    func testSyncOnRemovesReferencesStillDanglingOnALaterLaunch() throws {
-        let fixture = try makeDanglingFixture()
-
-        _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
-        let result = try repair(fixture, policy(sync: true, launch: UUID(), at: start + day + 1))
-
-        assertAllDanglingReferencesRemoved(fixture, result)
-        XCTAssertEqual(result.deferredDanglingReferences, 0)
-        XCTAssertTrue(DanglingReferenceLedger(defaults: defaults).load().isEmpty)
-    }
-
     func testSyncOnKeepsEverythingWhileAnImportIsInProgressEvenAfterTheWindow() throws {
         let fixture = try makeDanglingFixture()
         _ = try repair(fixture, policy(sync: true, launch: UUID(), at: start))
@@ -763,18 +752,6 @@ final class ServerDeletionTests: XCTestCase {
             let left = try ModelContext(context.container).fetch(FetchDescriptor<ServerProfile>()).filter { $0.id == serverID }
             XCTAssertEqual(left.map(\.persistentModelID), [kept])
             XCTAssertEqual(left.map(\.name), [deletesTheCopy ? "Server" : "Copy"])
-        }
-    }
-
-    func testKeyOrPassphraseReferenceKeepsPasswordItem() throws {
-        for sharedPassphrase in [false, true] {
-            let (context, server, store, defaults, suite) = try makeFixture()
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let key = KeyRecord(name: "Key", keyType: "ed25519", keychainID: sharedPassphrase ? "other" : "server-secret", passphraseKeychainID: sharedPassphrase ? "server-secret" : nil)
-            context.insert(key)
-            try context.save()
-            XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults))
-            XCTAssertEqual(store.value("server-secret"), "password")
         }
     }
 

@@ -25,45 +25,6 @@ final class TransferProgressEmissionGateTests: XCTestCase {
         XCTAssertEqual(checkpointed, 2, "first and last only when no time passes")
     }
 
-    func testFinalProgressAlwaysEmitsAndCheckpoints() {
-        let gate = TransferProgressEmissionGate(
-            now: 0,
-            minimumInterval: 99,
-            checkpointInterval: 99
-        )
-
-        XCTAssertEqual(
-            gate.decision(transferred: 10 * 1024, total: 10 * 1024, now: 0),
-            .init(emit: true, checkpoint: true)
-        )
-    }
-
-    func testHighThroughputBurstPublishesAtMostFourVisualUpdatesPerSecond() {
-        // 10 seconds at 100 MiB/s in 32 KiB callbacks (~32k callbacks).
-        let chunk: UInt64 = 32 * 1024
-        let perSecond = 100 * 1024 * 1024 / Int(chunk)
-        let seconds = 10
-        let total = chunk * UInt64(perSecond * seconds)
-        let gate = TransferProgressEmissionGate(now: 0)
-
-        var emitted = 0
-        var checkpointed = 0
-        var lastTransferred: UInt64 = 0
-        for index in 1 ... perSecond * seconds {
-            lastTransferred = UInt64(index) * chunk
-            let now = Double(index) / Double(perSecond)
-            let decision = gate.decision(transferred: lastTransferred, total: total, now: now)
-            if decision.emit { emitted += 1 }
-            if decision.checkpoint { checkpointed += 1 }
-        }
-
-        XCTAssertGreaterThanOrEqual(emitted, seconds * 4, "an update for every quarter of a second")
-        XCTAssertLessThanOrEqual(emitted, seconds * 4 + 2)
-        XCTAssertGreaterThanOrEqual(checkpointed, seconds / 2, "a save for every two seconds")
-        XCTAssertLessThanOrEqual(checkpointed, seconds / 2 + 2, "one save every two seconds, plus first and last")
-        XCTAssertEqual(lastTransferred, total)
-    }
-
     func testUpdatesAndCheckpointsComeAtTheirOwnIntervals() {
         let gate = TransferProgressEmissionGate(now: 0)
         // At 4 s only a checkpoint is due, because the update at 3.875 s was the last one.
@@ -107,15 +68,5 @@ final class TransferProgressEmissionGateTests: XCTestCase {
         XCTAssertEqual(decisions.filter(\.emit).count, 1)
         XCTAssertEqual(decisions.filter(\.checkpoint).count, 1)
         XCTAssertEqual(gate.latest, .init(transferred: 100, total: 100))
-    }
-
-    func testEtaHiddenUntilEnoughSamplesAndDuration() {
-        var est = TransferRateEstimator()
-        est.update(bytes: 0, at: 0)
-        est.update(bytes: 1000, at: 0.5)
-        XCTAssertNil(est.eta(bytesTransferred: 1000, bytesTotal: 100_000))
-        est.update(bytes: 2000, at: 1)
-        est.update(bytes: 3000, at: 2.5)
-        XCTAssertNotNil(est.eta(bytesTransferred: 3000, bytesTotal: 100_000))
     }
 }

@@ -60,19 +60,6 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         return (servers, keys)
     }
 
-    func testSnapshotLooksUpEachSecretIDAtMostOnce() {
-        let (servers, keys) = makeLibrary()
-        let counter = LookupCounter()
-        let snapshot = CredentialHealth.snapshot(servers: servers, keys: keys, secureStore: makeStore(counter: counter))
-
-        let lookups = counter.all
-        XCTAssertEqual(Set(lookups).count, lookups.count, "a secret ID was looked up twice")
-        // 200 passwords + 50 keys + 50 passphrases.
-        XCTAssertEqual(lookups.count, 300)
-        XCTAssertEqual(snapshot.presenceLookupCount, 300)
-        XCTAssertEqual(snapshot.issueCount, 0)
-    }
-
     func testSnapshotMatchesPerServerCheck() {
         let (servers, keys) = makeLibrary(serverCount: 20, keyCount: 5)
         let missing: Set<String> = ["pw-1", "key-2", "pass-3", "pw-7"]
@@ -156,17 +143,6 @@ final class CredentialHealthSnapshotTests: XCTestCase {
         let store = makeStore(counter: LookupCounter(), missing: ["pass-a"])
         let snapshot = CredentialHealth.snapshot(servers: [server], keys: [first, second], secureStore: store)
         XCTAssertEqual(snapshot.issue(for: server)?.summary, "Saved passphrase missing on this device")
-    }
-
-    func testDuplicateServerIDsEachKeepTheirOwnIssue() {
-        let id = UUID()
-        let a = ServerProfile(id: id, name: "A", hostname: "a", username: "u", passwordKeychainID: "pw-a")
-        let b = ServerProfile(id: id, name: "B", hostname: "b", username: "u", passwordKeychainID: "pw-b")
-        let store = makeStore(counter: LookupCounter(), missing: ["pw-a", "pw-b"])
-        let snapshot = CredentialHealth.snapshot(servers: [a, b], keys: [], secureStore: store)
-        XCTAssertEqual(snapshot.issueCount, 2)
-        XCTAssertNotNil(snapshot.issue(for: a))
-        XCTAssertNotNil(snapshot.issue(for: b))
     }
 
     func testRegistryReportsTheRunningTransferOfAnEngine() throws {

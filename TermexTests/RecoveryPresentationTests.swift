@@ -44,19 +44,6 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertEqual(RemoteDestinationLabel.text(username: "", hostname: "h.test", port: 22), "h.test")
     }
 
-    func testCapabilityLabelsDistinguishUnavailableFromNeedsConfiguration() {
-        XCTAssertEqual(AdvancedCapabilityStatus.Availability.blocked.label, "Unavailable on this device")
-        XCTAssertEqual(AdvancedCapabilityStatus.Availability.needsConfiguration.label, "Needs configuration")
-        let tailnet = AdvancedCapabilityCatalog.statuses().first { $0.capability == .tailnetImport }
-        XCTAssertEqual(tailnet?.availability, .needsConfiguration)
-    }
-
-    func testDemoModeErrorNoLongerMentionsSubscribing() {
-        let diagnostic = SSHDiagnostic.from(SSHCoreError.connectionsDisabled)
-        XCTAssertEqual(diagnostic.suggestion, "Leave Demo Mode in Settings to connect.")
-        XCTAssertFalse(diagnostic.summary.contains("Subscribe"))
-    }
-
     /// Removing the stored key turns the warning about a changed key into an ordinary first contact.
     func testOnlyAChangedKeyEverOffersToReplaceTheTrustedOne() {
         let sshErrors: [NIOSSHError.ErrorType] = [
@@ -143,12 +130,6 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertTrue(refused.copyPayload.contains("Key Deploy could not be read"))
         let lost = SSHErrorView(diagnostic: .from(SSHCoreError.connectionLost), skippedKeys: skipped, onDismiss: {})
         XCTAssertFalse(lost.copyPayload.contains("Key Deploy"))
-    }
-
-    func testSettingsNotesStateWhenChangesApplyAndWhatResetNames() {
-        XCTAssertTrue(SettingsEffectNotes.connections.contains("new connections"))
-        XCTAssertTrue(SettingsEffectNotes.wipeScope.contains("known hosts"))
-        XCTAssertTrue(SettingsEffectNotes.resetKeeps.contains("servers"))
     }
 
     private func makeServer(

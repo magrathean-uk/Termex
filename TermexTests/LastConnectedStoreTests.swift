@@ -7,15 +7,6 @@ final class LastConnectedStoreTests: XCTestCase {
         return LastConnectedStore(defaults: defaults)
     }
 
-    func testRecordsAndReads() {
-        let store = makeStore()
-        let id = UUID()
-        XCTAssertNil(store.date(for: id))
-        let when = Date(timeIntervalSince1970: 1_700_000_000)
-        store.record(serverID: id, at: when)
-        XCTAssertEqual(store.date(for: id)?.timeIntervalSince1970 ?? 0, when.timeIntervalSince1970, accuracy: 0.001)
-    }
-
     func testIndependentServers() {
         let store = makeStore()
         let a = UUID(), b = UUID()

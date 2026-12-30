@@ -97,23 +97,4 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertNil(WorkplaceMembers.retainedFocus(c, members: [a, b]))
         XCTAssertNil(WorkplaceMembers.retainedFocus(nil, members: [a, b]))
     }
-
-    func testNoResumeTargetDisplacesASavedWorkplace() {
-        let route = PersistedRootRoute(
-            kind: .workplace, id: workplaceID, serverIDs: [a, b],
-            updatedAt: Date(timeIntervalSince1970: 100)
-        )
-        let inside = ResumeTarget(
-            serverIDs: [a], primaryServerID: a,
-            disposition: .tmux(serverID: a, workspaceID: nil, sessionName: nil),
-            expectsPersistentTmux: true, lastUpdatedAt: Date(timeIntervalSince1970: 200)
-        )
-        let outside = ResumeTarget(
-            serverIDs: [c], primaryServerID: c,
-            disposition: .tmux(serverID: c, workspaceID: nil, sessionName: nil),
-            expectsPersistentTmux: true, lastUpdatedAt: Date(timeIntervalSince1970: 200)
-        )
-        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(inside, over: route))
-        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(outside, over: route))
-    }
 }

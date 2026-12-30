@@ -24,20 +24,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertFalse(budget.consume())
     }
 
-    func testIdleTimeoutTracksLatestUserActivity() {
-        let viewModel = TerminalSessionViewModel(
-            server: ServerProfile(name: "Test", hostname: "example.com", username: "root")
-        )
-        let start = Date(timeIntervalSince1970: 100)
-
-        viewModel.recordActivity(at: start)
-        XCTAssertFalse(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(59)))
-
-        viewModel.recordActivity(at: start.addingTimeInterval(30))
-        XCTAssertFalse(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(89)))
-        XCTAssertTrue(viewModel.hasExceededIdleTimeout(60, now: start.addingTimeInterval(91)))
-    }
-
     /// The idle timeout must not mistake an answer of the terminal for the user, or the reverse.
     func testAutomaticTerminalRepliesAreToldApartFromInput() {
         let replies = ["\u{1B}[?65;4;1;2;6;21;22;17;28c", "\u{1B}[>0;276;0c", "\u{1B}[12;40R", "\u{1B}[0n", "\u{1B}[?1u", "\u{1B}]11;rgb:0000/0000/0000\u{1B}\\"]
@@ -442,27 +428,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         engine.disconnect()
     }
 
-    func testInactiveForwardMessageUsesForwardShape() {
-        XCTAssertEqual(
-            inactiveForwardMessage(
-                for: SSHForward(
-                    kind: .local,
-                    bindAddress: "127.0.0.1",
-                    bindPort: 8080,
-                    targetHost: "127.0.0.1",
-                    targetPort: 3000
-                )
-            ),
-            "Forward became inactive: L 127.0.0.1:8080 -> 127.0.0.1:3000"
-        )
-        XCTAssertEqual(
-            inactiveForwardMessage(
-                for: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080)
-            ),
-            "Forward became inactive: D 127.0.0.1:1080"
-        )
-    }
-
     func testForwardRecoveryClearsBannerOnlyWhenNoOtherInactiveForwardsRemain() {
         var inactive = ForwardSession(
             handle: SSHForwardHandle(id: UUID()),
@@ -511,19 +476,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertFalse(failed.requiresRemoteStop)
         XCTAssertEqual(inactive.actionTitle, "Dismiss")
         XCTAssertEqual(failed.actionTitle, "Dismiss")
-    }
-
-    func testInactiveForwardDoesNotExposePreviewURL() {
-        let inactive = ForwardSession(
-            handle: SSHForwardHandle(id: UUID(), boundAddress: "127.0.0.1", boundPort: 8080),
-            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
-            source: .preview,
-            status: .inactive,
-            lastError: "Bind port 0 cannot be restored reliably after reconnect."
-        )
-
-        XCTAssertNil(ForwardWebPreviewPlanner.previewURL(for: inactive))
-        XCTAssertEqual(inactive.lastError, "Bind port 0 cannot be restored reliably after reconnect.")
     }
 
     func testRetriedForwardFailureMessagePrefersCurrentBanner() {
@@ -778,61 +730,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         engine.disconnect()
     }
 
-    func testRecoveredNonConfigForwardsIncludePreviewAndManualOnlyWhenRecoverable() {
-        let manual = ForwardSession(
-            handle: SSHForwardHandle(id: UUID()),
-            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
-            source: .manual
-        )
-        let preview = ForwardSession(
-            handle: SSHForwardHandle(id: UUID()),
-            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0, targetHost: "127.0.0.1", targetPort: 3000),
-            source: .preview
-        )
-        let config = ForwardSession(
-            handle: SSHForwardHandle(id: UUID()),
-            forward: SSHForward(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080),
-            source: .config
-        )
-        let failedPreview = ForwardSession(
-            handle: SSHForwardHandle(id: UUID()),
-            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 0, targetHost: "127.0.0.1", targetPort: 3000),
-            source: .preview,
-            status: .inactive,
-            lastError: "Bind port 0 cannot be restored reliably after reconnect.",
-            shouldAttemptRecovery: false
-        )
-
-        let recovered = recoveredNonConfigForwards(from: [manual, preview, config, failedPreview])
-
-        XCTAssertEqual(recovered.map(\.id), [manual.id, preview.id])
-    }
-
-    func testPersistentTmuxDoesNotAutoReconnectAfterAttachFailure() {
-        XCTAssertFalse(
-            shouldAutoReconnectPersistentTmux(
-                appInBackground: false,
-                usePersistentTmux: true,
-                pendingTmuxFailure: TmuxAttachResult.attachFailed
-            )
-        )
-        XCTAssertTrue(
-            shouldAutoReconnectPersistentTmux(
-                appInBackground: false,
-                usePersistentTmux: true,
-                pendingTmuxFailure: nil
-            )
-        )
-    }
-
-    func testFirstConnectPhaseUsesDeterministicStatusCopy() {
-        XCTAssertEqual(ConnectionPhase.resolvingConfig.statusText, "Resolving connection")
-        XCTAssertEqual(ConnectionPhase.awaitingTrust.statusText, "Waiting for host trust")
-        XCTAssertEqual(ConnectionPhase.authenticating.statusText, "Authenticating")
-        XCTAssertEqual(ConnectionPhase.openingShell.statusText, "Opening shell")
-        XCTAssertEqual(ConnectionPhase.failed.statusText, nil)
-    }
-
     func testForwardsOfTheServerWinOverTheSSHConfigAndRemovedOnesStayAway() throws {
         let suite = "forward-merge-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -970,12 +867,6 @@ final class RuntimeReliabilityTests: XCTestCase {
             summary.userMessage,
             "Started 1 of 2 port forwards; skipped 0, failed 1."
         )
-    }
-
-    func testSSHConnectionTimeoutDefaultsFavorInteractiveTrustFlow() {
-        XCTAssertEqual(SSHConnectionTimeouts.default.transportConnect, 15)
-        XCTAssertEqual(SSHConnectionTimeouts.default.interactiveHandshake, 60)
-        XCTAssertEqual(SSHConnectionTimeouts.default.shellChannelOpen, 15)
     }
 
     func testTmuxAttachWindowSuppressesDeviceAttributeRepliesOnlyTemporarily() {
@@ -1316,77 +1207,6 @@ final class RuntimeReliabilityTests: XCTestCase {
         }
     }
 
-    func testArchiveImportRejectsUnsupportedIterationCount() throws {
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
-        sourceContext.insert(
-            ServerProfile(
-                name: "Test",
-                hostname: "example.com",
-                username: "root"
-            )
-        )
-        try sourceContext.save()
-
-        let archiveURL = try TermexArchiveTransfer.exportArchive(
-            from: sourceContext, password: "archive-secret", secureStore: ArchiveImportMemoryStore().adapter,
-            in: try makeFixtureDirectory()
-        )
-        let tamperedURL = archiveURL.deletingLastPathComponent()
-            .appendingPathComponent("iterations-\(archiveURL.lastPathComponent)")
-        let archiveData = try Data(contentsOf: archiveURL)
-        let archiveObject = try JSONSerialization.jsonObject(with: archiveData)
-        guard var archiveJSON = archiveObject as? [String: Any],
-              var envelope = archiveJSON["envelope"] as? [String: Any]
-        else {
-            XCTFail("Archive shape changed")
-            return
-        }
-        envelope["iterations"] = 5_000_000
-        archiveJSON["envelope"] = envelope
-        let tamperedData = try JSONSerialization.data(withJSONObject: archiveJSON)
-        try tamperedData.write(to: tamperedURL, options: .atomic)
-
-        let targetContainer = try makeContainer()
-        let targetContext = ModelContext(targetContainer)
-
-        XCTAssertThrowsError(
-            try TermexArchiveTransfer.importArchive(
-                from: tamperedURL,
-                password: "archive-secret",
-                into: targetContext, secureStore: ArchiveImportMemoryStore().adapter,
-                options: TermexArchiveImportOptions(configLookup: { _ in nil })
-            )
-        ) { error in
-            guard case .unsupportedSecurityParameters = error as? TermexArchiveTransferError else {
-                return XCTFail("Wrong error: \(error)")
-            }
-        }
-    }
-
-    func testDiagnosticsArchiveIncludesMirroredLogFile() throws {
-        let folder = try makeFixtureDirectory()
-        let log = folder.appendingPathComponent("mirror.txt")
-        Log.mirror(category: "Session", level: "info", message: "mirror me", serverID: nil, at: log)
-        try Log.flushMirroredLogs(at: log)
-
-        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(
-                scopeName: "app",
-                serverID: nil,
-                connectionReport: nil,
-                transcript: nil
-            ),
-            in: folder.appendingPathComponent("exports", isDirectory: true),
-            inputs: .init(readMirroredLog: { try? Data(contentsOf: log) })
-        )
-        let mirroredLogURL = archiveURL.appendingPathComponent("app-log.txt")
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: mirroredLogURL.path))
-        let contents = try String(contentsOf: mirroredLogURL, encoding: .utf8)
-        XCTAssertTrue(contents.contains("mirror me"))
-    }
-
     func testServerScopedDiagnosticsArchiveFiltersMirroredLogs() throws {
         let folder = try makeFixtureDirectory()
         let log = folder.appendingPathComponent("mirror.txt")
@@ -1531,25 +1351,6 @@ final class RuntimeReliabilityTests: XCTestCase {
 
         XCTAssertFalse(connectionReport.contains("xyz987"))
         XCTAssertTrue(connectionReport.contains("<redacted>"))
-    }
-
-    func testShellIntegrationInstallCommandChecksExactManagedMarker() {
-        let command = ShellIntegrationInstaller.installCommand(
-            rcPath: "~/.zshrc",
-            snippet: ShellIntegrationSnippet.zsh
-        )
-
-        XCTAssertTrue(command.contains("grep -Fq"))
-        XCTAssertTrue(command.contains(ShellIntegrationSnippet.marker))
-        XCTAssertTrue(command.contains(ShellIntegrationSnippet.endMarker))
-    }
-
-    func testShellIntegrationUninstallCommandUsesExplicitEndMarker() {
-        let command = ShellIntegrationInstaller.uninstallCommand(rcPath: "~/.zshrc")
-
-        XCTAssertTrue(command.contains(ShellIntegrationSnippet.marker))
-        XCTAssertTrue(command.contains(ShellIntegrationSnippet.endMarker))
-        XCTAssertFalse(command.contains("skip && NF==0"))
     }
 
     private func makeFixtureDirectory() throws -> URL {

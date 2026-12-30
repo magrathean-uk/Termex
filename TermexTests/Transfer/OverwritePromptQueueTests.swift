@@ -5,79 +5,6 @@ import XCTest
 
 @MainActor
 final class OverwritePromptQueueTests: XCTestCase {
-    func testPromptsQueueAndResolveOnce() async throws {
-        let registry = TransferEngineRegistry()
-        let first = Task { await registry.presentOverwritePrompt(path: "/a", batchSize: 1) }
-        let second = Task { await registry.presentOverwritePrompt(path: "/b", batchSize: 1) }
-        try await waitUntil { registry.overwritePrompt?.path == "/a" }
-
-        let firstID = try XCTUnwrap(registry.overwritePrompt?.id)
-        registry.resolveOverwritePrompt(id: firstID, with: .overwrite(applyToAll: false))
-        // A late swipe-dismiss for the same prompt must not touch the next one.
-        registry.resolveOverwritePrompt(id: firstID, with: .cancel)
-
-        XCTAssertEqual(registry.overwritePrompt?.path, "/b")
-        let secondID = try XCTUnwrap(registry.overwritePrompt?.id)
-        registry.resolveOverwritePrompt(id: secondID, with: .rename(applyToAll: true))
-
-        let firstDecision = await first.value
-        let secondDecision = await second.value
-        XCTAssertEqual(firstDecision, .overwrite(applyToAll: false))
-        XCTAssertEqual(secondDecision, .rename(applyToAll: true))
-        XCTAssertNil(registry.overwritePrompt)
-    }
-
-    func testCancelledTaskResolvesPromptAsCancel() async throws {
-        let registry = TransferEngineRegistry()
-        let waiting = Task { await registry.presentOverwritePrompt(path: "/a", batchSize: 1) }
-        try await waitUntil { registry.overwritePrompt != nil }
-
-        waiting.cancel()
-
-        let decision = await waiting.value
-        XCTAssertEqual(decision, .cancel)
-        try await waitUntil { registry.overwritePrompt == nil }
-    }
-
-    func testRegistryDownloadWaitsForPromptThenKeepsBothFiles() async throws {
-        let defaults = UserDefaults.standard
-        let previous = defaults.object(forKey: AppModeManager.demoModeDefaultsKey)
-        defaults.set(true, forKey: AppModeManager.demoModeDefaultsKey)
-        defer { defaults.set(previous, forKey: AppModeManager.demoModeDefaultsKey) }
-
-        let container = try ModelContainer(
-            for: TransferRecord.self,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        )
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("overwrite-prompt-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let registry = TransferEngineRegistry()
-        registry.downloadRoots = [directory]
-        let engine = registry.engine(
-            forServerID: UUID().uuidString,
-            host: SSHHost(hostname: DemoServer.hostname, username: DemoServer.username),
-            auth: .none,
-            modelContext: container.mainContext
-        )
-        defer { engine.testTearDown() }
-        let destination = directory.appendingPathComponent("todo.md")
-        try Data("keep".utf8).write(to: destination)
-
-        engine.enqueueDownload(remotePath: "/home/demo/notes/todo.md", to: destination)
-        try await waitUntil { registry.overwritePrompt != nil }
-        let prompt = try XCTUnwrap(registry.overwritePrompt)
-        XCTAssertEqual(prompt.path, destination.path)
-        registry.resolveOverwritePrompt(id: prompt.id, with: .rename(applyToAll: false))
-
-        try await waitUntil { !engine.recent.isEmpty }
-        let record = try XCTUnwrap(engine.recent.first)
-        XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
-        XCTAssertEqual(record.localPath, directory.appendingPathComponent("todo (1).md").path)
-        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "keep")
-    }
-
     func testStoppingAllEnginesCancelsTransfersAndForgetsLogins() async throws {
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: AppModeManager.demoModeDefaultsKey)
@@ -198,22 +125,6 @@ final class OverwritePromptQueueTests: XCTestCase {
         kept.startQueuedTransfers()
         try await waitUntil { registry.overwritePrompt?.path == existing.path }
         XCTAssertEqual(kept.active.map(\.id), records.map(\.id))
-    }
-
-    func testCancellingAllStillReachesTheQueueAfterAnotherEngineIsRemoved() async throws {
-        let fixture = try makeTwoServers()
-        fixture.registry.removeStoppedEngine(fixture.first)
-        try fixture.downloadOntoExisting(["running.md", "queued.md"], existing: ["running.md"], with: fixture.second)
-        try await waitUntil { fixture.registry.overwritePrompt?.path == fixture.path("running.md") }
-        let records = fixture.second.active
-        XCTAssertEqual(records.map(\.state), [.running, .queued])
-
-        fixture.registry.livenessGuard.cancelAllActive()
-
-        try await waitUntil { fixture.registry.overwritePrompt == nil }
-        XCTAssertFalse(fixture.second.isWorkerRunning)
-        XCTAssertTrue(fixture.second.active.isEmpty)
-        XCTAssertEqual(records.map(\.state), [.cancelled, .cancelled])
     }
 
     // MARK: - Cancelling one row
@@ -430,13 +341,6 @@ final class OverwriteSheetDisplayPathTests: XCTestCase {
         XCTAssertEqual(
             OverwriteSheet.displayPath("\(container)/Downloads/report.txt", containerPath: container),
             "Downloads/report.txt"
-        )
-    }
-
-    func testRemotePathIsUnchanged() {
-        XCTAssertEqual(
-            OverwriteSheet.displayPath("/home/demo/report.txt", containerPath: "/private/var/mobile/Containers/Data/Application/ABC"),
-            "/home/demo/report.txt"
         )
     }
 

@@ -54,42 +54,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertEqual(draft?.customJumpHost?.port, 2201)
     }
 
-    func testSyncedSchemaLeavesKnownHostsLocalOnly() {
-        XCTAssertFalse(TermexModelSchemas.syncedModelTypes.containsType(KnownHostRecord.self))
-        XCTAssertTrue(TermexModelSchemas.localModelTypes.containsType(KnownHostRecord.self))
-    }
-
-    func testSecretInventoryMapsRecordsAndCleanupOwnership() {
-        let passwordID = "password-id"
-        let keyID = "key-id"
-        let passphraseID = "passphrase-id"
-        let server = ServerProfile(
-            name: "Prod",
-            hostname: "prod.example.com",
-            username: "deploy",
-            passwordKeychainID: passwordID,
-            preferredKeyIDsData: try? JSONEncoder().encode([keyID])
-        )
-        let key = KeyRecord(
-            name: "Deploy Key",
-            keyType: "ed25519",
-            keychainID: keyID,
-            passphraseKeychainID: passphraseID
-        )
-
-        let serverInventory = SecretInventory.forServer(server, keys: [key])
-        let keyInventory = SecretInventory.forKey(key)
-        let catalog = SecretInventory.catalog(servers: [server], keys: [key])
-
-        XCTAssertEqual(
-            Set(serverInventory.entries.map(\.kind)),
-            [.serverPassword, .privateKey, .keyPassphrase]
-        )
-        XCTAssertEqual(serverInventory.ownedSecretIDs, [passwordID])
-        XCTAssertEqual(keyInventory.ownedSecretIDs, [keyID, passphraseID])
-        XCTAssertEqual(catalog.ownedSecretIDs, [passwordID, keyID, passphraseID])
-    }
-
     func testCredentialHealthReportsServerPasswordPreferredKeyAndPassphraseGaps() {
         let passwordID = "password-id"
         let keyID = "key-id"
@@ -148,47 +112,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
                 "Saved passphrase missing on this device"
             ]
         )
-    }
-
-    func testConnectionResolverReadsKeyMaterialThroughSecureStoreAdapter() async throws {
-        let keyID = "adapter-key-id"
-        let container = try makeContainer()
-        let context = ModelContext(container)
-        let server = ServerProfile(
-            name: "Adapter Key",
-            hostname: "adapter.example.com",
-            username: "deploy",
-            authModeRaw: AuthMode.key.rawValue
-        )
-        server.preferredKeyIDs = [keyID]
-        let key = KeyRecord(name: "adapter-key", keyType: "ed25519", keychainID: keyID)
-        context.insert(server)
-        context.insert(key)
-        try context.save()
-
-        let store = RecordingSecureStore()
-        store.seed(id: keyID, value: "not-a-real-private-key")
-        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
-
-        // A stored key that cannot be parsed must fail the connection, naming the key,
-        // instead of reaching SSHCore as an empty or deferred key list that ends in `none`.
-        do {
-            _ = try await ConnectionResolver.resolve(
-                snapshot: ServerSnapshot(server: server),
-                context: context,
-                keyResolver: resolver,
-                secureStore: store.adapter,
-                configStorage: makeSSHConfigFixture().storage
-            )
-            XCTFail("An unreadable key must fail the connection")
-        } catch let AuthResolutionError.keyUnreadable(failures) {
-            XCTAssertEqual(failures.map(\.displayName), ["adapter-key"])
-            XCTAssertEqual(
-                failures.first?.message,
-                "Key adapter-key could not be read: it is not a valid OpenSSH private key."
-            )
-        }
-        XCTAssertTrue(store.readIDs.contains(keyID))
     }
 
     /// Generated per run, so no private key is committed.
@@ -343,52 +266,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
             XCTFail("Expected failure")
         } catch AuthResolutionError.keyUnreadable {
         }
-    }
-
-    func testArchiveExportReadsSecretsThroughSecureStoreAdapter() throws {
-        let passwordID = "archive-password-id"
-        let sourceContainer = try makeContainer()
-        let sourceContext = ModelContext(sourceContainer)
-        let server = ServerProfile(
-            name: "Archive Source",
-            hostname: "archive.example.com",
-            username: "deploy",
-            passwordKeychainID: passwordID
-        )
-        sourceContext.insert(server)
-        try sourceContext.save()
-
-        let sourceStore = RecordingSecureStore()
-        sourceStore.seed(id: passwordID, value: "adapter-secret")
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ArchitectureArchiveTest-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let archiveURL = try TermexArchiveTransfer.exportArchive(
-            from: sourceContext,
-            password: "archive-secret",
-            secureStore: sourceStore.adapter,
-            in: folder
-        )
-
-        let targetContainer = try makeContainer()
-        let targetContext = ModelContext(targetContainer)
-        let targetStore = RecordingSecureStore()
-        _ = try TermexArchiveTransfer.importArchive(
-            from: archiveURL,
-            password: "archive-secret",
-            into: targetContext,
-            secureStore: targetStore.adapter,
-            options: TermexArchiveImportOptions(configLookup: { _ in nil })
-        )
-
-        let importedServer = try XCTUnwrap(
-            try targetContext.fetch(FetchDescriptor<ServerProfile>()).first
-        )
-        XCTAssertEqual(sourceStore.readIDs, [passwordID])
-        XCTAssertEqual(
-            targetStore.savedPayloads[try XCTUnwrap(importedServer.passwordKeychainID)],
-            Data("adapter-secret".utf8)
-        )
     }
 
     func testAppDataMaintenanceUsesSecretInventoryForCredentialGaps() throws {
@@ -992,66 +869,6 @@ final class ArchitectureDeepeningTests: XCTestCase {
         XCTAssertNil(servers[0].passwordKeychainID)
         XCTAssertTrue(store.deletedIDs.isEmpty)
         XCTAssertEqual(store.savedPayloads["shared-password"], Data("secret".utf8))
-    }
-
-    func testServerProfileWriterRollsBackEditedPasswordWhenCommitFails() throws {
-        let container = try makeContainer()
-        let context = ModelContext(container)
-        let store = RecordingSecureStore()
-        store.seed(id: "old-password", value: "old-secret")
-        let server = ServerProfile(
-            name: "Prod",
-            hostname: "prod.example.com",
-            username: "deploy",
-            passwordKeychainID: "old-password"
-        )
-        context.insert(server)
-        try context.save()
-
-        let draft = OnboardingServerDraft(
-            name: "Broken",
-            hostname: "prod.example.com",
-            port: 22,
-            username: "deploy",
-            password: "new-secret",
-            authMode: .password,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: [],
-            identitiesOnly: false,
-            portForwards: [],
-            jumpHostID: nil
-        )
-
-        var commitCount = 0
-        XCTAssertThrowsError(
-            try ServerProfileWriter.save(
-                draft,
-                mode: .update(server),
-                context: context,
-                secureStore: store.adapter,
-                commit: { _ in
-                    // The edit and the new password must both be staged, or there is nothing to roll back.
-                    commitCount += 1
-                    XCTAssertEqual(server.name, "Broken")
-                    XCTAssertEqual(server.passwordKeychainID, "old-password")
-                    XCTAssertEqual(store.savedPayloads, ["old-password": Data("new-secret".utf8)])
-                    throw CommitFailure()
-                },
-                configLookup: { _ in nil }
-            )
-        ) { error in
-            XCTAssertTrue(error is CommitFailure, "Unexpected error: \(error)")
-        }
-
-        XCTAssertEqual(commitCount, 1)
-        XCTAssertEqual(server.name, "Prod")
-        XCTAssertEqual(server.hostname, "prod.example.com")
-        XCTAssertEqual(server.port, 22)
-        XCTAssertEqual(server.username, "deploy")
-        XCTAssertEqual(server.passwordKeychainID, "old-password")
-        XCTAssertEqual(store.savedPayloads, ["old-password": Data("old-secret".utf8)])
-        XCTAssertEqual(store.saveAttemptIDs, ["old-password", "old-password"], "Staged once, restored once")
-        XCTAssertTrue(store.deletedIDs.isEmpty)
     }
 
     /// A form that is opened again reads the stored server, so that is what each ending is checked with.

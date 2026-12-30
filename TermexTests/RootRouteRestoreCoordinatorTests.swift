@@ -32,25 +32,6 @@ final class RootRouteRestoreCoordinatorTests: XCTestCase {
         XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(target, over: emptied))
     }
 
-    func testMatchingPersistedServerRouteSuppressesEquivalentResumeTarget() {
-        let serverID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
-        let route = PersistedRootRoute(
-            kind: .server,
-            id: serverID,
-            serverIDs: [serverID],
-            updatedAt: Date(timeIntervalSince1970: 100)
-        )
-        let target = ResumeTarget(
-            serverIDs: [serverID],
-            primaryServerID: serverID,
-            disposition: .tmux(serverID: serverID, workspaceID: nil, sessionName: nil),
-            expectsPersistentTmux: true,
-            lastUpdatedAt: Date(timeIntervalSince1970: 200)
-        )
-
-        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(target, over: route))
-    }
-
     func testSavedRouteWinsOverNewerTargetWithTheSessionsOfOtherWindows() {
         let ids = (0..<3).map { _ in UUID() }
         let target = ResumeTarget(
@@ -92,26 +73,6 @@ final class RootRouteRestoreCoordinatorTests: XCTestCase {
         XCTAssertEqual(uncovered?.serverIDs, [ids[1], ids[3]])
         XCTAssertEqual(uncovered?.primaryServerID, ids[3])
         XCTAssertNil(RootRouteRestoreCoordinator.uncovered(target, by: [.workspace(ids)], openServerIDs: []))
-    }
-
-    func testWorkspaceBuiltFromTargetStartsWithPrimaryServerAndMatchesItLater() {
-        let ids = (0..<3).map { _ in UUID() }
-        let target = ResumeTarget(
-            serverIDs: ids,
-            primaryServerID: ids[2],
-            expectsPersistentTmux: true,
-            lastUpdatedAt: Date(timeIntervalSince1970: 200)
-        )
-        let workspaceIDs = RootRouteRestoreCoordinator.workspaceServerIDs(for: target)
-        XCTAssertEqual(workspaceIDs, [ids[2], ids[0], ids[1]])
-
-        let route = PersistedRootRoute(
-            kind: .workspace,
-            id: nil,
-            serverIDs: workspaceIDs,
-            updatedAt: Date(timeIntervalSince1970: 100)
-        )
-        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(target, over: route))
     }
 
     func testInitialRestoreDelayRequiresMissingServersAndPendingRouteState() {

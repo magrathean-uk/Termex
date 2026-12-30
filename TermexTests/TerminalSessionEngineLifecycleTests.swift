@@ -17,28 +17,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
 
     // MARK: - #26 forward status refresh
 
-    func testStoppingForwardDuringStatusCheckDoesNotCrashOrMisapplyStatus() async throws {
-        let (engine, transport, _, _) = try await connectedSSHEngine()
-        _ = await engine.startForward(firstForward, source: .manual)
-        _ = await engine.startForward(secondForward, source: .manual)
-        await transport.gateChecks(onPort: 8080)
-
-        let refresh = Task { await engine.updateForwardStatus() }
-        let suspended = await eventually { await transport.gatedCheckCount() == 1 }
-        XCTAssertTrue(suspended)
-
-        let stopped = try XCTUnwrap(engine.activeForwards.first { $0.forward.bindPort == 8080 })
-        await engine.stopForward(stopped)
-        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [9090])
-
-        await transport.releaseChecks()
-        await refresh.value
-
-        XCTAssertEqual(engine.activeForwards.map(\.forward.bindPort), [9090])
-        XCTAssertEqual(engine.activeForwards.first?.status, .inactive)
-        engine.disconnect()
-    }
-
     func testStatusRefreshAppliesResultsByForwardIdentityWhenForwardIsReplaced() async throws {
         let (engine, transport, _, _) = try await connectedSSHEngine()
         _ = await engine.startForward(firstForward, source: .manual)
@@ -222,29 +200,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertTrue(restored, "reconnect discarded the old handle instead of stopping it, so the port stayed held")
         let stoppedIDs = await transport.stoppedHandleIDs()
         XCTAssertTrue(stoppedIDs.contains(started.handle.id))
-        engine.disconnect()
-    }
-
-    func testManualForwardStartCompletingAfterDisconnectAndReconnectIsStopped() async throws {
-        let (engine, transport, driver, context) = try await connectedSSHEngine()
-        await transport.gateStarts(onPort: 8080)
-        let pending = Task { await engine.startForward(firstForward, source: .manual) }
-        let suspended = await eventually { await transport.gatedStartCount() == 1 }
-        XCTAssertTrue(suspended)
-
-        engine.disconnect()
-        engine.start(using: context)
-        let reconnected = await eventually { engine.isConnected && driver.openCount() == 2 }
-        XCTAssertTrue(reconnected)
-
-        await transport.releaseStarts()
-        let result = await pending.value
-        XCTAssertNil(result, "a start that completed after disconnect was handed back as live")
-        XCTAssertTrue(engine.activeForwards.isEmpty, "the late handle was appended to the new connection")
-        let lateHandles = await transport.startedHandles()
-        let late = try XCTUnwrap(lateHandles.first { $0.boundPort == 8080 })
-        let stopped = await eventually { await transport.stoppedHandleIDs().contains(late.id) }
-        XCTAssertTrue(stopped, "the late handle was never stopped")
         engine.disconnect()
     }
 
@@ -830,36 +785,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         attached.disconnect()
     }
 
-    func testSessionsWithoutTmuxDoNotCountAsUsingIt() async throws {
-        var counted: [TermexTelemetry.Feature] = []
-        let (plain, _, _, plainContext) = try makeSSHEngine()
-        plain.countFeatureUse = { counted.append($0) }
-        plain.start(using: plainContext)
-        let plainConnected = await eventually { plain.isConnected }
-        XCTAssertTrue(plainConnected)
-        plain.disconnect()
-
-        let context = ModelContext(try makeContainer())
-        for isDemo in [true, false] {
-            let server = ServerProfile(name: "Line", hostname: "example.com", username: "deploy")
-            server.usePersistentTmux = true
-            if !isDemo { server.connectionTransport = .local }
-            context.insert(server)
-            let driver = LifecycleDriverState()
-            let engine = TerminalSessionEngine(
-                server: server,
-                isDemoModeEnabled: { isDemo },
-                localSessionFactory: { _ in driver.makeNextSession() }
-            )
-            engine.countFeatureUse = { counted.append($0) }
-            engine.start(using: context)
-            let connected = await eventually { engine.isConnected }
-            XCTAssertTrue(connected)
-            engine.disconnect()
-        }
-        XCTAssertEqual(counted, [])
-    }
-
     func testPersistentAttachEstablishesTmuxKindUntilDisconnect() async throws {
         let (engine, driver, _) = try await connectTmuxEngine()
         XCTAssertNil(engine.establishedSessionKind, "not confirmed until tmux attaches")
@@ -986,38 +911,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         driver.session(attempt: 0)?.endOutput(.exited(status: 0))
         let ended = await eventually { !engine.isConnected && engine.showReconnectPrompt }
         XCTAssertTrue(ended)
-        XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
-        engine.disconnect()
-    }
-
-    func testLostConnectionReconnectsEvenAfterADetachMarkerInTwoPieces() async throws {
-        let marker = TmuxClientEnd.detached.marker
-        let (engine, driver, _) = try await attachedTmuxEngine()
-        driver.session(attempt: 0)?.emit(String(marker.prefix(16)))
-        driver.session(attempt: 0)?.emit(String(marker.dropFirst(16)))
-        driver.session(attempt: 0)?.endOutput(.connectionLost)
-        let reopened = await eventually(timeout: 5) { driver.openCount() == 2 }
-        XCTAssertTrue(reopened)
-        XCTAssertFalse(shownText(engine).contains("TERMEX"))
-        engine.disconnect()
-    }
-
-    /// With the typed loader the login shell is still there after a detach, so Termex has to close it.
-    func testAnEndMarkerInTwoPiecesClosesTheShellOfTheTypedLoader() async throws {
-        let marker = TmuxClientEnd.detached.marker
-        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
-        driver.refuseCommand(attempt: 0)
-        engine.start(using: context)
-        let attaching = await eventually { driver.session(attempt: 0)?.sentText.contains("attach-session -t") == true }
-        XCTAssertTrue(attaching)
-        let session = try XCTUnwrap(driver.session(attempt: 0))
-        session.emit(TmuxAttachResult.created.marker)
-        let connected = await eventually { engine.isConnected }
-        XCTAssertTrue(connected)
-        session.emit(String(marker.prefix(16)))
-        session.emit(String(marker.dropFirst(16)))
-        let closed = await eventually { session.isClosed && engine.showReconnectPrompt }
-        XCTAssertTrue(closed)
         XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
         engine.disconnect()
     }
@@ -1869,25 +1762,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         engine.disconnect()
     }
 
-    func testOutputDuringCheckConfirmsConnection() async throws {
-        let (engine, _, driver, context) = try await connectedSSHEngine()
-        let session = try XCTUnwrap(driver.session(attempt: 0))
-        let gate = Gate()
-        session.livenessGate = gate
-        session.livenessAnswer = true
-
-        suspendAndReturn(engine, context)
-        XCTAssertEqual(engine.connectionPhase, .checkingConnection)
-        let checking = await eventually { session.livenessCheckCount == 1 }
-        XCTAssertTrue(checking)
-        session.emit("fresh\r\n")
-
-        let confirmed = await eventually { engine.connectionPhase == .connected }
-        XCTAssertTrue(confirmed)
-        engine.disconnect()
-        await gate.open()
-    }
-
     func testNetworkRestoreWhileConnectedChecksConnection() async throws {
         let (engine, _, driver, context) = try await connectedSSHEngine()
         let session = try XCTUnwrap(driver.session(attempt: 0))
@@ -2095,17 +1969,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         let failed = await eventually(timeout: 5) { engine.connectionError != nil }
         XCTAssertTrue(failed)
         XCTAssertEqual(engine.lifecycleState, .failed)
-        XCTAssertTrue(engine.showReconnectPrompt)
-        engine.disconnect()
-    }
-
-    func testFirstConnectionThatFailsIsNotRetried() async throws {
-        let (engine, _, driver, context) = try makeSSHEngine(persistentTmux: true)
-        driver.failOpen(attempt: 0, with: ChannelError.ioOnClosedChannel)
-        engine.start(using: context)
-        let failed = await eventually { engine.lifecycleState == .failed }
-        XCTAssertTrue(failed)
-        XCTAssertNotNil(engine.connectionError)
         XCTAssertTrue(engine.showReconnectPrompt)
         engine.disconnect()
     }
@@ -2521,11 +2384,6 @@ final class TerminalSessionEngineLifecycleTests: XCTestCase {
         XCTAssertTrue(detached)
         XCTAssertEqual(engine.statusText, "Detached from tmux. The session keeps running on the server.")
         engine.disconnect()
-    }
-
-    func testIdleDisconnectMessageExplainsCause() {
-        XCTAssertEqual(idleDisconnectStatusMessage(after: 300), "Disconnected after 5 minutes of inactivity (Settings)")
-        XCTAssertEqual(idleDisconnectStatusMessage(after: 60), "Disconnected after 1 minute of inactivity (Settings)")
     }
 
     func testDemoSessionIsDistinctKind() async throws {

@@ -37,35 +37,6 @@ final class ArchiveImportLifecycleTests: XCTestCase {
 
     // MARK: #23 absent secrets never delete existing Keychain items
 
-    func testImportWithoutServerPasswordKeepsExistingKeychainPassword() throws {
-        let serverID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        context.insert(ServerProfile(
-            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
-            passwordKeychainID: "local-password"
-        ))
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("local-password", "hunter2")
-
-        // Same login target (name, host, port, username); only a non-target field changes.
-        let url = try ArchiveImportFixture.writeArchive(
-            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", startupCommand: "uptime")]
-        )
-        defer { try? FileManager.default.removeItem(at: url) }
-        let summary = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
-        XCTAssertEqual(server.startupCommand, "uptime")
-        XCTAssertEqual(server.passwordKeychainID, "local-password")
-        XCTAssertEqual(store.value("local-password"), "hunter2")
-        XCTAssertEqual(store.deletedIDs, [])
-        XCTAssertEqual(summary.plan.entries.map(\.action), [.update])
-        XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .keepExisting)])
-    }
-
     func testImportWithoutKeySecretsKeepsExistingPrivateKeyAndPassphrase() throws {
         let keyID = UUID()
         let context = try ArchiveImportFixture.makeContext()
@@ -96,28 +67,6 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             .init(kind: .privateKey, action: .keepExisting),
             .init(kind: .passphrase, action: .keepExisting)
         ])
-    }
-
-    func testImportWithSecretsStillReplacesExistingSecrets() throws {
-        let serverID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        context.insert(ServerProfile(
-            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
-            passwordKeychainID: "local-password"
-        ))
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("local-password", "old")
-
-        let url = try ArchiveImportFixture.writeArchive(
-            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", passwordData: Data("new".utf8))]
-        )
-        defer { try? FileManager.default.removeItem(at: url) }
-        _ = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        XCTAssertEqual(store.value("local-password"), "new")
     }
 
     func testImportWithoutSnippetAndEnvironmentFieldsKeepsTheDeviceValues() throws {

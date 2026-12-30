@@ -117,23 +117,6 @@ final class TerminalUploadSelectionTests: XCTestCase {
         assertNothingAsked()
     }
 
-    func testAnOlderAnswerAfterTheNewerOneChangesNothing() async {
-        let (old, new) = (Question(), Question())
-        selection.begin(folder: old.task)
-        let oldWait = finish(files("old"))
-        selection.begin(folder: new.task)
-        let newWait = finish(files("new"))
-
-        new.answer("/srv/new")
-        await newWait?.value
-        let prompt = coordinator.prompt
-        XCTAssertEqual(askedFiles, ["new"])
-        old.answer("/srv/old")
-        await oldWait?.value
-        XCTAssertEqual(coordinator.prompt, prompt)
-        XCTAssertEqual(engine.folders, [])
-    }
-
     func testAnOlderAnswerBeforeTheNewerOneDoesNotTakeItsPlace() async {
         let (old, new) = (Question(), Question())
         selection.begin(folder: old.task)

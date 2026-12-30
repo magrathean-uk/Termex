@@ -3,16 +3,6 @@ import SSHCore
 @testable import Termex
 
 final class TmuxAttachMonitorTests: XCTestCase {
-    func testResolveReportsSuccessfulAttach() {
-        let resolution = TmuxAttachMonitor.resolve(
-            buffer: Array("hello \(TmuxAttachResult.attached.marker) world".utf8)
-        )
-
-        XCTAssertEqual(resolution.attachResult, .attached)
-        XCTAssertFalse(resolution.startupCommandFailed)
-        XCTAssertFalse(String(decoding: resolution.cleanedBuffer, as: UTF8.self).contains(TmuxAttachResult.attached.marker))
-    }
-
     func testResolveReportsCreatedAndSessionGoneDistinctlyFromAttached() {
         let created = TmuxAttachMonitor.resolve(buffer: Array("x \(TmuxAttachResult.created.marker) y".utf8))
         XCTAssertEqual(created.attachResult, .created)

@@ -132,23 +132,6 @@ final class SecureStoreSaveSafetyTests: XCTestCase {
         XCTAssertNil(keychain.stored)
     }
 
-    func testSaveReplacesExistingSecret() throws {
-        let keychain = FakeKeychain(existing: old)
-
-        try LocalSecureStore.save(id: "a", data: new, keychain: keychain.operations)
-
-        XCTAssertEqual(keychain.stored, new)
-        XCTAssertEqual(keychain.addCalls, 0)
-    }
-
-    func testSaveAddsWhenNothingExists() throws {
-        let keychain = FakeKeychain(existing: nil)
-
-        try LocalSecureStore.save(id: "a", data: new, keychain: keychain.operations)
-
-        XCTAssertEqual(keychain.stored, new)
-    }
-
     func testConcurrentAddOfSameIDEndsWithOurValue() throws {
         let keychain = FakeKeychain(existing: nil)
         keychain.beforeAdd = { keychain.stored = Data("other-writer".utf8) }

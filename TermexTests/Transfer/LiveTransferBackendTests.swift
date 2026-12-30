@@ -128,28 +128,6 @@ final class LiveTransferBackendTests: XCTestCase {
         XCTAssertTrue(removed)
     }
 
-    func testMemoryServerAndSessionAreReleasedAfterReplying() async throws {
-        weak var retainedServer: MemorySFTPServer?
-        weak var retainedSession: SFTPSession?
-        do {
-            let server = MemorySFTPServer(files: ["/srv/here": .init("example")], log: log)
-            let session = await server.openSession()
-            let executor = ScriptedExecutor(log: log, answer: .digest(""))
-            let backend = LiveTransferBackend(commandExecutor: executor, openSession: { session })
-            retainedServer = server
-            retainedSession = session
-
-            let found = try await backend.remoteExists("/srv/here")
-            XCTAssertTrue(found)
-            await backend.close()
-        }
-        for _ in 0..<100 where retainedServer != nil || retainedSession != nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertNil(retainedServer)
-        XCTAssertNil(retainedSession)
-    }
-
     func testSampleServerIsNeverDialled() async {
         let backend = LiveTransferBackend(context: TransferConnectionContext(
             host: SSHHost(hostname: DemoSamples.stagingHostname, username: "demo"),

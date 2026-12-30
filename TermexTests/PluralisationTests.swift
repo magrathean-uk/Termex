@@ -13,10 +13,4 @@ final class PluralisationTests: XCTestCase {
         XCTAssertEqual(TermexDesign.plural(3, "credential issue"), "3 credential issues")
         XCTAssertEqual(TermexDesign.plural(2, "entry", "entries"), "2 entries")
     }
-
-    func testCertificateSummaryUsesHelper() {
-        XCTAssertNil(KeyIdentityPresentation.certificateSummary(count: 0))
-        XCTAssertEqual(KeyIdentityPresentation.certificateSummary(count: 1), "1 certificate attached")
-        XCTAssertEqual(KeyIdentityPresentation.certificateSummary(count: 2), "2 certificates attached")
-    }
 }

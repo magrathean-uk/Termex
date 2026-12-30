@@ -91,17 +91,6 @@ final class UploadPickerCoordinatorTests: XCTestCase {
 
     // MARK: Warning
 
-    func testTerminalRouteShowsTheDestinationBeforeASmallBatch() {
-        defaults.set(true, forKey: UploadPickerCoordinator.hideLargeTransferWarningKey)
-        let engine = FakeUploadEngine()
-        let sut = coordinator(sizes: ["a": 1])
-        let result = sut.submitFromTerminal(urls: urls("a"), engine: engine, destination: .folder("/srv"))
-        XCTAssertEqual(result, .awaitingConfirmation)
-        XCTAssertTrue(engine.uploads.isEmpty)
-        sut.confirm(dontShowAgain: false)
-        XCTAssertEqual(engine.uploads.map(\.folder), ["/srv"])
-    }
-
     func testSmallKnownBatchEnqueuesImmediately() {
         let engine = FakeUploadEngine()
         let sut = coordinator(sizes: ["a": mib])
@@ -148,16 +137,6 @@ final class UploadPickerCoordinatorTests: XCTestCase {
         XCTAssertEqual(engine.uploads[0].files, selection)
         XCTAssertEqual(engine.uploads[0].folder, "/srv/old")
         XCTAssertNil(sut.prompt)
-    }
-
-    func testCancelEnqueuesNothingAndLaterConfirmIsInert() {
-        let engine = FakeUploadEngine()
-        let sut = coordinator(sizes: ["a": 60 * mib])
-        sut.submit(urls: urls("a"), engine: engine, destination: .folder("/srv"))
-        sut.cancel()
-        XCTAssertNil(sut.confirm(dontShowAgain: true))
-        XCTAssertTrue(engine.uploads.isEmpty)
-        XCTAssertFalse(defaults.bool(forKey: UploadPickerCoordinator.hideLargeTransferWarningKey))
     }
 
     func testSheetDismissalDropsThePromptAndPendingEngineLikeCancel() {

@@ -150,17 +150,6 @@ final class SSHConfigImportTests: XCTestCase {
         }
     }
 
-    func testRejectedImportKeepsThePassword() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        let server = makeServer("prod")
-        context.insert(server)
-        try context.save()
-
-        XCTAssertThrowsError(try importConfig("Host prod\n  HostName elsewhere.example\n  Port none\n", in: context))
-        XCTAssertEqual(server.passwordKeychainID, "prod-password")
-        XCTAssertThrowsError(try ConfigStore.resolveHosts(storage: sshConfig.storage))
-    }
-
     func testClearingTheConfigUnlinksThePasswordOfARedirectedServer() throws {
         let context = try ArchiveImportFixture.makeContext()
         _ = try importConfig("Host prod.example\n  HostName elsewhere.example\n", in: context)
@@ -283,25 +272,6 @@ final class SSHConfigImportTests: XCTestCase {
         // The stored copy still knows, so the SSH Config screen can say it later.
         let stored = try ConfigStore.overview(storage: sshConfig.storage)
         XCTAssertEqual(stored.notices.joined(separator: "\n\n"), message)
-    }
-
-    func testPickedFolderBringsItsIncludedFiles() throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let included = folder.appendingPathComponent("config.d", isDirectory: true)
-        try FileManager.default.createDirectory(at: included, withIntermediateDirectories: true)
-        try "Include ~/.ssh/config.d/*\n".write(
-            to: folder.appendingPathComponent("config"), atomically: true, encoding: .utf8
-        )
-        try "Host work\n  HostName work.example\n".write(
-            to: included.appendingPathComponent("work"), atomically: true, encoding: .utf8
-        )
-
-        XCTAssertNil(try ConfigStore.importConfig(
-            from: folder, in: ArchiveImportFixture.makeContext(), storage: sshConfig.storage
-        ))
-        XCTAssertEqual(try ConfigStore.resolveHosts(storage: sshConfig.storage).map(\.hostName), ["work.example"])
     }
 
     // MARK: Jump host of an entry

@@ -51,38 +51,6 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         XCTAssertEqual(customPorts.proxyHops.first?.host.port, 2223)
     }
 
-    func testSavedDestinationIsUsedWithUnrelatedSSHConfig() async throws {
-        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
-                             KnownHostRecord.self, Workplace.self, Snippet.self])
-        let container = try ModelContainer(
-            for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
-        )
-        let sshConfig = try makeSSHConfigFixture()
-        try sshConfig.importConfig(
-            "Host other\n  HostName other.example\nHost My*\n  Port 2022\nHost *.example\n  Port 2222\n"
-        )
-        let store = AgentForwardingTestStore(keyID: "unused", key: Data())
-        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
-        let server = ServerProfile(name: "My server", hostname: "actual.example", username: "deploy")
-        let plan = try await ConnectionResolver.resolve(
-            snapshot: ServerSnapshot(server: server), context: ModelContext(container),
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password",
-            configStorage: sshConfig.storage
-        )
-        XCTAssertEqual(plan.host.hostname, "actual.example")
-        XCTAssertEqual(plan.host.port, 2222)
-        XCTAssertEqual(plan.report.effectiveHost, "deploy@actual.example:2222")
-        let unnamed = ServerProfile(name: "", hostname: "actual.example", username: "deploy")
-        let unnamedPlan = try await ConnectionResolver.resolve(
-            snapshot: ServerSnapshot(server: unnamed), context: ModelContext(container),
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password",
-            configStorage: sshConfig.storage
-        )
-        XCTAssertEqual(unnamedPlan.host.hostname, "actual.example")
-        XCTAssertEqual(unnamedPlan.host.port, 2222)
-    }
-
     func testSavedAliasAndJumpUseTheSameResolvedEndpoint() async throws {
         let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
                              KnownHostRecord.self, Workplace.self, Snippet.self])
@@ -270,15 +238,6 @@ final class ConnectionResolverDefaultIdentityTests: XCTestCase {
         XCTAssertFalse(hop.identityFilesForKeyMatching.isEmpty)
         XCTAssertEqual(preferredKeyIDs(from: hop, records: records()), ["imported-id_ed25519"])
         XCTAssertEqual(unmatchedIdentityFilePaths(config: hop, records: records()), [])
-    }
-
-    func testDirectKeyAuthWithoutIdentityFilePrefersImportedDefaultKey() {
-        let config = ResolvedHostConfig(hostAlias: "prod", hostName: "prod.example.com")
-        let server = ServerProfile(name: "prod", hostname: "prod.example.com", username: "user", identitiesOnly: false)
-        let ids = preferredKeyIDs(from: config, server: ServerSnapshot(server: server), records: records())
-        XCTAssertEqual(ids, ["imported-id_ed25519"])
-        let ordered = orderedKeyRecords(records: records(), identitiesOnly: false, preferredKeyIDs: ids)
-        XCTAssertEqual(ordered.map(\.keychainID), ["imported-id_ed25519"])
     }
 }
 

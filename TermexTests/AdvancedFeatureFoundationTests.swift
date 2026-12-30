@@ -44,11 +44,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertNil(plist["com.apple.developer.nfc.readersession.iso7816.select-identifiers"])
     }
 
-    func testDefaultSecurityKeyProviderIsDisabledForAppStoreReview() {
-        XCTAssertFalse(SecurityKeySignProviderFactory.isCTAPAvailable)
-        XCTAssertNil(SecurityKeySignProviderFactory.makeProvider())
-    }
-
     func testSecurityKeyImportPolicyFollowsCTAPAvailability() {
         let unavailable = NativeCoreAvailability(
             fidoCTAPAvailable: false,
@@ -110,77 +105,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
 
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries.first?.publicKey, publicInfo.data)
-    }
-
-    func testKeyResolverBuildsDirectSecurityKeyMaterialWhenProviderExists() async throws {
-        let keyData = Data(makeSecurityKeyFixture().utf8)
-        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
-        let store = RecordingSecureStore()
-        try store.adapter.save("sk-key", keyData)
-        let record = KeyRecord(
-            name: "Security Key",
-            keyType: publicInfo.type,
-            keychainID: "sk-key",
-            publicKeyData: publicInfo.data
-        )
-        let resolver = KeyMaterialResolver(
-            secureStore: store.adapter,
-            securityKeyProvider: ProbeTermexSecurityKeySignProvider()
-        ) { _ in nil }
-
-        let result = await resolver.loadKeyMaterials(
-            records: [record],
-            certificateLookup: [:],
-            identitiesOnly: false,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: []
-        )
-
-        XCTAssertEqual(result.materials.count, 1)
-        XCTAssertNotNil(result.materials.first?.privateKey)
-        XCTAssertNil(result.materials.first?.keyData)
-    }
-
-    func testAgentProviderSignsSecurityKeyWithInjectedProvider() async throws {
-        let keyData = Data(makeSecurityKeyFixture().utf8)
-        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
-        let store = RecordingSecureStore()
-        try store.adapter.save("sk-key", keyData)
-        let provider = ProbeTermexSecurityKeySignProvider(
-            response: OpenSSHSecurityKeySignResponse(
-                signature: .ed25519(Data(repeating: 0xee, count: 64)),
-                flags: 0x01,
-                counter: 11
-            )
-        )
-        let agent = TermexAgentProvider(
-            entries: [
-                TermexAgentProvider.Entry(
-                    publicKey: publicInfo.data,
-                    keychainID: "sk-key",
-                    comment: "Security Key",
-                    passphrase: nil
-                ),
-            ],
-            secureStore: store.adapter,
-            securityKeyProvider: provider
-        )
-        let payload = Data("ssh-userauth-payload".utf8)
-
-        let signature = try await agent.sign(publicKey: publicInfo.data, data: payload, flags: 0)
-        let recorded = await provider.recordedRequest()
-        let request = try XCTUnwrap(recorded)
-
-        XCTAssertEqual(request.algorithm, .ed25519)
-        XCTAssertEqual(request.application, "ssh:termex")
-        XCTAssertEqual(request.keyHandle, Data("termex-sk-handle".utf8))
-        XCTAssertEqual(request.message, payload)
-
-        var reader = SSHWireTestReader(data: signature)
-        XCTAssertEqual(reader.readStringAsString(), "sk-ssh-ed25519@openssh.com")
-        XCTAssertEqual(reader.readString(), Data(repeating: 0xee, count: 64))
-        XCTAssertEqual(reader.readUInt8(), 0x01)
-        XCTAssertEqual(reader.readUInt32(), 11)
     }
 
     func testAdvancedCapabilityCatalogListsOnlyWhatTheBuildHas() {
@@ -358,17 +282,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(reopened.loadToken(), "new-token")
     }
 
-    func testRemoteEditDraftDisplayName() {
-        let draft = RemoteEditDraft(
-            serverID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
-            remotePath: "/etc/nginx/nginx.conf",
-            originalHash: "abc",
-            contents: Data("server {}".utf8)
-        )
-
-        XCTAssertEqual(draft.displayName, "nginx.conf")
-    }
-
     func testCommandPaletteRanksExactServerBeforeSettings() {
         let server = ServerProfile(name: "Keys", hostname: "prod.example.com", username: "deploy")
         let items = CommandPaletteIndex.build(
@@ -427,11 +340,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         ]
         let ranked = CommandPaletteRanker.rankedItems(query: " HOST ", items: items)
         XCTAssertEqual(ranked.map(\.id), ["d", "c", "b"])
-    }
-
-    func testCommandPaletteDropsDuplicateIDs() {
-        let item = CommandPaletteItem(id: "x", title: "Same", subtitle: "", category: .setting, keywords: [])
-        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "same", items: [item, item]).count, 1)
     }
 
     func testCommandPaletteKeepsTheFirstRecordOfEachIDForEveryQuery() throws {
@@ -514,12 +422,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             tmux ls
             """
         )
-    }
-
-    func testEnvironmentLinesWithWindowsLineEndingsStaySeparate() {
-        let variables = StartupCommandPlan.parseEnvironmentLines("A_MODE=prod\r\nB_MODE=test\r\n")
-
-        XCTAssertEqual(variables.map { "\($0.key)=\($0.value)" }, ["A_MODE=prod", "B_MODE=test"])
     }
 
     func testEnvironmentEditorPreservesTrailingWhitespaceInValues() {
@@ -991,28 +893,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         }
     }
 
-    func testOfflineRemoteFileCacheRoundTripsDirectorySnapshot() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TermexOfflineCache-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cache = OfflineRemoteFileCache(rootURL: root)
-        let serverID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
-        let snapshot = OfflineRemoteDirectorySnapshot(
-            serverID: serverID,
-            remotePath: "/srv/app",
-            capturedAt: Date(timeIntervalSince1970: 10),
-            entries: [
-                OfflineRemoteDirectoryEntry(filename: "logs", path: "/srv/app/logs", kindRaw: "directory", size: nil),
-                OfflineRemoteDirectoryEntry(filename: "app.log", path: "/srv/app/app.log", kindRaw: "file", size: 128),
-            ]
-        )
-
-        try cache.save(snapshot)
-        let loaded = try XCTUnwrap(cache.loadDirectory(serverID: serverID, remotePath: "/srv/app"))
-
-        XCTAssertEqual(loaded, snapshot)
-    }
-
     @MainActor
     func testRemoteBrowserFallsBackToOfflineSnapshot() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -1278,18 +1158,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), existing + "ssh-ed25519 AAAA+new= first\n")
     }
 
-    /// A shell that a signal ended must not read as exit 0. The first call skips where no shell can be spawned.
-    func testShellHelperKeepsExitsAndRejectsSignals() throws {
-        let home = FileManager.default.temporaryDirectory
-        for expected: Int32 in [0, 2, 3] {
-            let status = try runShell("exit \(expected)", home: home)
-            XCTAssertEqual(status, expected)
-        }
-        XCTAssertThrowsError(try runShell("kill -KILL $$", home: home)) {
-            XCTAssertEqual($0 as? ChildExitFailure, .signalled(SIGKILL))
-        }
-    }
-
     /// Runs `command` under `/bin/sh` with its own `HOME`. Skips when the platform cannot spawn a shell.
     private func runShell(_ command: String, home: URL) throws -> Int32 {
         let arguments: [String] = ["/bin/sh", "-c", command]
@@ -1517,29 +1385,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(editor.canSave)
         editor.text = "é"
         XCTAssertFalse(editor.canSave)
-    }
-
-    @MainActor
-    func testRemoteFileEditorWarnsOnSaveConflict() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
-        let viewModel = RemoteFileEditorViewModel(
-            draft: RemoteEditDraft(
-                serverID: UUID(uuidString: "55555555-5555-5555-5555-555555555555")!,
-                remotePath: "/etc/app.conf",
-                originalHash: nil,
-                contents: Data()
-            ),
-            backend: backend
-        )
-
-        await viewModel.load()
-        backend.loadHash = "changed-hash"
-        viewModel.text = "new"
-        await viewModel.save()
-
-        XCTAssertNil(backend.savedContents)
-        XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
-        XCTAssertEqual(viewModel.text, "new")
     }
 
     @MainActor

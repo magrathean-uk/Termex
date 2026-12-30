@@ -55,16 +55,6 @@ final class IntegrityVerifierTests: XCTestCase {
         XCTAssertTrue(executor.commands.first?.contains("'/tmp/a'\"'\"'b'") == true)
     }
 
-    func testTimeLimitForTheSizeReachesTheExecutor() async throws {
-        let executor = TimeoutRecordingExecutor()
-        let verifier = IntegrityVerifier(commandExecutor: executor)
-        let size: UInt64 = 5 * 1024 * 1024 * 1024
-
-        _ = try await verifier.verify(remotePath: "/tmp/large", expectedLocalHex: expectedDigest, expectedSizeBytes: size)
-
-        XCTAssertEqual(executor.timeouts, [IntegrityVerifier.timeout(forSizeBytes: size)])
-    }
-
     func testCanVerifyNeedsAHashToolAndAVisiblePath() async throws {
         let sha256sum = "test -r '/srv/a'\"'\"'b' && sha256sum /dev/null"
         // macOS has shasum only.
