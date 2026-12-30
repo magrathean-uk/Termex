@@ -752,6 +752,18 @@ final class ServerDeletionTests: XCTestCase {
         }
     }
 
+    func testKeyOrPassphraseReferenceKeepsPasswordItem() throws {
+        for sharedPassphrase in [false, true] {
+            let (context, server, store, defaults, suite) = try makeFixture()
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let key = KeyRecord(name: "Key", keyType: "ed25519", keychainID: sharedPassphrase ? "other" : "server-secret", passphraseKeychainID: sharedPassphrase ? "server-secret" : nil)
+            context.insert(key)
+            try context.save()
+            XCTAssertTrue(try AppDataMaintenance.deleteServer(server.persistentModelID, in: ModelContext(context.container), secureStore: store.adapter, defaults: defaults, uploadStagingRoot: makeOwnedFolder()))
+            XCTAssertEqual(store.value("server-secret"), "password")
+        }
+    }
+
     func testRetryKeepsSecretAdoptedByAnotherServer() throws {
         let (context, server, store, defaults, suite) = try makeFixture()
         defer { defaults.removePersistentDomain(forName: suite) }

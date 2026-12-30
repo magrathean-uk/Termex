@@ -562,6 +562,19 @@ final class RuntimeReliabilityTests: XCTestCase {
         XCTAssertEqual(failed.actionTitle, "Dismiss")
     }
 
+    func testInactiveForwardDoesNotExposePreviewURL() {
+        let inactive = ForwardSession(
+            handle: SSHForwardHandle(id: UUID(), boundAddress: "127.0.0.1", boundPort: 8080),
+            forward: SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "127.0.0.1", targetPort: 3000),
+            source: .preview,
+            status: .inactive,
+            lastError: "Bind port 0 cannot be restored reliably after reconnect."
+        )
+
+        XCTAssertNil(ForwardWebPreviewPlanner.previewURL(for: inactive))
+        XCTAssertEqual(inactive.lastError, "Bind port 0 cannot be restored reliably after reconnect.")
+    }
+
     func testRetryForwardKeepsRemainingInactiveBanner() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
