@@ -47,6 +47,12 @@ struct HeldTextReveal {
     mutating func toggle(for status: ExtraKeyLineModeStatus) {
         lineID = shows(status) ? nil : status.heldLineID
     }
+
+    /// Ends the request when the app is no longer in front, so that a password is not in the picture that the
+    /// app switcher keeps. Coming back does not bring it back.
+    mutating func sceneChanged(to phase: ScenePhase) {
+        if phase != .active { lineID = nil }
+    }
 }
 
 /// Files target carried by the accessory row: transfer progress plus the file actions.
@@ -247,6 +253,7 @@ struct ExtraKeysView: View {
         .onDisappear { cancelRepeat() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { cancelRepeat() }
+            heldTextReveal.sceneChanged(to: phase)
         }
     }
 

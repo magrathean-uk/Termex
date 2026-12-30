@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import TerminalKit
 import XCTest
 @testable import Termex
@@ -163,6 +164,24 @@ final class TerminalInputSessionTests: XCTestCase {
             type("secret", input)
             XCTAssertNotNil(input.lineModeStatus.heldText, ending.name)
             XCTAssertFalse(reveal.shows(input.lineModeStatus), ending.name)
+        }
+    }
+
+    func testLeavingTheAppHidesTheHeldTextAndKeepsTheLine() {
+        for phase in [ScenePhase.inactive, .background] {
+            let (input, around) = makeSession(forceLineMode: true)
+            var reveal = HeldTextReveal()
+            type("secret", input)
+            reveal.toggle(for: input.lineModeStatus)
+            reveal.sceneChanged(to: .active)
+            XCTAssertTrue(reveal.shows(input.lineModeStatus), "\(phase)")
+
+            reveal.sceneChanged(to: phase)
+            XCTAssertFalse(reveal.shows(input.lineModeStatus), "\(phase)")
+            reveal.sceneChanged(to: .active)
+            XCTAssertFalse(reveal.shows(input.lineModeStatus), "\(phase): coming back showed the text again")
+            type("\r", input)
+            XCTAssertEqual(around.sent, Array("secret\r".utf8), "\(phase)")
         }
     }
 

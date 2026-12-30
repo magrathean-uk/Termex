@@ -932,6 +932,16 @@ final class TermexUITests: XCTestCase {
         XCTAssertTrue(waitForKeyboard(true, in: app))
         XCTAssertEqual(preview.label, message)
 
+        // Leaving the app hides the text. The line is still held on return.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(reveal.label, "Show Text")
+        terminal.tap()
+        XCTAssertTrue(waitForKeyboard(true, in: app))
+
         // Return releases the line and removes both its preview and its reveal control.
         app.typeText("\n")
         XCTAssertTrue(waitForVisibility(of: reveal, visible: false))
