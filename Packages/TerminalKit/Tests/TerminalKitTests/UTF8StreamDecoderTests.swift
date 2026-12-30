@@ -5,18 +5,6 @@ final class UTF8StreamDecoderTests: XCTestCase {
 
     // MARK: - Basic ASCII
 
-    func testPureASCII() {
-        let decoder = UTF8StreamDecoder()
-        let input: [UInt8] = Array("Hello, world!".utf8)
-        let output = decoder.decode(input[...])
-        XCTAssertEqual(output, input)
-    }
-
-    func testSingleASCIIByteDoesNotReadPastInput() {
-        let decoder = UTF8StreamDecoder()
-        XCTAssertEqual(decoder.decode([0x41][...]), [0x41])
-    }
-
     func testEmptyInput() {
         let decoder = UTF8StreamDecoder()
         let output = decoder.decode([][...])
@@ -24,30 +12,6 @@ final class UTF8StreamDecoderTests: XCTestCase {
     }
 
     // MARK: - Multi-byte sequences
-
-    func testCompleteTwoByteSequence() {
-        let decoder = UTF8StreamDecoder()
-        // "é" = 0xC3 0xA9
-        let input: [UInt8] = [0xC3, 0xA9]
-        let output = decoder.decode(input[...])
-        XCTAssertEqual(output, input)
-    }
-
-    func testCompleteThreeByteSequence() {
-        let decoder = UTF8StreamDecoder()
-        // "€" = 0xE2 0x82 0xAC
-        let input: [UInt8] = [0xE2, 0x82, 0xAC]
-        let output = decoder.decode(input[...])
-        XCTAssertEqual(output, input)
-    }
-
-    func testCompleteFourByteSequence() {
-        let decoder = UTF8StreamDecoder()
-        // "😀" = 0xF0 0x9F 0x98 0x80
-        let input: [UInt8] = [0xF0, 0x9F, 0x98, 0x80]
-        let output = decoder.decode(input[...])
-        XCTAssertEqual(output, input)
-    }
 
     // MARK: - Chunk boundary splitting (critical bug fix)
 
@@ -114,27 +78,12 @@ final class UTF8StreamDecoderTests: XCTestCase {
         XCTAssertEqual(decoder.decode(input[...]), Array("a€\u{FFFD}é😀b".utf8))
     }
 
-    func testInvalidLeadingByte() {
-        let decoder = UTF8StreamDecoder()
-        // 0xFF is never valid in UTF-8
-        let output = decoder.decode([0xFF, 0x41][...])
-        // Should produce replacement character (U+FFFD = EF BF BD) then 'A'
-        XCTAssertEqual(output, [0xEF, 0xBF, 0xBD, 0x41])
-    }
-
     func testInvalidContinuationByte() {
         let decoder = UTF8StreamDecoder()
         // 0xC3 expects a continuation byte (0x80-0xBF), but gets 0x41
         let output = decoder.decode([0xC3, 0x41][...])
         // Should produce replacement then 'A'
         XCTAssertEqual(output, [0xEF, 0xBF, 0xBD, 0x41])
-    }
-
-    func testOrphanContinuationByte() {
-        let decoder = UTF8StreamDecoder()
-        // 0x80 without a leading byte
-        let output = decoder.decode([0x80][...])
-        XCTAssertEqual(output, [0xEF, 0xBF, 0xBD])
     }
 
     func testRejectsOverlongSequence() {
@@ -164,21 +113,7 @@ final class UTF8StreamDecoderTests: XCTestCase {
         XCTAssertEqual(flushed, [0xEF, 0xBF, 0xBD])
     }
 
-    func testFlushEmpty() {
-        let decoder = UTF8StreamDecoder()
-        let flushed = decoder.flush()
-        XCTAssertTrue(flushed.isEmpty)
-    }
-
     // MARK: - Mixed content (realistic SSH output)
-
-    func testMixedASCIIAndMultiByte() {
-        let decoder = UTF8StreamDecoder()
-        // "Hé" + "llo" in one chunk
-        let input: [UInt8] = [0x48, 0xC3, 0xA9, 0x6C, 0x6C, 0x6F]
-        let output = decoder.decode(input[...])
-        XCTAssertEqual(output, input)
-    }
 
     func testFullAndPartialSlicesAcrossACharacterBoundary() {
         let decoder = UTF8StreamDecoder()

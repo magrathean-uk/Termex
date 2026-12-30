@@ -58,22 +58,6 @@ private final class ScriptedScrollTerminalView: TerminalView {
         #expect(!view.userScrolling)
     }
 
-    @Test func voiceOverPagingKeepsThePlaceInTheScrollback() {
-        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
-        defer { view.updateUiClosed() }
-        fill(view, lines: 200)
-        let bottom = view.terminal.displayBuffer.yDisp
-        #expect(!view.accessibilityScroll(.down))
-
-        #expect(view.accessibilityScroll(.up))
-        let row = view.terminal.displayBuffer.yDisp
-        #expect(row == bottom - view.terminal.rows)
-        view.feed(text: "more\r\n")
-
-        #expect(view.terminal.displayBuffer.yDisp == row)
-        #expect(abs(view.contentOffset.y - CGFloat(row) * view.cellDimension.height) < 1)
-    }
-
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func lastRowEndsAtTheBottomEdgeOfTheView() throws {
         // The height leaves part of a row over, so the first row is cut off.

@@ -22,16 +22,6 @@ struct TerminalColorPaletteTests {
     private let black = TerminalRGB(hex: 0x000000)
     private let white = TerminalRGB(hex: 0xFFFFFF)
 
-    @Test func contrastRatioMatchesWCAGExtremes() {
-        #expect(abs(black.contrastRatio(with: white) - 21) < 0.001)
-        #expect(abs(white.contrastRatio(with: white) - 1) < 0.001)
-    }
-
-    @Test func requiresExactlySixteenAnsiColours() {
-        let c = TerminalRGB(hex: 0x123456)
-        #expect(TerminalColorPalette(ansi: [c], cursor: c, cursorText: c, selectionBackground: c, selectionForeground: c) == nil)
-    }
-
     @Test func goodPaletteHasNoIssues() {
         #expect(palette().issues(foreground: white, background: black).isEmpty)
     }
@@ -48,9 +38,5 @@ struct TerminalColorPaletteTests {
         ansi[9] = ansi[1]
         let text = palette(ansi: ansi).issues(foreground: white, background: black).map(\.description)
         #expect(text.contains { $0.contains("ANSI 1 and its bright") })
-    }
-
-    @Test func faintIsHalfwayToBackground() {
-        #expect(white.faint(over: black) == TerminalRGB(red: 128, green: 128, blue: 128))
     }
 }

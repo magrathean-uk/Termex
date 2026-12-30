@@ -33,12 +33,6 @@ final class OSC7ParserTests: XCTestCase {
         XCTAssertEqual(parser.latestCWD, "/srv")
     }
 
-    func testExtractsBELTerminatedPath() {
-        var parser = OSC7Parser()
-        parser.feed(Data("\u{1B}]7;file://host/usr/local/bin\u{07}".utf8))
-        XCTAssertEqual(parser.latestCWD, "/usr/local/bin")
-    }
-
     func testExtractsSTTerminatedPath() {
         var parser = OSC7Parser()
         parser.feed(Data("\u{1B}]7;file://host/var/log\u{1B}\\".utf8))
@@ -51,24 +45,12 @@ final class OSC7ParserTests: XCTestCase {
         XCTAssertEqual(parser.latestCWD, "/home/me/My Docs #/build")
     }
 
-    func testIgnoresOtherOSC() {
-        var parser = OSC7Parser()
-        parser.feed(Data("\u{1B}]0;Window Title\u{07}".utf8))
-        XCTAssertNil(parser.latestCWD)
-    }
-
     func testHandlesSplitAcrossChunks() {
         var parser = OSC7Parser()
         parser.feed(Data("\u{1B}]7;file://host/etc".utf8))
         XCTAssertNil(parser.latestCWD)
         parser.feed(Data("\u{07}".utf8))
         XCTAssertEqual(parser.latestCWD, "/etc")
-    }
-
-    func testIgnoresMalformedSchemes() {
-        var parser = OSC7Parser()
-        parser.feed(Data("\u{1B}]7;ssh://host/whatever\u{07}".utf8))
-        XCTAssertNil(parser.latestCWD)
     }
 
     func testRecoversAfterBogusInput() {

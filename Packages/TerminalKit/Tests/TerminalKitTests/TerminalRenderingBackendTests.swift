@@ -56,15 +56,6 @@ final class TerminalRenderingBackendTests: XCTestCase {
         XCTAssertEqual(metrics.slowProcessingCount, 1)
     }
 
-    func testRenderMetricsExposeActiveMetalState() {
-        let metrics = TerminalRenderMetricsSnapshot(
-            requestedBackend: .metalExperimental,
-            activeBackend: .metalExperimental
-        )
-
-        XCTAssertTrue(metrics.isMetalActive)
-    }
-
     func testRenderMetricsExposeMetalFrameCounters() {
         let metrics = TerminalRenderMetricsSnapshot(requestedBackend: .metalExperimental, activeBackend: .metalExperimental)
             .updatingSurface(

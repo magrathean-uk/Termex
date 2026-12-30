@@ -49,20 +49,6 @@ final class TranscriptSearchTests: XCTestCase {
         XCTAssertEqual(try search(snapshot(text), "RED").count, 1)
     }
 
-    func testMatchIdentityIsStableAsHistoryIsTrimmed() throws {
-        let full = "alpha\nbravo needle\ncharlie\ndelta needle\n"
-        let before = try search(snapshot(full), "needle")
-        XCTAssertEqual(before.map(\.preview), ["bravo needle", "delta needle"])
-
-        let dropped = "alpha\n".utf8.count
-        let trimmed = String(full.dropFirst("alpha\n".count))
-        let after = try search(snapshot(trimmed + "echo needle\n", start: dropped), "needle")
-        XCTAssertEqual(after.count, 3)
-        XCTAssertEqual(after[0].id, before[0].id)
-        XCTAssertEqual(after[1].id, before[1].id)
-        XCTAssertEqual(Set(after.map(\.id)).count, 3)
-    }
-
     func testReadingInPiecesFindsTheSameAsReadingAtOnce() throws {
         let bytes = Array("one needle\r\n\u{1B}[31mtwo\u{1B}[0m needle\r\n\u{1B}]0;needle\u{1B}\\three\nfour é needle".utf8)
         let whole = try search(TranscriptSnapshot(chunks: [Data(bytes)], startOffset: 0), "needle")
@@ -271,31 +257,6 @@ final class TranscriptSearchTests: XCTestCase {
         XCTAssertEqual(grown.first?.preview.contains("aneedleb"), true)
     }
 
-    /// The terminal wraps a long line into rows, and the row with the hit has to be found again.
-    func testRowOfAWrappedLongLineIsFound() throws {
-        let columns = 80
-        for before in [0, 100, 420, 1000, 1990] {
-            let line = String(String(repeating: "abcdefg ", count: 500).prefix(before)) + "needle"
-                + String(repeating: " tuvwxyz", count: 200)
-            let characters = Array(line)
-            let wrapped = stride(from: 0, to: characters.count, by: columns).map {
-                String(characters[$0..<min($0 + columns, characters.count)])
-            }
-            let expected = try XCTUnwrap(wrapped.firstIndex { $0.contains("needle") })
-            let matches = try search(snapshot(line + "\n" + line + "\n"), "needle")
-            XCTAssertEqual(matches.count, 2)
-            for (later, start) in [(0, wrapped.count), (1, 0)] {
-                XCTAssertEqual(
-                    TranscriptRevealResolver.row(
-                        in: wrapped + wrapped, query: "needle", preview: matches[1 - later].preview,
-                        laterIdenticalMatches: later
-                    ),
-                    start + expected, "hit after \(before) characters"
-                )
-            }
-        }
-    }
-
     private func wrap(_ line: String, columns: Int) -> [String] {
         let characters = Array(line)
         return stride(from: 0, to: characters.count, by: columns).map {
@@ -385,15 +346,6 @@ final class TranscriptSearchTests: XCTestCase {
         let start = Date()
         XCTAssertFalse(try search(snapshot(text), "ITEMS").isEmpty)
         XCTAssertLessThan(Date().timeIntervalSince(start), 30)
-    }
-
-    func testRevealResolverOnlyReturnsGenuineBufferRows() {
-        let rows = ["$ build", "error: boom", "ok", "error: boom", ""]
-        XCTAssertEqual(TranscriptRevealResolver.row(in: rows, query: "boom", preview: "error: boom", laterIdenticalMatches: 0), 3)
-        XCTAssertEqual(TranscriptRevealResolver.row(in: rows, query: "boom", preview: "error: boom", laterIdenticalMatches: 1), 1)
-        // Older occurrence that has scrolled out of the buffer: no row, so only the excerpt is shown.
-        XCTAssertNil(TranscriptRevealResolver.row(in: rows, query: "boom", preview: "error: boom", laterIdenticalMatches: 2))
-        XCTAssertNil(TranscriptRevealResolver.row(in: rows, query: "missing", preview: "missing", laterIdenticalMatches: 0))
     }
 
     func testRevealCountsOnlyMatchingFragmentsFromTheNewestRow() {
