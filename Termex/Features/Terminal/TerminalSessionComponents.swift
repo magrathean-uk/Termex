@@ -417,7 +417,8 @@ private struct TerminalInputQuestionsModifier: ViewModifier {
                 "Send Held Text?",
                 isPresented: Binding(
                     get: { leftoverMessage != nil },
-                    // Only an answer closes this question: until then the text is still held.
+                    // Only Send or Discard settles it. After Cancel the text is still held, and the question
+                    // comes back when the terminal is opened again.
                     set: { _ in }
                 ),
                 presenting: leftoverMessage
@@ -427,6 +428,7 @@ private struct TerminalInputQuestionsModifier: ViewModifier {
                 Button("Show Text") {
                     if let input { leftoverReveal.toggle(for: input.leftoverLineStatus) }
                 }
+                Button("Cancel", role: .cancel) {}
             } message: { message in
                 Text(verbatim: message)
             }
@@ -440,6 +442,7 @@ private struct TerminalInputQuestionsModifier: ViewModifier {
             ) { _ in
                 Button("Send") { input?.sendLeftoverLine() }
                 Button("Discard", role: .destructive) { input?.discardLeftoverLine() }
+                Button("Cancel", role: .cancel) {}
             } message: { message in
                 Text(verbatim: message)
             }
