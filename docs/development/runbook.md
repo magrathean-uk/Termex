@@ -60,6 +60,29 @@ xcodebuild -project Termex.xcodeproj -scheme 'Termex (Dev)' -destination "$TERME
 
 There is no SwiftLint, SwiftFormat or separate type check. The build and the tests are the static check.
 
+### Which tests a change needs
+
+Run the row that fits, not the whole set. A small change to text, colour or layout needs the build and a look at the screen, no test class. Add `-only-testing:TermexTests/CLASS` for each class. The whole of `TermexTests` is for a release, a change to shared models, or a change that fits no row.
+
+| Changed | Run |
+| --- | --- |
+| `Packages/NAME` | `swift test --package-path Packages/NAME`, and `--filter CLASS` while you work |
+| `Packages/swift-nio-ssh`, `SSHHybridKEX` or `AgentKit` | its own tests, then SSHCore |
+| `Packages/SwiftTerm` | `swift test --package-path Packages/SwiftTerm`, then TerminalKit |
+| `Termex/Features/Terminal`: input, paste, extra keys | `TerminalInputTransformerTests`, `TerminalInputSessionTests`, `TerminalPasteProductionPathTests`, `ExtraKeyLayoutTests` |
+| `Termex/Features/Terminal`: sessions, reconnect, tmux | `TerminalSessionEngineLifecycleTests`, `RuntimeReliabilityTests`, `SessionStoreTests`, `TmuxAttachMonitorTests` |
+| `Termex/Features/Terminal`: forwards | `ForwardPresentationTests`, `DemoForwardTests`, `TerminalSessionEngineLifecycleTests` |
+| `Termex/Features/Terminal`: panes, focus, windows | `WorkspaceLayoutPlanTests`, `WorkspaceFocusRequestTests`, `WorkspaceFocusResponderTests`, `TerminalSceneOwnershipTests`, `WorkplaceRestoreTests` |
+| `Termex/Core/Transfer/SFTP`, `Termex/Features/Transfers` | `TransferEngineTests`, `LiveTransferBackendTests`, `OverwritePromptQueueTests`, `RemoteFileBrowserListingTests`, `RemoteFileBrowserSafetyTests`, and the class named after the file |
+| `Termex/Core/SSH`: host keys | `KnownHostsTrustTests`, `HostVerificationPresentationTests`, `SSHFPResolverTests`, `SSHTrustAndConfigImportTests` |
+| `Termex/Core/SSH`: login route, keys, `ssh_config` | `ConnectionResolverAgentForwardingTests`, `ConnectionResolverConfigTests`, `SSHConfigImportTests`, `SSHTrustAndConfigImportTests`, `ArchitectureDeepeningTests` |
+| `Termex/Core/Models`, `Core/Storage`, `Core/Sync` | `StoreUpgradeTests`, `SecureStoreSaveSafetyTests`, `SecureStoreLegacyMigrationTests`, `ArchitectureDeepeningTests`, `KeyRepairTests`, and the classes in `AppDataMaintenanceSyncTests.swift` |
+| `TermexArchiveTransfer.swift`, `ImportPlan.swift` | `ArchiveImportSafetyTests`, `ArchiveImportLifecycleTests`, `ArchiveRoundTripTests`, `ImportPlanTests` |
+| `Termex/Core/Diagnostics` | `DiagnosticsRedactorTests`, `DiagnosticsDeletionTests` |
+| `Termex/Features/Demo` | the four `Demo...Tests` classes that fit, `LocalTerminalSessionTests` |
+| `Termex/Features/Servers`, `Onboarding`, `Snippets`, `Settings` | the class named after the file, such as `ServerFormSupportTests` or `QuickConnectParserTests` |
+| `scripts/` | the test beside the script |
+
 After a change to a script in `scripts/`, run the test beside it. They use stand-ins and reach no server or store: `test_ui_test_scripts.py`, `test_vm_fixture_generation.py`, `test_isolated_tmux_fixture.py`, `test_app_store_metadata.py` and `test_release_paths.sh`. The last one needs macOS.
 
 ## Code scanning
