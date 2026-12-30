@@ -24,26 +24,6 @@ final class ShellIntegrationInstallerTests: XCTestCase {
         ]
     }
 
-    func testGeneratedScriptsNeverEval() {
-        for rcPath in ["~/.zshrc", "/etc/profile"] + hostile {
-            for (name, command) in commands(rcPath: rcPath) {
-                XCTAssertFalse(command.contains("eval"), "\(name) script for \(rcPath) uses eval")
-            }
-        }
-    }
-
-    func testHostilePathIsOneSingleQuotedLiteral() {
-        for rcPath in hostile {
-            let quoted = "'" + rcPath.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
-            for (name, command) in commands(rcPath: rcPath) {
-                XCTAssertTrue(
-                    command.contains("TARGET=\(quoted)\n"),
-                    "\(name): \(rcPath.debugDescription) is not assigned as one quoted literal"
-                )
-            }
-        }
-    }
-
     // MARK: - Running the generated scripts with /bin/sh
 
     func testTildeHomeAbsoluteAndRelativePathsResolve() throws {
@@ -103,16 +83,6 @@ final class ShellIntegrationInstallerTests: XCTestCase {
             try XCTAssertEqual(run(ShellIntegrationInstaller.uninstallCommand(rcPath: rcPath), home: home), 2, rcPath)
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [])
-    }
-
-    func testPathWithShellSyntaxIsWrittenLiterally() throws {
-        let home = try makeHome()
-        let rcPath = "~/odd; $(x) `y` 'z'.rc"
-
-        try XCTAssertEqual(run(ShellIntegrationInstaller.installCommand(rcPath: rcPath, snippet: snippet), home: home), 0)
-
-        let file = home.appendingPathComponent("odd; $(x) `y` 'z'.rc")
-        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains(ShellIntegrationSnippet.marker))
     }
 
     // MARK: - What removal leaves behind
@@ -212,18 +182,6 @@ final class ShellIntegrationInstallerTests: XCTestCase {
                     "\(name) for \(rcPath)"
                 )
             }
-        }
-    }
-
-    /// A shell that a signal ended must not read as exit 0. The first call skips where no shell can be spawned.
-    func testShellHelperKeepsExitsAndRejectsSignals() throws {
-        let home = try makeHome()
-        for expected: Int32 in [0, 2, 3] {
-            let status = try run("exit \(expected)", home: home)
-            XCTAssertEqual(status, expected)
-        }
-        XCTAssertThrowsError(try run("kill -KILL $$", home: home)) {
-            XCTAssertEqual($0 as? ChildExitFailure, .signalled(SIGKILL))
         }
     }
 

@@ -484,7 +484,13 @@ final class SSHClientRouteTests: XCTestCase {
     func testADeadPathThroughAJumpHostEndsTheSessionAtOnce() async throws {
         let jump = try await LoopbackSSHServer.start()
         let target = try await LoopbackSSHServer.start()
-        let client = await makeClient(PinnedHostKeys(jump, target))
+        let client = SSHClient(
+            reconnectBackoff: .default,
+            reconnectSleep: { try await Task.sleep(nanoseconds: UInt64(max($0, 0) * 1_000_000_000)) },
+            reconnectRandomFraction: { Double.random(in: -1...1) },
+            livenessProbe: { await $0.checkLiveness(on: $1, deadline: 1.5) }
+        )
+        await client.setHostKeyValidator(PinnedHostKeys(jump, target))
         let auth = password
         let shell = try await client.openShell(on: target.host, auth: auth, proxyHops: [jump.hop], timeouts: timeouts)
         let key = ConnectionKey(host: target.host, auth: auth, proxyHops: [jump.hop], forwardAgent: false, agentProvider: nil)

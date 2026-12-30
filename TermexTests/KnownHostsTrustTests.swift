@@ -16,14 +16,20 @@ final class KnownHostsTrustTests: XCTestCase {
         KnownHostsPromptCoordinator.shared.resetForTesting()
     }
 
-    func testMatchingSSHFPRecordDoesNotReplaceAnotherTrustedKey() async throws {
-        let container = try makeContainer()
-        try store(fingerprint(1), in: container)
-
-        let outcome = await check(fingerprint(2), in: container, dns: .success([sshfpRecord(2)]))
-
-        XCTAssertEqual(outcome, .keyMismatch)
-        XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
+    func testStoredKeyDecidesWhateverDNSSays() async throws {
+        let cases: [(String, UInt8, Result<[SSHFPRecord], SSHFPResolverError>?, Bool)] = [
+            ("matching DNS for a different key", 2, .success([sshfpRecord(2)]), false),
+            ("failed lookup, same key", 1, failedLookup, true),
+            ("failed lookup, different key", 2, failedLookup, false),
+            ("different DNS record, same key", 1, .success([sshfpRecord(2)]), true),
+        ]
+        for (name, presented, dns, trusted) in cases {
+            let container = try makeContainer()
+            try store(fingerprint(1), in: container)
+            let outcome = await check(fingerprint(presented), in: container, dns: dns)
+            XCTAssertEqual(outcome, trusted ? .trusted : .keyMismatch, name)
+            XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)], name)
+        }
     }
 
     func testApprovedPromptDoesNotReplaceAKeyStoredWhileItWasOpen() async throws {
@@ -36,27 +42,6 @@ final class KnownHostsTrustTests: XCTestCase {
 
         XCTAssertEqual(outcome, .keyMismatch)
         XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
-    }
-
-    func testFailedSSHFPLookupLeavesAKnownHostToItsStoredKey() async throws {
-        let container = try makeContainer()
-        try store(fingerprint(1), in: container)
-
-        let sameKey = await check(fingerprint(1), in: container, dns: failedLookup)
-        let otherKey = await check(fingerprint(2), in: container, dns: failedLookup)
-
-        XCTAssertEqual(sameKey, .trusted)
-        XCTAssertEqual(otherKey, .keyMismatch)
-        XCTAssertEqual(try storedFingerprints(in: container), [fingerprint(1)])
-    }
-
-    func testStoredKeyWinsOverAnotherSSHFPRecord() async throws {
-        let container = try makeContainer()
-        try store(fingerprint(1), in: container)
-
-        let outcome = await check(fingerprint(1), in: container, dns: .success([sshfpRecord(2)]))
-
-        XCTAssertEqual(outcome, .trusted)
     }
 
     func testMatchingSSHFPRecordDoesNotTrustANewKeyWithoutTheUser() async throws {

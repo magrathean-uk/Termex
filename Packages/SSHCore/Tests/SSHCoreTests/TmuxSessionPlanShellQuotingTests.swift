@@ -10,14 +10,14 @@ import XCTest
 /// scripts evaluated remotely. A flaw in this one helper would let a crafted
 /// hostname execute arbitrary commands during the tmux attach.
 ///
-/// Strategy: for each adversarial payload, run
-/// `<shell> -c "printf %s <quoted>"` against `sh`, `bash`, `zsh`, `dash`
-/// and assert stdout exactly matches the original input. If any shell
-/// can break out of the quoting, `printf` would receive different bytes
-/// and the assertion fires.
+/// Strategy: let `sh`, `bash`, `zsh` and `dash` print every adversarial
+/// payload with `printf '%s\0' <quoted>`, and assert that each value is
+/// exactly the original input. If any shell can break out of the quoting,
+/// `printf` would receive different bytes and the assertion fires.
 final class TmuxSessionPlanShellQuotingTests: XCTestCase {
     private static let shells: [String] = ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash"]
 
+    /// Only harmless commands: when the quoting is wrong, a real shell runs them.
     private static let payloads: [String] = [
         "",
         "simple",
@@ -31,10 +31,10 @@ final class TmuxSessionPlanShellQuotingTests: XCTestCase {
         "double \" quote",
         "back ` tick",
         "${parameter}",
-        "${IFS}rm -rf",
+        "${IFS}echo injected",
         "$(command substitution)",
-        "$(rm -rf /)",
-        "; rm -rf /",
+        "$(echo injected)",
+        "; echo injected",
         "&& malicious",
         "|| fallback",
         "| pipe",
@@ -47,7 +47,7 @@ final class TmuxSessionPlanShellQuotingTests: XCTestCase {
         "DEL\u{7F}",
         "emoji 😀 🔒 🛡",
         "你好世界",
-        "mixed 'with \"all\" $kinds & \\backslash` rm -rf /",
+        "mixed 'with \"all\" $kinds & \\backslash` echo injected",
         // The single quote sequence that shellQuoted's escape splices in.
         "'\"'\"'",
         // Payloads chained with the escape sequence so we exercise repeats.
@@ -68,20 +68,23 @@ final class TmuxSessionPlanShellQuotingTests: XCTestCase {
             }
         }
 
-        for input in Self.payloads {
-            let quoted = TmuxSessionPlan.shellQuoted(input)
-            for shellPath in Self.shells {
-                let recovered: String
-                do {
-                    recovered = try Self.runShell(shellPath, command: "printf %s \(quoted)")
-                } catch {
-                    XCTFail("\(shellPath) failed for input \(input.debugDescription) (quoted: \(quoted)): \(error)")
-                    continue
-                }
+        // One process for each shell: starting one takes far longer than the check.
+        let script = Self.payloads.map { "printf '%s\\0' \(TmuxSessionPlan.shellQuoted($0))" }.joined(separator: "\n")
+        for shellPath in Self.shells {
+            let output: String
+            do {
+                output = try Self.runShell(shellPath, command: script)
+            } catch {
+                XCTFail("\(shellPath) failed: \(error)")
+                continue
+            }
+            let recovered = output.components(separatedBy: "\0").dropLast()
+            XCTAssertEqual(recovered.count, Self.payloads.count, "\(shellPath) printed another number of values")
+            for (value, input) in zip(recovered, Self.payloads) {
                 XCTAssertEqual(
-                    recovered,
+                    value,
                     input,
-                    "Roundtrip failed: shell=\(shellPath), input=\(input.debugDescription), quoted=\(quoted), got=\(recovered.debugDescription)"
+                    "Roundtrip failed: shell=\(shellPath), input=\(input.debugDescription), quoted=\(TmuxSessionPlan.shellQuoted(input)), got=\(value.debugDescription)"
                 )
             }
         }
@@ -110,8 +113,8 @@ final class TmuxSessionPlanShellQuotingTests: XCTestCase {
             )
         }
 
-        // `printf %s` does not emit a trailing newline, so the bytes coming
-        // back are the unquoted payload verbatim. Decode as UTF-8 — payloads
+        // The bytes coming back are the unquoted payloads verbatim, each with
+        // a NUL behind it. Decode as UTF-8 — payloads
         // with invalid UTF-8 are out of scope (NUL is forbidden in shell argv
         // anyway and we don't include it in the fixture set).
         guard let text = String(data: data, encoding: .utf8) else {

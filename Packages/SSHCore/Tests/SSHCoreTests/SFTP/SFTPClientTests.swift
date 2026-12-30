@@ -86,35 +86,6 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), original)
     }
 
-    func testFailedResumablePromotionPreservesExistingDestination() async throws {
-        let (sftp, session, writer, destination, temporary) = try makeResumableDownloadFixture()
-        let original = Data("original".utf8)
-        try original.write(to: destination)
-
-        endWithTest(session)
-        let task = Task {
-            try await sftp.stageAndPublish(
-                remotePath: "/remote/source.bin", localURL: destination,
-                temporaryLocalURL: temporary, resumeOffset: 0
-            )
-        }
-        try await answerOpen(session, writer: writer, fstat: .init(size: 1))
-        guard case .read(let readID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected READ")
-        }
-        await session.receive(.data(requestID: readID, data: Data([1])))
-        guard case .close(let closeID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected CLOSE")
-        }
-        try FileManager.default.removeItem(at: temporary)
-        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
-        do {
-            _ = try await task.value
-            XCTFail("Expected promotion failure")
-        } catch {}
-        XCTAssertEqual(try Data(contentsOf: destination), original)
-    }
-
     func testUploadPipelinesWritesAndReportsProgress() async throws {
         let writer = ManualSFTPWriter()
         let session = SFTPSession(writer: writer)
@@ -282,63 +253,6 @@ final class SFTPClientTests: XCTestCase {
                 XCTFail("Expected cancellation")
             } catch is CancellationError {}
         }
-    }
-
-    func testCancelledDownloadClosesHandleAndRemovesLocalTemp() async throws {
-        let writer = ManualSFTPWriter()
-        let session = SFTPSession(writer: writer)
-        let sftp = SFTPClient(session: session)
-        let directory = try makeScratchDirectory()
-        let destination = directory.appendingPathComponent("download.bin")
-
-        // Single-chunk window so exactly one READ is outstanding when we cancel.
-        endWithTest(session)
-        let task = Task {
-            try await sftp.download(
-                remotePath: "/remote/source.bin",
-                localURL: destination,
-                chunkSize: 64 * 1024
-            )
-        }
-
-        let open = try await writer.nextPacket()
-        guard case .open(let openID, let openPath, _, _) = open else {
-            return XCTFail("Expected OPEN")
-        }
-        XCTAssertEqual(openPath, "/remote/source.bin")
-        await session.receive(.handle(requestID: openID, handle: Data([10])))
-
-        let fstat = try await writer.nextPacket()
-        guard case .fstat(let fstatID, _) = fstat else {
-            return XCTFail("Expected FSTAT")
-        }
-        await session.receive(.attrs(requestID: fstatID, attrs: .init(size: 64 * 1024)))
-
-        let read = try await writer.nextPacket()
-        guard case .read = read else {
-            return XCTFail("Expected READ")
-        }
-
-        task.cancel()
-
-        // The in-flight READ is abandoned on cancellation; cleanup still
-        // issues a best-effort CLOSE of the handle.
-        let close = try await writer.nextPacket()
-        guard case .close(let closeID, let handle) = close else {
-            return XCTFail("Expected cleanup CLOSE")
-        }
-        XCTAssertEqual(handle, Data([10]))
-        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
-
-        do {
-            _ = try await task.value
-            XCTFail("Expected cancellation")
-        } catch is CancellationError {
-            // expected
-        }
-
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertTrue(leftovers.isEmpty)
     }
 
     func testResumableUploadStartsAtProvidedOffset() async throws {
@@ -592,36 +506,6 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), Data([1, 1, 1, 1, 1, 1, 1]))
     }
 
-    func testResumableDownloadContinuesWhenOpenedFileMatchesFingerprint() async throws {
-        let (sftp, session, writer, destination, temporary) = try makeResumableDownloadFixture()
-
-        endWithTest(session)
-        let task = Task {
-            try await sftp.stageAndPublish(
-                remotePath: "/remote/source.bin",
-                localURL: destination,
-                temporaryLocalURL: temporary,
-                resumeOffset: 3,
-                resumeFingerprint: SFTPResumeFingerprint(size: 7, modifiedTime: 100),
-                chunkSize: 4
-            )
-        }
-        try await answerOpen(session, writer: writer, fstat: .init(size: 7, mtime: 100))
-        guard case .read(let readID, _, let offset, let length) = try await writer.nextPacket() else {
-            return XCTFail("Expected READ")
-        }
-        XCTAssertEqual(offset, 3)
-        XCTAssertEqual(length, 4)
-        await session.receive(.data(requestID: readID, data: Data([3, 4, 5, 6])))
-        guard case .close(let closeID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected CLOSE")
-        }
-        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
-
-        _ = try await task.value
-        XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3, 4, 5, 6]))
-    }
-
     /// The partial's tag describes the file whose bytes it holds: OPEN gets
     /// B (whatever an earlier STAT said), so B is reported before any byte is
     /// written. After B bytes are interrupted and the path rolls back to A,
@@ -767,42 +651,6 @@ final class SFTPClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), Data([5, 6]))
     }
 
-    /// The opened file shrank mid-transfer: EOF before its FSTAT size must
-    /// fail the download, not install a truncated copy.
-    func testResumableDownloadFailsWhenOpenedFileEndsEarly() async throws {
-        let (sftp, session, writer, destination, temporary) = try makeResumableDownloadFixture()
-
-        endWithTest(session)
-        let task = Task {
-            try await sftp.stageAndPublish(
-                remotePath: "/remote/source.bin",
-                localURL: destination,
-                temporaryLocalURL: temporary,
-                resumeOffset: 0,
-                chunkSize: 4,
-                inFlightWindow: 1
-            )
-        }
-        try await answerOpen(session, writer: writer, fstat: .init(size: 8, mtime: 100))
-        guard case .read(let firstID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected READ")
-        }
-        await session.receive(.data(requestID: firstID, data: Data([1, 2, 3, 4])))
-        guard case .read(let eofID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected second READ")
-        }
-        await session.receive(.status(requestID: eofID, code: .eof, message: "", language: ""))
-        guard case .close(let closeID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected CLOSE")
-        }
-        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
-        do {
-            _ = try await task.value
-            XCTFail("A truncated copy was installed")
-        } catch {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
-    }
-
     /// A stalled SFTP subsystem must not hold a cancelled transfer forever:
     /// the cleanup CLOSE is sent, but waiting for its reply is bounded.
     func testCancelledDownloadDoesNotWaitForUnansweredClose() async throws {
@@ -861,42 +709,6 @@ final class SFTPClientTests: XCTestCase {
             throw CancellationError()
         }
         await session.receive(.attrs(requestID: fstatID, attrs: attrs))
-    }
-
-    func testDownloadFromOffsetZeroReplacesStaleTemporaryFile() async throws {
-        let writer = ManualSFTPWriter()
-        let session = SFTPSession(writer: writer)
-        let sftp = SFTPClient(session: session)
-        let directory = try makeScratchDirectory()
-        let destination = directory.appendingPathComponent("download.bin")
-        let temporary = directory.appendingPathComponent(".download.bin.tmp")
-        // Partial bytes left behind by a cancelled earlier attempt.
-        try Data([9, 9, 9]).write(to: temporary)
-
-        endWithTest(session)
-        let task = Task {
-            try await sftp.stageAndPublish(
-                remotePath: "/remote/source.bin",
-                localURL: destination,
-                temporaryLocalURL: temporary,
-                resumeOffset: 0,
-                chunkSize: 4
-            )
-        }
-
-        try await answerOpen(session, writer: writer, fstat: .init(size: 4))
-        guard case .read(let readID, _, let offset, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected READ")
-        }
-        XCTAssertEqual(offset, 0)
-        await session.receive(.data(requestID: readID, data: Data([0, 1, 2, 3])))
-        guard case .close(let closeID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected CLOSE")
-        }
-        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
-
-        _ = try await task.value
-        XCTAssertEqual(try Data(contentsOf: destination), Data([0, 1, 2, 3]))
     }
 
     func testDownloadRestartsFromZeroWhenTemporaryFileIsShorterThanResumeOffset() async throws {

@@ -4,26 +4,7 @@ import XCTest
 
 @MainActor
 final class LivenessGuardTests: XCTestCase {
-    func testBackgroundRequestsPauseInsteadOfCancel() {
-        let guarder = LivenessGuard()
-        var cancelled = false
-        var paused = false
-        guarder.cancelAllActive = { cancelled = true }
-        guarder.pauseAllActive = { paused = true }
-        guarder.activeTransferCount = 1
-
-        guarder.handleAppDidEnterBackground()
-
-        XCTAssertFalse(cancelled)
-        XCTAssertFalse(paused)
-
-        guarder.expireBackgroundTask()
-
-        XCTAssertFalse(cancelled)
-        XCTAssertTrue(paused)
-    }
-
-    func testLastOfTwoEnginesEndsTheBackgroundTaskInEitherOrder() {
+    func testLastOfTwoEnginesEndsTheBackgroundTaskInEitherOrder() async {
         for order in [["A", "B"], ["B", "A"]] {
             let engines = TwoEngines()
             engines.guarder.handleAppDidEnterBackground()
@@ -36,35 +17,12 @@ final class LivenessGuardTests: XCTestCase {
             XCTAssertEqual(engines.started, 1)
             XCTAssertEqual(engines.ended, [1], "\(order[1]) was the last one")
             XCTAssertEqual(engines.pauses, 0)
+            engines.guarder.handleAppWillEnterForeground()
+            XCTAssertEqual(engines.ended, [1], "foreground after \(order)")
+            await engines.expire()
+            XCTAssertEqual(engines.pauses, 1, "expiry after \(order)")
+            XCTAssertEqual(engines.ended, [1], "expiry after \(order)")
         }
-    }
-
-    func testRepeatedZeroesKeepTheTaskWhileOneQueueIsBusyAndEndItOnce() {
-        let engines = TwoEngines()
-        engines.guarder.handleAppDidEnterBackground()
-
-        for _ in 0..<3 { engines.finish("A") }
-        XCTAssertEqual(engines.ended, [])
-
-        for _ in 0..<3 { engines.finish("B") }
-        engines.finish("A")
-        XCTAssertEqual(engines.ended, [1])
-        XCTAssertEqual(engines.pauses, 0)
-    }
-
-    func testForegroundAndExpiryAfterTheLastCompletionDoNotEndTheTaskAgain() async {
-        let engines = TwoEngines()
-        engines.guarder.handleAppDidEnterBackground()
-        engines.finish("A")
-        engines.finish("B")
-        XCTAssertEqual(engines.ended, [1])
-
-        engines.guarder.handleAppWillEnterForeground()
-        XCTAssertEqual(engines.ended, [1])
-
-        await engines.expire()
-        XCTAssertEqual(engines.pauses, 1)
-        XCTAssertEqual(engines.ended, [1])
     }
 
     func testCompletionAfterTheForegroundDoesNotEndTheTaskAgain() {

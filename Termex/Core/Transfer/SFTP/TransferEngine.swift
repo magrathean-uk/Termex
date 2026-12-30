@@ -275,6 +275,9 @@ final class TransferEngine {
     private let overwritePolicy: OverwritePolicy
     private let livenessGuard: LivenessGuard
     private let autoStart: Bool
+    @ObservationIgnored var waitForReconnect: @MainActor (TimeInterval) async -> Void = { delay in
+        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
     private let backgroundRetryDelay: TimeInterval
     private let isNetworkAvailable: @MainActor () -> Bool
     private let notificationsEnabled: @MainActor () -> Bool
@@ -1010,11 +1013,11 @@ final class TransferEngine {
                 save()
                 updateLivenessCount()
                 let delay = min(pow(2.0, Double(record.retryCount - 1)), 8)
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                await waitForReconnect(delay)
                 // Without any network, wait for it instead of using up the
                 // attempts of this record and then of every one behind it.
                 while !isNetworkAvailable(), record.state == .retrying, !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    await waitForReconnect(1)
                 }
                 return
             }

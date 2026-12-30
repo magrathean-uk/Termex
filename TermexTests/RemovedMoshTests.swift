@@ -62,17 +62,22 @@ final class RemovedMoshTests: XCTestCase {
         XCTAssertEqual(plan.proxyHops.map(\.host.hostname), ["jump.example"])
     }
 
-    func testNoticeNeedsAServerThatUsedMosh() {
-        let notice = RemovedMoshNotice(defaults: makeDefaults())
-        let count = RemovedMoshNotice.serverCount(storedTransports: [nil, "local", "eternalTerminal"])
-
-        XCTAssertEqual(count, 0)
-        XCTAssertNil(notice.message(serverCount: count))
-    }
-
     func testNoticeIsShownUntilItWasDismissed() {
         let defaults = makeDefaults()
         let notice = RemovedMoshNotice(defaults: defaults)
+        let zero = RemovedMoshNotice.serverCount(storedTransports: [nil, "local", "eternalTerminal"])
+        XCTAssertEqual(zero, 0)
+        XCTAssertNil(notice.message(serverCount: zero))
+        let three = RemovedMoshNotice.serverCount(storedTransports: Array(repeating: ConnectionTransport.removedMoshRawValue, count: 3))
+        XCTAssertEqual(three, 3)
+        XCTAssertEqual(
+            notice.message(serverCount: 1),
+            "1 server that used Mosh now connects over SSH. Its other settings are the same. Sessions in tmux go on when the connection drops."
+        )
+        XCTAssertEqual(
+            notice.message(serverCount: three),
+            "3 servers that used Mosh now connect over SSH. Their other settings are the same. Sessions in tmux go on when the connection drops."
+        )
         let count = RemovedMoshNotice.serverCount(storedTransports: [nil, ConnectionTransport.removedMoshRawValue])
 
         XCTAssertNotNil(notice.message(serverCount: count))
@@ -80,19 +85,6 @@ final class RemovedMoshTests: XCTestCase {
         notice.noteDismissed()
         XCTAssertNil(notice.message(serverCount: count))
         XCTAssertNil(RemovedMoshNotice(defaults: defaults).message(serverCount: 5))
-    }
-
-    func testNoticeCountsTheServers() {
-        let notice = RemovedMoshNotice(defaults: makeDefaults())
-
-        XCTAssertEqual(
-            notice.message(serverCount: 1),
-            "1 server that used Mosh now connects over SSH. Its other settings are the same. Sessions in tmux go on when the connection drops."
-        )
-        XCTAssertEqual(
-            notice.message(serverCount: 3),
-            "3 servers that used Mosh now connect over SSH. Their other settings are the same. Sessions in tmux go on when the connection drops."
-        )
     }
 
     func testNoticeSaysWhenAgentForwardingIsOn() {

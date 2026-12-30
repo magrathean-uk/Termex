@@ -47,20 +47,24 @@ final class AgentForwardingRequestTests: XCTestCase {
 
     // MARK: Shell channel
 
-    func testShellSendsAgentRequestOnceBeforePtyAndShell() throws {
-        let events = try outboundEvents {
-            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
-                                initialColumns: 80, initialRows: 24, requestAgentForwarding: true)
+    func testSessionChannelsSendTheAgentRequestOnceAndOnlyWhenAsked() {
+        let cases: [(String, () -> ChannelHandler, [String])] = [
+            ("shell enabled", { ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
+                initialColumns: 80, initialRows: 24, requestAgentForwarding: true) }, ["auth-agent-req", "pty-req", "shell"]),
+            ("shell disabled", { ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
+                initialColumns: 80, initialRows: 24, requestAgentForwarding: false) }, ["pty-req", "shell"]),
+            ("exec enabled", { ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: true) { _ in } },
+             ["auth-agent-req", "exec"]),
+            ("exec disabled", { ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: false) { _ in } }, ["exec"]),
+        ]
+        for (name, make, expected) in cases {
+            do {
+                let events = try outboundEvents(make)
+                XCTAssertEqual(events, expected, name)
+            } catch {
+                XCTFail("\(name): \(error)")
+            }
         }
-        XCTAssertEqual(events, ["auth-agent-req", "pty-req", "shell"])
-    }
-
-    func testShellSendsNoAgentRequestWhenNotRequested() throws {
-        let events = try outboundEvents {
-            ShellChannelHandler(output: ShellOutputQueue(), terminal: "xterm-256color",
-                                initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
-        }
-        XCTAssertEqual(events, ["pty-req", "shell"])
     }
 
     /// A command takes the place of the login shell, on the same terminal.
@@ -77,33 +81,6 @@ final class AgentForwardingRequestTests: XCTestCase {
 
     // MARK: Exec channel
 
-    func testExecSendsAgentRequestOnceBeforeExec() throws {
-        let events = try outboundEvents {
-            ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: true) { _ in }
-        }
-        XCTAssertEqual(events, ["auth-agent-req", "exec"])
-    }
-
-    func testExecSendsNoAgentRequestWhenNotRequested() throws {
-        let events = try outboundEvents {
-            ExecCollectingHandler(command: "ssh-add -l", requestAgentForwarding: false) { _ in }
-        }
-        XCTAssertEqual(events, ["exec"])
-    }
-
-    func testAgentRequestDoesNotAskForAReply() throws {
-        let recorder = OutboundEventRecorder()
-        let channel = EmbeddedChannel()
-        try channel.pipeline.syncOperations.addHandler(recorder)
-        try channel.pipeline.syncOperations.addHandler(
-            ExecCollectingHandler(command: "true", requestAgentForwarding: true) { _ in }
-        )
-        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22)).wait()
-        let request = try XCTUnwrap(recorder.raw.first as? SSHChannelRequestEvent.AgentForwardingRequest)
-        XCTAssertFalse(request.wantReply)
-        _ = try? channel.finish()
-    }
-
     // MARK: Real NIOSSH wire (review medium)
 
     /// Drives the request through the real client child channel and codec to a
@@ -115,14 +92,6 @@ final class AgentForwardingRequestTests: XCTestCase {
         let seen = try await rig.serverSaw()
         try await rig.stop()
         XCTAssertEqual(seen, ["auth-agent-req want-reply=false", "exec"])
-    }
-
-    func testNoAgentRequestOnTheWireWhenNotRequested() async throws {
-        let rig = try await AgentWireRig.start(replyWithAgentRequest: false)
-        try await rig.openExec(requestAgentForwarding: false)
-        let seen = try await rig.serverSaw()
-        try await rig.stop()
-        XCTAssertEqual(seen, ["exec"])
     }
 
     // MARK: Inbound request on a client channel (review low)

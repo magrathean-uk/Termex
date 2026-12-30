@@ -65,6 +65,12 @@ final class QuickConnectParserTests: XCTestCase {
         XCTAssertEqual(error("u@"), .missingHost)
         XCTAssertEqual(error("u@:22"), .missingHost)
         XCTAssertEqual(error("u@ho st"), .invalidHost)
+        let target = try QuickConnectParser.resolve(username: "me@corp.example", hostname: "h", portText: "").get()
+        XCTAssertEqual(target.username, "me@corp.example")
+        XCTAssertEqual(
+            QuickConnectParser.resolve(username: "a b", hostname: "h", portText: ""),
+            .failure(.invalidUser)
+        )
         XCTAssertNil(try request("host").username)
         XCTAssertEqual(try request("ssh://me%40corp@h/path?x=1").username, "me@corp")
         XCTAssertEqual(
@@ -115,15 +121,6 @@ final class QuickConnectParserTests: XCTestCase {
         let withPassword = try request("me@corp.example:secret@h")
         XCTAssertEqual(withPassword.username, "me@corp.example")
         XCTAssertTrue(withPassword.droppedPassword)
-    }
-
-    func testUserNameMayBeAnEmailAddress() throws {
-        let target = try QuickConnectParser.resolve(username: "me@corp.example", hostname: "h", portText: "").get()
-        XCTAssertEqual(target.username, "me@corp.example")
-        XCTAssertEqual(
-            QuickConnectParser.resolve(username: "a b", hostname: "h", portText: ""),
-            .failure(.invalidUser)
-        )
     }
 
     func testSavedProfileMatchIsCaseInsensitiveOnHostAndExactOnUserAndPort() {

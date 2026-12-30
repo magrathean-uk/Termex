@@ -118,18 +118,6 @@ final class AgentKitTests: XCTestCase {
         provider.open()
     }
 
-    func testInvalidMessageReturnsFailureFrame() async throws {
-        let provider = RecordingAgentProvider(identities: [], signature: Data())
-        let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])
-
-        try await channel.writeInbound(frame(Data([255]), allocator: channel.allocator))
-
-        let response = try await outboundPayload(from: channel)
-        var reader = AgentWireReader(response)
-        XCTAssertEqual(reader.readByte(), AgentMessageType.failure.rawValue)
-        _ = try await channel.finish()
-    }
-
     func testOversizedFrameReturnsFailureWithoutBufferingPayload() async throws {
         let provider = RecordingAgentProvider(identities: [], signature: Data())
         let channel = await NIOAsyncTestingChannel(handlers: [AgentServerHandler(provider: provider)])

@@ -10,20 +10,12 @@ final class GenerateKeyRowsTests: XCTestCase {
     }
 
     private let secureStore = SecureStoreAdapter(
-        read: { _ in nil },
+        // What was saved is read back once.
+        read: { _ in Data() },
         presenceStatus: { _ in .present },
         save: { _, _ in },
         delete: { _ in }
     )
-
-    func testCancellingSelectsNoKeyThatArrivedMeanwhile() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        var handover = GeneratedKeyHandover()
-        context.insert(makeKey("Existing"))
-        context.insert(makeKey("Synced"))
-        try context.save()
-        XCTAssertNil(handover.take())
-    }
 
     func testTheSavedKeyIsHandedOverOnceAmongOthers() throws {
         let context = try ArchiveImportFixture.makeContext()

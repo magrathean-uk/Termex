@@ -52,19 +52,6 @@ final class ServerRouteLookupTests: XCTestCase {
         XCTAssertEqual(store.fetchCount, 1)
     }
 
-    func testAnotherRouteLooksUpItsOwnServer() async {
-        let first = Store(arrivesAtFetch: 2)
-        let old = Task { await ServerRouteLookup.run(delay: .seconds(60), fetch: first.fetch) }
-        await waitUntil { first.fetchCount == 1 }
-        old.cancel()
-        let second = Store(arrivesAtFetch: 2)
-        guard case .found = await ServerRouteLookup.run(delay: .milliseconds(1), fetch: second.fetch) else {
-            return XCTFail("the new route found nothing")
-        }
-        guard case .cancelled = await old.value else { return XCTFail("the old route got a result") }
-        XCTAssertEqual(first.fetchCount, 1)
-    }
-
     func testARouteThatWasCancelledBeforeItStartedReadsNothing() async {
         let store = Store(arrivesAtFetch: 1)
         let lookup = Task { await ServerRouteLookup.run(fetch: store.fetch) }

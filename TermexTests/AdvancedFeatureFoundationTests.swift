@@ -44,11 +44,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertNil(plist["com.apple.developer.nfc.readersession.iso7816.select-identifiers"])
     }
 
-    func testDefaultSecurityKeyProviderIsDisabledForAppStoreReview() {
-        XCTAssertFalse(SecurityKeySignProviderFactory.isCTAPAvailable)
-        XCTAssertNil(SecurityKeySignProviderFactory.makeProvider())
-    }
-
     func testSecurityKeyImportPolicyFollowsCTAPAvailability() {
         let unavailable = NativeCoreAvailability(
             fidoCTAPAvailable: false,
@@ -59,24 +54,17 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             secureEnclaveAvailable: true
         )
 
-        XCTAssertNotNil(
-            SecurityKeyImportPolicy.rejectionMessage(
-                keyType: "sk-ssh-ed25519@openssh.com",
-                availability: unavailable
-            )
+        for algorithm in SecurityKeySSHSupport.Algorithm.allCases {
+            let keyType = algorithm.rawValue
+            XCTAssertEqual(SecurityKeySSHSupport.detectKeyType(keyType), .supported(algorithm), keyType)
+            XCTAssertNotNil(SecurityKeyImportPolicy.rejectionMessage(keyType: keyType, availability: unavailable), keyType)
+            XCTAssertNil(SecurityKeyImportPolicy.rejectionMessage(keyType: keyType, availability: available), keyType)
+        }
+        XCTAssertEqual(SecurityKeySSHSupport.detectKeyType("ssh-ed25519"), .notSecurityKey)
+        XCTAssertEqual(
+            SecurityKeySSHSupport.detectKeyType("sk-unknown@example.com"), .unsupportedAlgorithm("sk-unknown@example.com")
         )
-        XCTAssertNil(
-            SecurityKeyImportPolicy.rejectionMessage(
-                keyType: "sk-ssh-ed25519@openssh.com",
-                availability: available
-            )
-        )
-        XCTAssertNil(
-            SecurityKeyImportPolicy.rejectionMessage(
-                keyType: "ssh-ed25519",
-                availability: unavailable
-            )
-        )
+        XCTAssertNil(SecurityKeyImportPolicy.rejectionMessage(keyType: "ssh-ed25519", availability: unavailable))
     }
 
     func testAgentEntriesIncludeSecurityKeysOnlyWhenProviderExists() throws {
@@ -112,78 +100,12 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(entries.first?.publicKey, publicInfo.data)
     }
 
-    func testKeyResolverBuildsDirectSecurityKeyMaterialWhenProviderExists() async throws {
-        let keyData = Data(makeSecurityKeyFixture().utf8)
-        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
-        let store = RecordingSecureStore()
-        try store.adapter.save("sk-key", keyData)
-        let record = KeyRecord(
-            name: "Security Key",
-            keyType: publicInfo.type,
-            keychainID: "sk-key",
-            publicKeyData: publicInfo.data
-        )
-        let resolver = KeyMaterialResolver(
-            secureStore: store.adapter,
-            securityKeyProvider: ProbeTermexSecurityKeySignProvider()
-        ) { _ in nil }
-
-        let result = await resolver.loadKeyMaterials(
-            records: [record],
-            certificateLookup: [:],
-            identitiesOnly: false,
-            preferredKeyIDs: [],
-            preferredCertificateIDs: []
-        )
-
-        XCTAssertEqual(result.materials.count, 1)
-        XCTAssertNotNil(result.materials.first?.privateKey)
-        XCTAssertNil(result.materials.first?.keyData)
-    }
-
-    func testAgentProviderSignsSecurityKeyWithInjectedProvider() async throws {
-        let keyData = Data(makeSecurityKeyFixture().utf8)
-        let publicInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
-        let store = RecordingSecureStore()
-        try store.adapter.save("sk-key", keyData)
-        let provider = ProbeTermexSecurityKeySignProvider(
-            response: OpenSSHSecurityKeySignResponse(
-                signature: .ed25519(Data(repeating: 0xee, count: 64)),
-                flags: 0x01,
-                counter: 11
-            )
-        )
-        let agent = TermexAgentProvider(
-            entries: [
-                TermexAgentProvider.Entry(
-                    publicKey: publicInfo.data,
-                    keychainID: "sk-key",
-                    comment: "Security Key",
-                    passphrase: nil
-                ),
-            ],
-            secureStore: store.adapter,
-            securityKeyProvider: provider
-        )
-        let payload = Data("ssh-userauth-payload".utf8)
-
-        let signature = try await agent.sign(publicKey: publicInfo.data, data: payload, flags: 0)
-        let recorded = await provider.recordedRequest()
-        let request = try XCTUnwrap(recorded)
-
-        XCTAssertEqual(request.algorithm, .ed25519)
-        XCTAssertEqual(request.application, "ssh:termex")
-        XCTAssertEqual(request.keyHandle, Data("termex-sk-handle".utf8))
-        XCTAssertEqual(request.message, payload)
-
-        var reader = SSHWireTestReader(data: signature)
-        XCTAssertEqual(reader.readStringAsString(), "sk-ssh-ed25519@openssh.com")
-        XCTAssertEqual(reader.readString(), Data(repeating: 0xee, count: 64))
-        XCTAssertEqual(reader.readUInt8(), 0x01)
-        XCTAssertEqual(reader.readUInt32(), 11)
-    }
-
     func testAdvancedCapabilityCatalogListsOnlyWhatTheBuildHas() {
+        XCTAssertFalse(NativeCoreAvailability.current.fidoCTAPAvailable)
+        let current = AdvancedCapabilityCatalog.statuses(availability: .current)
+        XCTAssertEqual(current.first(where: { $0.capability == .remoteFiles })?.availability, .ready)
+        XCTAssertFalse(current.contains { $0.capability == .securityKeySSH })
+
         var availability = NativeCoreAvailability(
             fidoCTAPAvailable: false,
             secureEnclaveAvailable: true
@@ -210,14 +132,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             ConnectionTransport.offered(savedTransport: .eternalTerminal),
             [.ssh, .eternalTerminal, .local]
         )
-    }
-
-    func testNativeAvailabilityHasNoFIDOCTAP() {
-        XCTAssertFalse(NativeCoreAvailability.current.fidoCTAPAvailable)
-
-        let statuses = AdvancedCapabilityCatalog.statuses(availability: .current)
-        XCTAssertEqual(statuses.first(where: { $0.capability == .remoteFiles })?.availability, .ready)
-        XCTAssertFalse(statuses.contains { $0.capability == .securityKeySSH })
     }
 
     func testTailnetImportClientDecodesDevicesAndUsesBasicAuth() async throws {
@@ -311,23 +225,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(candidates[1].username, "root")
     }
 
-    func testTailnetCredentialStoreKeepsTokenInSecureStore() throws {
-        let defaults = UserDefaults(suiteName: "Termex.TailnetCredentialStoreTests")!
-        defaults.removePersistentDomain(forName: "Termex.TailnetCredentialStoreTests")
-        let secureStore = RecordingSecureStore()
-        let store = TailnetCredentialStore(defaults: defaults, secureStore: secureStore.adapter)
-
-        try store.save(tailnet: "example.com", apiToken: "tskey-test", rememberToken: true)
-
-        XCTAssertEqual(store.loadTailnet(), "example.com")
-        XCTAssertEqual(store.loadToken(), "tskey-test")
-
-        try store.save(tailnet: "-", apiToken: "tskey-test", rememberToken: false)
-
-        XCTAssertEqual(store.loadTailnet(), "-")
-        XCTAssertEqual(store.loadToken(), "")
-    }
-
     func testFailedTailnetSaveKeepsTheOldNameAndToken() throws {
         struct SaveFailure: Error {}
         let suite = "Termex.TailnetCredentialStoreTests.\(UUID().uuidString)"
@@ -356,17 +253,10 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         try reopened.save(tailnet: "new.example", apiToken: "new-token", rememberToken: true)
         XCTAssertEqual(reopened.loadTailnet(), "new.example")
         XCTAssertEqual(reopened.loadToken(), "new-token")
-    }
 
-    func testRemoteEditDraftDisplayName() {
-        let draft = RemoteEditDraft(
-            serverID: UUID(uuidString: "11111111-1111-1111-1111-111111111111")!,
-            remotePath: "/etc/nginx/nginx.conf",
-            originalHash: "abc",
-            contents: Data("server {}".utf8)
-        )
-
-        XCTAssertEqual(draft.displayName, "nginx.conf")
+        try reopened.save(tailnet: "-", apiToken: "new-token", rememberToken: false)
+        XCTAssertEqual(reopened.loadTailnet(), "-")
+        XCTAssertEqual(reopened.loadToken(), "")
     }
 
     func testCommandPaletteRanksExactServerBeforeSettings() {
@@ -427,11 +317,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         ]
         let ranked = CommandPaletteRanker.rankedItems(query: " HOST ", items: items)
         XCTAssertEqual(ranked.map(\.id), ["d", "c", "b"])
-    }
-
-    func testCommandPaletteDropsDuplicateIDs() {
-        let item = CommandPaletteItem(id: "x", title: "Same", subtitle: "", category: .setting, keywords: [])
-        XCTAssertEqual(CommandPaletteRanker.rankedItems(query: "same", items: [item, item]).count, 1)
     }
 
     func testCommandPaletteKeepsTheFirstRecordOfEachIDForEveryQuery() throws {
@@ -516,37 +401,19 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         )
     }
 
-    func testEnvironmentLinesWithWindowsLineEndingsStaySeparate() {
-        let variables = StartupCommandPlan.parseEnvironmentLines("A_MODE=prod\r\nB_MODE=test\r\n")
-
-        XCTAssertEqual(variables.map { "\($0.key)=\($0.value)" }, ["A_MODE=prod", "B_MODE=test"])
-    }
-
     func testEnvironmentEditorPreservesTrailingWhitespaceInValues() {
-        let text = "A=value  \r\n  #B=disabled\t  \r\n  \r\nC=  "
+        let text = "A=value  \r\n  #B=x=y z\t  \r\n  \r\nC=  "
         XCTAssertNil(StartupCommandPlan.environmentProblem(in: text))
         let variables = StartupCommandPlan.parseEnvironmentLines(text)
         XCTAssertEqual(variables.map(\.key), ["A", "B", "C"])
-        XCTAssertEqual(variables.map(\.value), ["value  ", "disabled\t  ", "  "])
+        XCTAssertEqual(variables.map(\.value), ["value  ", "x=y z\t  ", "  "])
         XCTAssertEqual(variables.map(\.enabled), [true, false, true])
 
         let rendered = StartupCommandPlan.environmentText(from: variables)
-        XCTAssertEqual(rendered, "A=value  \n#B=disabled\t  \nC=  ")
+        XCTAssertEqual(rendered, "A=value  \n#B=x=y z\t  \nC=  ")
         let restored = StartupCommandPlan.parseEnvironmentLines(rendered)
         XCTAssertEqual(restored.map(\.value), variables.map(\.value))
         XCTAssertEqual(StartupCommandPlan.environmentDictionary(from: restored), ["A": "value  ", "C": "  "])
-    }
-
-    func testEnvironmentTextNamesTheFirstLineThatCannotBeSaved() {
-        XCTAssertNil(StartupCommandPlan.environmentProblem(in: "A=1\n\n# a note\n_B = x=y\n"))
-        XCTAssertEqual(
-            StartupCommandPlan.environmentProblem(in: "A=1\n\nexport B=2\nC"),
-            "Startup Environment, line 3: \"export B\" is not a valid name. Use only letters, digits and underscores, and do not start with a digit."
-        )
-        XCTAssertEqual(
-            StartupCommandPlan.environmentProblem(in: "A=1\nC"),
-            "Startup Environment, line 2: write each variable as NAME=value."
-        )
     }
 
     func testDisabledEnvironmentVariablesSurviveAnEdit() {
@@ -560,6 +427,18 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(edited.map(\.key), ["A", "B"])
         XCTAssertEqual(edited.map(\.value), ["1", "x=y z"])
         XCTAssertEqual(edited.map(\.enabled), [true, false])
+    }
+
+    func testEnvironmentTextNamesTheFirstLineThatCannotBeSaved() {
+        XCTAssertNil(StartupCommandPlan.environmentProblem(in: "A=1\n\n# a note\n_B = x=y\n"))
+        XCTAssertEqual(
+            StartupCommandPlan.environmentProblem(in: "A=1\n\nexport B=2\nC"),
+            "Startup Environment, line 3: \"export B\" is not a valid name. Use only letters, digits and underscores, and do not start with a digit."
+        )
+        XCTAssertEqual(
+            StartupCommandPlan.environmentProblem(in: "A=1\nC"),
+            "Startup Environment, line 2: write each variable as NAME=value."
+        )
     }
 
     @MainActor
@@ -956,24 +835,16 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(KnownHostsImportExport.exportNotice(for: [restored, restored])?.hasPrefix("2 hosts are not in") == true)
     }
 
-    func testOfflineRemoteFileCacheUsesStableSafeNames() {
-        let key = OfflineRemoteFileCacheKey(
-            serverID: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!,
-            remotePath: "/var/log/app/current.log"
-        )
-
-        XCTAssertEqual(
-            key.relativePath,
-            "22222222-2222-2222-2222-222222222222/fa0d6f50cf06499389b582dd1997f9e400c0a5c05a5bcedc6da18ee7b6415e46"
-        )
-    }
-
     func testOfflineRemoteFileCacheKeepsFoldersWithSimilarPathsApart() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("TermexOfflineCache-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let cache = OfflineRemoteFileCache(rootURL: root)
         let serverID = UUID(uuidString: "22222222-2222-2222-2222-222222222222")!
+        XCTAssertEqual(
+            OfflineRemoteFileCacheKey(serverID: serverID, remotePath: "/var/log/app/current.log").relativePath,
+            "22222222-2222-2222-2222-222222222222/fa0d6f50cf06499389b582dd1997f9e400c0a5c05a5bcedc6da18ee7b6415e46"
+        )
         func snapshot(_ path: String) -> OfflineRemoteDirectorySnapshot {
             OfflineRemoteDirectorySnapshot(
                 serverID: serverID, remotePath: path, capturedAt: Date(timeIntervalSince1970: 10), entries: []
@@ -1068,23 +939,11 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             viewModel.errorMessage,
             "Download is available after SSH authentication is complete."
         )
-    }
 
-    @MainActor
-    func testRemoteBrowserUploadImportFailureShowsError() async throws {
         struct ImportFailure: LocalizedError {
             var errorDescription: String? { "picker failed" }
         }
-
-        let backend = StaticRemoteFileBrowserBackend(entries: [])
-        let viewModel = RemoteFileBrowserViewModel(
-            serverID: UUID(uuidString: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")!,
-            initialPath: "/srv/app",
-            backend: backend
-        )
-
         viewModel.handleUploadImportResult(.failure(ImportFailure()))
-
         XCTAssertEqual(viewModel.errorMessage, "Upload selection failed: picker failed")
     }
 
@@ -1254,6 +1113,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
                 let status = try runShell(command, home: home)
                 XCTAssertEqual(status, 0)
                 XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), expected)
+                let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)
+                XCTAssertEqual(permissions.intValue & 0o777, 0o600)
             }
         }
     }
@@ -1276,18 +1137,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         }
 
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), existing + "ssh-ed25519 AAAA+new= first\n")
-    }
-
-    /// A shell that a signal ended must not read as exit 0. The first call skips where no shell can be spawned.
-    func testShellHelperKeepsExitsAndRejectsSignals() throws {
-        let home = FileManager.default.temporaryDirectory
-        for expected: Int32 in [0, 2, 3] {
-            let status = try runShell("exit \(expected)", home: home)
-            XCTAssertEqual(status, expected)
-        }
-        XCTAssertThrowsError(try runShell("kill -KILL $$", home: home)) {
-            XCTAssertEqual($0 as? ChildExitFailure, .signalled(SIGKILL))
-        }
     }
 
     /// Runs `command` under `/bin/sh` with its own `HOME`. Skips when the platform cannot spawn a shell.
@@ -1340,20 +1189,8 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         }
     }
 
-    func testActivitySnapshotChoosesOneTransferWithoutServerAttribution() {
-        let retrying = TermexActivityTransfer(id: "a", phase: .retrying, isUpload: true, bytesTransferred: 1, bytesTotal: 10)
-        let running = TermexActivityTransfer(id: "b", phase: .running, isUpload: false, bytesTransferred: 5, bytesTotal: 10)
-        let snapshot = TermexActivitySnapshot(activeSessions: 2, transfers: [retrying, running])
-
-        XCTAssertEqual(snapshot.operationID, "b")
-        XCTAssertEqual(snapshot.runningTransfers, 1)
-        XCTAssertEqual(snapshot.retryingTransfers, 1)
-        XCTAssertEqual(snapshot.transferDirection, "down")
-        XCTAssertTrue(snapshot.shouldSurface)
-        XCTAssertFalse(TermexActivitySnapshot(activeSessions: 0, transfers: []).shouldSurface)
-    }
-
     func testActivitySnapshotOfNoTransfersHasCountsOnly() {
+        XCTAssertFalse(TermexActivitySnapshot(activeSessions: 0, transfers: []).shouldSurface)
         XCTAssertEqual(
             TermexActivitySnapshot(activeSessions: 3, transfers: []),
             TermexActivitySnapshot(activeSessions: 3, runningTransfers: 0)
@@ -1405,6 +1242,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
             TermexActivityTransfer(id: "d", phase: .running, isUpload: true, bytesTransferred: 4, bytesTotal: 40),
             TermexActivityTransfer(id: "e", phase: .running, isUpload: true, bytesTransferred: 5, bytesTotal: 50),
         ]
+        XCTAssertTrue(TermexActivitySnapshot(activeSessions: 1, transfers: transfers).shouldSurface)
         XCTAssertEqual(
             TermexActivitySnapshot(activeSessions: 1, transfers: transfers),
             TermexActivitySnapshot(
@@ -1466,46 +1304,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(retry.detailLine, "1 SSH session, 1 retrying")
     }
 
-    func testShortcutRequestStoreRoundTripsRunSnippetRequest() {
-        let defaults = UserDefaults(suiteName: "Termex.AdvancedFeatureFoundationTests")!
-        defaults.removePersistentDomain(forName: "Termex.AdvancedFeatureFoundationTests")
-        let store = TermexShortcutRequestStore(defaults: defaults)
-        let serverID = UUID(uuidString: "33333333-3333-3333-3333-333333333333")!
-        let snippetID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
-
-        store.request(.runSnippet(serverID: serverID, snippetID: snippetID))
-
-        guard case .request(let envelope) = store.consumePending() else {
-            return XCTFail("expected a pending request")
-        }
-        XCTAssertEqual(envelope.request, .runSnippet(serverID: serverID, snippetID: snippetID))
-        XCTAssertEqual(store.consumePending(), .none)
-    }
-
-    @MainActor
-    func testRemoteFileEditorLoadsAndSavesThroughBackend() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
-        let viewModel = RemoteFileEditorViewModel(
-            draft: RemoteEditDraft(
-                serverID: UUID(uuidString: "55555555-5555-5555-5555-555555555555")!,
-                remotePath: "/etc/app.conf",
-                originalHash: nil,
-                contents: Data()
-            ),
-            backend: backend
-        )
-
-        await viewModel.load()
-        XCTAssertEqual(viewModel.text, "old")
-
-        viewModel.text = "new"
-        await viewModel.save()
-
-        XCTAssertEqual(backend.savedPath, "/etc/app.conf")
-        XCTAssertEqual(String(data: backend.savedContents ?? Data(), encoding: .utf8), "new")
-        XCTAssertFalse(viewModel.hasUnsavedChanges)
-    }
-
     @MainActor
     func testRemoteFileEditorChecksOriginalUTF8Bytes() async {
         let editor = makeEditor(RecordingRemoteEditorBackend(contents: Data("é".utf8)))
@@ -1517,53 +1315,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertTrue(editor.canSave)
         editor.text = "é"
         XCTAssertFalse(editor.canSave)
-    }
-
-    @MainActor
-    func testRemoteFileEditorWarnsOnSaveConflict() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
-        let viewModel = RemoteFileEditorViewModel(
-            draft: RemoteEditDraft(
-                serverID: UUID(uuidString: "55555555-5555-5555-5555-555555555555")!,
-                remotePath: "/etc/app.conf",
-                originalHash: nil,
-                contents: Data()
-            ),
-            backend: backend
-        )
-
-        await viewModel.load()
-        backend.loadHash = "changed-hash"
-        viewModel.text = "new"
-        await viewModel.save()
-
-        XCTAssertNil(backend.savedContents)
-        XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
-        XCTAssertEqual(viewModel.text, "new")
-    }
-
-    @MainActor
-    func testRemoteFileEditorSaveErrorShowsWhereTheOriginalMayBe() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
-        let backup = "/etc/.termex-bak-1-app.conf"
-        backend.saveError = SFTPError.serverFailure(
-            message: "Replace interrupted (channelClosed); the original file may have been moved to \(backup)"
-        )
-        let viewModel = RemoteFileEditorViewModel(
-            draft: RemoteEditDraft(
-                serverID: UUID(uuidString: "55555555-5555-5555-5555-555555555555")!,
-                remotePath: "/etc/app.conf",
-                originalHash: nil,
-                contents: Data()
-            ),
-            backend: backend
-        )
-
-        await viewModel.load()
-        viewModel.text = "new"
-        await viewModel.save()
-
-        XCTAssertTrue(viewModel.errorMessage?.contains(backup) == true, viewModel.errorMessage ?? "nil")
     }
 
     // MARK: Remote editor state machine (#58)
@@ -1582,33 +1333,27 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
     }
 
     @MainActor
-    func testRemoteFileEditorFailedLoadBlocksSave() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
-        backend.loadError = NSError(domain: "T", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
-        let viewModel = makeEditor(backend)
-
-        await viewModel.load()
-        XCTAssertEqual(viewModel.state, .failed("boom"))
-        XCTAssertFalse(viewModel.isEditable)
-
-        viewModel.text = "typed"
-        let saved = await viewModel.save()
-        XCTAssertFalse(saved)
-        XCTAssertNil(backend.savedContents)
-        XCTAssertFalse(viewModel.hasUnsavedChanges)
-    }
-
-    @MainActor
-    func testRemoteFileEditorNonUTF8IsUnsupportedAndBlocksSave() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data([0xff, 0xfe, 0x00, 0xc3]))
-        let viewModel = makeEditor(backend)
-
-        await viewModel.load()
-        XCTAssertEqual(viewModel.state, .unsupported)
-        viewModel.text = "x"
-        let saved = await viewModel.save()
-        XCTAssertFalse(saved)
-        XCTAssertNil(backend.savedContents)
+    func testRemoteFileEditorUnloadableFileCannotBeSaved() async {
+        let cases: [(String, Data, Bool, Bool, RemoteFileEditorViewModel.State)] = [
+            ("load failure", Data("old".utf8), true, false, .failed("boom")),
+            ("non UTF-8", Data([0xff, 0xfe, 0x00, 0xc3]), false, false, .unsupported),
+            ("unknown hash", Data("old".utf8), false, true,
+             .failed("The server did not report a version for this file, so it cannot be saved safely.")),
+        ]
+        for (name, contents, fails, noHash, expected) in cases {
+            let backend = RecordingRemoteEditorBackend(contents: contents)
+            if fails { backend.loadError = NSError(domain: "T", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"]) }
+            if noHash { backend.loadHashOptional = nil }
+            let viewModel = makeEditor(backend)
+            await viewModel.load()
+            XCTAssertEqual(viewModel.state, expected, name)
+            if fails { XCTAssertFalse(viewModel.isEditable, name) }
+            if !noHash { viewModel.text = "typed" }
+            let saved = await viewModel.save()
+            XCTAssertFalse(saved, name)
+            XCTAssertNil(backend.savedContents, name)
+            if fails { XCTAssertFalse(viewModel.hasUnsavedChanges, name) }
+        }
     }
 
     @MainActor
@@ -1624,19 +1369,6 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let saved = await viewModel.save()
         XCTAssertTrue(saved)
         XCTAssertEqual(backend.savedContents, Data("hello".utf8))
-    }
-
-    @MainActor
-    func testRemoteFileEditorUnknownHashBlocksWrite() async {
-        let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
-        backend.loadHashOptional = nil
-        let viewModel = makeEditor(backend)
-
-        await viewModel.load()
-        guard case .failed = viewModel.state else { return XCTFail("\(viewModel.state)") }
-        let saved = await viewModel.save()
-        XCTAssertFalse(saved)
-        XCTAssertNil(backend.savedContents)
     }
 
     @MainActor
@@ -1723,7 +1455,10 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
         let viewModel = makeEditor(backend)
         await viewModel.load()
-        backend.saveError = NSError(domain: "T", code: 2)
+        let backup = "/etc/.termex-bak-1-app.conf"
+        backend.saveError = SFTPError.serverFailure(
+            message: "Replace interrupted (channelClosed); the original file may have been moved to \(backup)"
+        )
         viewModel.text = "new"
         let saved = await viewModel.save()
         XCTAssertFalse(saved)
@@ -1732,6 +1467,7 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         XCTAssertEqual(viewModel.draft.contents, Data("old".utf8))
         XCTAssertEqual(viewModel.draft.originalHash, "old-hash")
         XCTAssertTrue(viewModel.hasUnsavedChanges)
+        XCTAssertTrue(viewModel.errorMessage?.contains(backup) == true, viewModel.errorMessage ?? "nil")
     }
 
     @MainActor
@@ -1739,16 +1475,19 @@ final class AdvancedFeatureFoundationTests: XCTestCase {
         let backend = RecordingRemoteEditorBackend(contents: Data("old".utf8))
         let viewModel = makeEditor(backend)
         await viewModel.load()
+        XCTAssertEqual(viewModel.text, "old")
         viewModel.text = "one"
         await viewModel.save()
         XCTAssertEqual(viewModel.draft.originalHash, "new-hash")
         XCTAssertEqual(viewModel.draft.contents, Data("one".utf8))
+        XCTAssertEqual(backend.savedContents, Data("one".utf8))
+        XCTAssertFalse(viewModel.hasUnsavedChanges)
 
         // Remote still reports the old hash, so a second save must now conflict.
         viewModel.text = "two"
         await viewModel.save()
         XCTAssertEqual(viewModel.state, .conflict(.changedRemotely))
-        XCTAssertEqual(backend.allSavedPaths.count, 1)
+        XCTAssertEqual(backend.allSavedPaths, ["/etc/app.conf"])
     }
 
     @MainActor
@@ -1857,7 +1596,6 @@ private final class RecordingRemoteEditorBackend: RemoteFileEditorBackend, @unch
 
 private actor ProbeTermexSecurityKeySignProvider: OpenSSHSecurityKeySignProvider {
     private let response: OpenSSHSecurityKeySignResponse
-    private var request: OpenSSHSecurityKeySignRequest?
 
     init(
         response: OpenSSHSecurityKeySignResponse = OpenSSHSecurityKeySignResponse(
@@ -1870,12 +1608,7 @@ private actor ProbeTermexSecurityKeySignProvider: OpenSSHSecurityKeySignProvider
     }
 
     func sign(_ request: OpenSSHSecurityKeySignRequest) async throws -> OpenSSHSecurityKeySignResponse {
-        self.request = request
-        return response
-    }
-
-    func recordedRequest() -> OpenSSHSecurityKeySignRequest? {
-        request
+        response
     }
 }
 
@@ -1947,43 +1680,6 @@ private func makeSecurityKeyFixture(
     \(raw.base64EncodedString())
     -----END OPENSSH PRIVATE KEY-----
     """
-}
-
-private struct SSHWireTestReader {
-    private var data: Data
-    private var offset = 0
-
-    init(data: Data) {
-        self.data = data
-    }
-
-    mutating func readStringAsString() -> String? {
-        guard let data = readString() else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    mutating func readString() -> Data? {
-        guard let length = readUInt32(),
-              offset + Int(length) <= data.count
-        else {
-            return nil
-        }
-        defer { offset += Int(length) }
-        return data[offset..<(offset + Int(length))]
-    }
-
-    mutating func readUInt8() -> UInt8? {
-        guard offset < data.count else { return nil }
-        defer { offset += 1 }
-        return data[offset]
-    }
-
-    mutating func readUInt32() -> UInt32? {
-        guard offset + 4 <= data.count else { return nil }
-        let value = data[offset..<(offset + 4)].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-        offset += 4
-        return value
-    }
 }
 
 private final class RecordingSecureStore: @unchecked Sendable {

@@ -4,17 +4,6 @@ import XCTest
 
 @MainActor
 final class SharedServerDiscoveryTests: XCTestCase {
-    func testDemoModeListsASampleWithoutSearchingTheNetwork() {
-        let discovery = SharedServerDiscovery(isDemoMode: { true })
-        defer { discovery.stop() }
-
-        discovery.start()
-
-        XCTAssertFalse(discovery.isBrowsing)
-        XCTAssertEqual(discovery.state, .ready)
-        XCTAssertFalse(discovery.services.isEmpty)
-    }
-
     func testAFailedLookupIsNotShownAsResolving() {
         var service = DiscoveredSSHService(id: "s", serviceName: "Office", hostName: nil, port: nil)
         XCTAssertEqual(service.endpointDescription, "Resolving")
@@ -34,14 +23,12 @@ final class SharedServerDiscoveryTests: XCTestCase {
         XCTAssertTrue(service.canSave)
     }
 
-    func testQueuedCallbacksOfAReplacedBrowserAreIgnored() async throws {
+    func testLateCallbacksOfAReplacedBrowserChangeNothing() async throws {
         let network = FakeNetwork()
         let discovery = network.makeDiscovery()
         defer { discovery.stop() }
         discovery.start()
         let first = try XCTUnwrap(network.browsers.last)
-
-        // Both callbacks have fired, but their work still waits for the main actor.
         first.deliver(["Old"])
         first.report(.failed(.posix(.ENETDOWN)))
         discovery.refresh()
@@ -51,23 +38,8 @@ final class SharedServerDiscoveryTests: XCTestCase {
         second.report(.ready)
         second.deliver(["New"])
         await network.settle()
-
         XCTAssertEqual(discovery.services.map(\.serviceName), ["New"])
         XCTAssertEqual(discovery.state, .ready)
-        XCTAssertEqual(network.lookedUpNames, ["New"])
-    }
-
-    func testLateCallbacksOfAReplacedBrowserChangeNothing() async throws {
-        let network = FakeNetwork()
-        let discovery = network.makeDiscovery()
-        defer { discovery.stop() }
-        discovery.start()
-        let first = try XCTUnwrap(network.browsers.last)
-        discovery.refresh()
-        let second = try XCTUnwrap(network.browsers.last)
-        second.report(.ready)
-        second.deliver(["New"])
-        await network.settle()
         let lookup = try XCTUnwrap(network.resolvers.last)
 
         for late in [NWBrowser.State.failed(.posix(.ENETDOWN)), .waiting(.posix(.ENETDOWN)), .ready] {

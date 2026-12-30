@@ -11,22 +11,18 @@ import XCTest
 final class TerminalCommandsTests: XCTestCase {
     // MARK: Registry
 
-    func testEveryAdvertisedShortcutIsBoundByTheMenuOrEscapeRouting() {
+    func testAdvertisedListMatchesTheDocumentedShortcuts() {
         for command in TerminalCommand.advertised {
+            XCTAssertEqual(TerminalCommand.menuItems.contains(command), command.appearsInMenu, "\(command)")
             if command.appearsInMenu {
                 XCTAssertNotNil(command.shortcut, "\(command) is listed but not bound")
             } else {
                 XCTAssertEqual(command, .sendEscape)
             }
         }
-    }
-
-    func testNoTwoCommandsShareAShortcut() {
-        let labels = TerminalCommand.advertised.compactMap(\.shortcutLabel)
-        XCTAssertEqual(labels.count, Set(labels).count, "duplicate shortcut in \(labels)")
-    }
-
-    func testAdvertisedListMatchesTheDocumentedShortcuts() {
+        XCTAssertNil(TerminalCommand.resetTerminal.shortcut)
+        XCTAssertTrue(TerminalCommand.menuItems.contains(.resetTerminal))
+        XCTAssertFalse(TerminalCommand.advertised.contains(.resetTerminal))
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: TerminalCommand.advertised.map { ($0, $0.shortcutLabel ?? "") }),
             [
@@ -38,13 +34,10 @@ final class TerminalCommandsTests: XCTestCase {
         )
     }
 
-    func testResetTerminalHasNoShortcutButIsInTheMenu() {
-        XCTAssertNil(TerminalCommand.resetTerminal.shortcut)
-        XCTAssertTrue(TerminalCommand.menuItems.contains(.resetTerminal))
-        XCTAssertFalse(TerminalCommand.advertised.contains(.resetTerminal))
-    }
-
     func testCloseTitleNamesTheScopeAndMissingHandlersDisable() {
+        let detail = TerminalCommand.closeTerminal.settingsDetail
+        XCTAssertTrue(detail.contains("Disconnect and Close Pane"), detail)
+        XCTAssertTrue(detail.contains("Leave Terminal in full screen (the session keeps running)"), detail)
         var runs = 0
         let actions = TerminalCommandActions(closeTitle: "Close Pane", handlers: [.clearScreen: { runs += 1 }])
         XCTAssertEqual(actions.title(for: .closeTerminal), "Close Pane")
@@ -53,12 +46,6 @@ final class TerminalCommandsTests: XCTestCase {
         actions.perform(.clearScreen)
         actions.perform(.reconnect)
         XCTAssertEqual(runs, 1)
-    }
-
-    func testKeyboardHelpSaysThatClosingAPaneDisconnects() {
-        let detail = TerminalCommand.closeTerminal.settingsDetail
-        XCTAssertTrue(detail.contains("Disconnect and Close Pane"), detail)
-        XCTAssertTrue(detail.contains("Leave Terminal in full screen (the session keeps running)"), detail)
     }
 
     func testEscapeGoesToAModalBeforeTheTerminal() {
@@ -221,6 +208,13 @@ final class TerminalCommandsTests: XCTestCase {
         }
     }
 
+    func testIngestPassesBytesThroughExistingFeedPath() {
+        let controller = TerminalController()
+        controller.ingest(Data("hello\n".utf8))
+        XCTAssertNil(controller.remoteCWD)
+        XCTAssertEqual(controller.transcriptText(), "hello\n")
+    }
+
     /// A view that is made later gets the transcript, so that must hold what still counts, in order: a clear
     /// that is missing or comes late shows old text again, or hides new output.
     func testNewViewReplaysClearAndResetInTheOrderTheyHappened() {
@@ -234,6 +228,7 @@ final class TerminalCommandsTests: XCTestCase {
             defer { controller.dispose() }
             for chunk in ["old-1\r\n", "old-2\r\n"] { controller.ingest(Data(chunk.utf8)) }
             XCTAssertEqual(controller.transcriptText(), "old-1\r\nold-2\r\n", action.name)
+            XCTAssertNil(controller.remoteCWD, action.name)
             action.run(controller)
             for chunk in ["new-1\r\n", "new-2"] { controller.ingest(Data(chunk.utf8)) }
             XCTAssertEqual(controller.transcriptText(), action.transcript, action.name)

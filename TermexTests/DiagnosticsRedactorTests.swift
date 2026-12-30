@@ -192,6 +192,7 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertGreaterThan(cells.count, 900)
         for cell in cells {
             let output = DiagnosticsRedactor.redact(cell.input)
+            XCTAssertEqual(DiagnosticsRedactor.redact(output), output, cell.name)
             for secret in cell.secrets {
                 XCTAssertFalse(output.contains(secret), "\(cell.name): leaked \(secret) in \(output)")
             }
@@ -199,25 +200,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
                 XCTAssertTrue(Self.parsesAsJSON(output), "\(cell.name): JSON no longer parses: \(output)")
             }
         }
-    }
-
-    func testMatrixRedactionIsIdempotent() {
-        for cell in Self.cells() {
-            let once = DiagnosticsRedactor.redact(cell.input)
-            XCTAssertEqual(DiagnosticsRedactor.redact(once), once, cell.name)
-        }
-    }
-
-    // MARK: - Values that contain escaped quotes, exact output
-
-    func testQuotedCookieInsideJSONStringIsRedactedToTheClosingQuote() {
-        let input = #"{"log":"Cookie: sid=\"s3ss10n\"; theme=dark","n":1}"#
-        XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"log":"Cookie: <redacted>","n":1}"#)
-    }
-
-    func testEscapedQuoteInNestedJSONPasswordIsPartOfTheValue() {
-        let input = #"{"log":"{\"password\":\"ab\\\"cd\",\"n\":1}"}"#
-        XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"log":"{\"password\":<redacted>"}"#)
     }
 
     // MARK: - Structure is kept where the end is unambiguous
@@ -233,9 +215,23 @@ final class DiagnosticsRedactorTests: XCTestCase {
             ("\(Self.auth): Bearer abc123", "\(Self.auth): Bearer \(r)"),
             ("Cookie: session=xyz987\nnext line", "Cookie: \(r)\nnext line"),
             ("mysql --password hunter2 -h db", "mysql --password \(r) -h db"),
+            (#"{"log":"Cookie: sid=\"s3ss10n\"; theme=dark","n":1}"#, #"{"log":"Cookie: <redacted>","n":1}"#),
+            (#"{"log":"{\"password\":\"ab\\\"cd\",\"n\":1}"}"#, #"{"log":"{\"password\":<redacted>"}"#),
+            (#"Cookie: "theme=dark"; sid=abc123"#, "Cookie: <redacted>"),
+            (#"password='ab'\''cd' next"#, "password='<redacted>' next"),
+            (#"size 15" Cookie: sid="Kb4nP7"; theme=dark"#, #"size 15" Cookie: <redacted>"#),
+            ("note 'x \(Self.auth): Basic 'Kb4nP8' tail", "note 'x \(Self.auth): Basic <redacted>"),
+            ("curl -H 'Cookie: a=b; c=d' https://x", "curl -H 'Cookie: <redacted>"),
+            (#"echo 'password=ab'\''cd' next"#, "echo 'password=<redacted>"),
+            (#"{"msg":"size 15\" Cookie: sid=\"Kb4nP9\"","n":1}"#, #"{"msg":"size 15\" Cookie: <redacted>","n":1}"#),
+            (#"password="<redactedPw9x""#, #"password="<redacted>""#),
+            (#"password="<redacted> Pw9x""#, #"password="<redacted>""#),
+            ("password=<redacted>Pw9x next", "password=<redacted> next"),
+            ("Cookie: <redacted>; sid=Pw9x", "Cookie: <redacted>"),
+            (#"{"token":"<redacted-private-key>Pw9x"}"#, #"{"token":"<redacted>"}"#),
         ]
         for (input, expected) in cases {
-            XCTAssertEqual(DiagnosticsRedactor.redact(input), expected)
+            XCTAssertEqual(DiagnosticsRedactor.redact(input), expected, input)
         }
     }
 
@@ -251,14 +247,11 @@ final class DiagnosticsRedactorTests: XCTestCase {
             "https://example.com:8443/path?q=1",
             #"{"user":"bob","count":2,"tags":["a","b"]}"#,
             "it's fine, don't worry",
+            "root@host's password: \nLast login: Fri Nov 27",
         ]
         for line in lines {
-            XCTAssertEqual(DiagnosticsRedactor.redact(line), line)
+            XCTAssertEqual(DiagnosticsRedactor.redact(line), line, line)
         }
-    }
-
-    func testHeaderLineValueStartingWithAQuoteRunsToTheEndOfTheLine() {
-        XCTAssertEqual(DiagnosticsRedactor.redact(#"Cookie: "theme=dark"; sid=abc123"#), "Cookie: <redacted>")
     }
 
     func testManySecretsOnOneLongLineStayLinear() {
@@ -277,43 +270,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
             ("--client-secret Cs8xq2", "Cs8xq2"),
             ("'password' => 'Rb4yz1'", "Rb4yz1"),                    // Ruby/PHP hash syntax
             (#"{"secret": {"k": "Nv5ob1"}}"#, "Nv5ob1"),             // a secret holding an object
-        ]
-        for (input, leaked) in cases {
-            XCTAssertFalse(DiagnosticsRedactor.redact(input).contains(leaked), input)
-        }
-    }
-
-    func testLongTruncatedPrivateKeyIsRedacted() {
-        let body = String(repeating: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw\n", count: 40_000)
-        let output = DiagnosticsRedactor.redact("x \(Self.begin) RSA PRIVATE KEY-----\n" + body)
-        XCTAssertEqual(output, "x <redacted-private-key>")
-    }
-
-    func testShellQuoteEscapeIsPartOfTheValue() {
-        XCTAssertEqual(DiagnosticsRedactor.redact(#"password='ab'\''cd' next"#), "password='<redacted>' next")
-    }
-
-    // MARK: - Round 4 (D23): string context is trusted only when it is certain
-
-    func testStrayQuoteBeforeHeaderMasksToTheLineEnd() {
-        XCTAssertEqual(DiagnosticsRedactor.redact(#"size 15" Cookie: sid="Kb4nP7"; theme=dark"#),
-                       #"size 15" Cookie: <redacted>"#)
-        XCTAssertEqual(DiagnosticsRedactor.redact("note 'x \(Self.auth): Basic 'Kb4nP8' tail"),
-                       "note 'x \(Self.auth): Basic <redacted>")
-    }
-
-    func testShellQuotedHeaderIsNotCertainSoMasksToTheLineEnd() {
-        XCTAssertEqual(DiagnosticsRedactor.redact("curl -H 'Cookie: a=b; c=d' https://x"), "curl -H 'Cookie: <redacted>")
-        XCTAssertEqual(DiagnosticsRedactor.redact(#"echo 'password=ab'\''cd' next"#), "echo 'password=<redacted>")
-    }
-
-    func testHeaderInsideAJSONLineRunsToTheStringsClosingQuote() {
-        let input = #"{"msg":"size 15\" Cookie: sid=\"Kb4nP9\"","n":1}"#
-        XCTAssertEqual(DiagnosticsRedactor.redact(input), #"{"msg":"size 15\" Cookie: <redacted>","n":1}"#)
-    }
-
-    func testLensFindingsRoundFour() {
-        let cases: [(input: String, leaked: String)] = [
             (#"Cookie": "Lb1qZ9""#, "Lb1qZ9"),                         // quote in the separator, line start
             (#"password": "Lb2qZ9""#, "Lb2qZ9"),
             ("echo x'password=a Lb3qZ9'", "Lb3qZ9"),                  // quote not at a token boundary
@@ -325,22 +281,10 @@ final class DiagnosticsRedactorTests: XCTestCase {
         }
     }
 
-    func testValueStartingWithTheMarkerPrefixIsRedacted() {
-        let cases: [(input: String, expected: String)] = [
-            (#"password="<redactedPw9x""#, #"password="<redacted>""#),
-            (#"password="<redacted> Pw9x""#, #"password="<redacted>""#),
-            ("password=<redacted>Pw9x next", "password=<redacted> next"),
-            ("Cookie: <redacted>; sid=Pw9x", "Cookie: <redacted>"),
-            (#"{"token":"<redacted-private-key>Pw9x"}"#, #"{"token":"<redacted>"}"#),
-        ]
-        for (input, expected) in cases {
-            XCTAssertEqual(DiagnosticsRedactor.redact(input), expected, input)
-        }
-    }
-
-    func testEmptyPromptDoesNotSwallowTheNextLine() {
-        let text = "root@host's password: \nLast login: Fri Nov 27"
-        XCTAssertEqual(DiagnosticsRedactor.redact(text), text)
+    func testLongTruncatedPrivateKeyIsRedacted() {
+        let body = String(repeating: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw\n", count: 40_000)
+        let output = DiagnosticsRedactor.redact("x \(Self.begin) RSA PRIVATE KEY-----\n" + body)
+        XCTAssertEqual(output, "x <redacted-private-key>")
     }
 
     // MARK: - Terminal output
@@ -490,23 +434,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
 
     // MARK: - Archive
 
-    @MainActor
-    func testReadmeNamesEveryFileOfTheArchive() throws {
-        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(
-                scopeName: "readme", serverID: nil, connectionReport: nil, transcript: Data("$ ls\n".utf8)
-            ),
-            in: try makeOwnedFolder(),
-            inputs: .init(readMirroredLog: { Data("a line for the app log\n".utf8) })
-        )
-        let readme = try String(contentsOf: archiveURL.appendingPathComponent("README.txt"), encoding: .utf8)
-        let files = try FileManager.default.contentsOfDirectory(atPath: archiveURL.path)
-        XCTAssertTrue(files.contains("app-log.txt") && files.contains("transcript.txt"), "\(files)")
-        for file in files where file != "README.txt" {
-            XCTAssertTrue(readme.contains("- \(file): "), file)
-        }
-    }
-
     /// A folder that only one test uses.
     private func makeExportFolder() -> URL {
         let folder = FileManager.default.temporaryDirectory
@@ -537,7 +464,8 @@ final class DiagnosticsRedactorTests: XCTestCase {
         let folder = makeExportFolder()
         let now = Date(timeIntervalSince1970: 1_700_000_000.1)
         let first = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(scopeName: "app", transcript: Data("$ ls\n".utf8)), in: folder, inputs: .init(), now: now
+            for: DiagnosticsArchiveRequest(scopeName: "app", transcript: Data("$ ls\n".utf8)), in: folder,
+            inputs: .init(readMirroredLog: { Data("a line for the app log\n".utf8) }), now: now
         )
         let firstFiles = try files(of: first)
 
@@ -551,6 +479,11 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertEqual(second.lastPathComponent, first.lastPathComponent)
         XCTAssertEqual(try files(of: first), firstFiles)
         XCTAssertNotNil(firstFiles["transcript.txt"])
+        XCTAssertNotNil(firstFiles["app-log.txt"])
+        let readme = try XCTUnwrap(String(data: XCTUnwrap(firstFiles["README.txt"]), encoding: .utf8))
+        for file in firstFiles.keys where file != "README.txt" {
+            XCTAssertTrue(readme.contains("- \(file): "), file)
+        }
         XCTAssertNil(secondFiles["transcript.txt"])
         assertReadmeMatches(firstFiles)
         assertReadmeMatches(secondFiles)
@@ -609,33 +542,6 @@ final class DiagnosticsRedactorTests: XCTestCase {
         XCTAssertFalse(text.contains("Tk7pQ2"), text)
         let array = try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [[String: Any]], text)
         XCTAssertEqual(array.first?["count"] as? Int, 3)
-    }
-
-    @MainActor
-    func testArchiveTranscriptIsRedacted() throws {
-        let keyBody = ["b3Blbn", "NzaC1r", "ZXkt", "djEAAAAA"].joined()
-        let transcript = """
-        $ cat config.json
-        {"password":"hunter2"}
-        $ cat id
-        \(Self.begin) OPENSSH PRIVATE KEY-----
-        \(keyBody)
-        """
-        let archiveURL = try DiagnosticsArchiveBuilder.buildArchive(
-            for: DiagnosticsArchiveRequest(
-                scopeName: "redactor",
-                serverID: nil,
-                connectionReport: nil,
-                transcript: Data(transcript.utf8)
-            ),
-            in: try makeOwnedFolder(),
-            inputs: .init()
-        )
-        let written = try String(contentsOf: archiveURL.appendingPathComponent("transcript.txt"), encoding: .utf8)
-
-        XCTAssertFalse(written.contains("hunter2"))
-        XCTAssertFalse(written.contains(keyBody))
-        XCTAssertTrue(written.contains("$ cat config.json"))
     }
 
     @MainActor

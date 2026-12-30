@@ -104,16 +104,22 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertFalse(text.contains("other,") || text.contains(", other"), text)
     }
 
-    func testImportThatKeepsTheRouteKeepsEveryPassword() throws {
+    func testImportThatLeavesTheRouteKeepsThePassword() throws {
         let context = try ArchiveImportFixture.makeContext()
         let server = makeServer("prod")
         context.insert(server)
         try context.save()
 
-        XCTAssertNil(try importConfig("Host prod\n  HostName PROD.example\n  ServerAliveInterval 30\n", in: context))
-        XCTAssertEqual(server.passwordKeychainID, "prod-password")
-        XCTAssertNil(try importConfig("Host prod\n  HostName prod.example\n  User deploy\n", in: context))
-        XCTAssertEqual(server.passwordKeychainID, "prod-password")
+        let cases = [
+            ("host case", "Host prod\n  HostName PROD.example\n  ServerAliveInterval 30\n"),
+            ("same user", "Host prod\n  HostName prod.example\n  User deploy\n"),
+            ("saved user", "Host *\n  User admin\n"),
+            ("saved host", "Host prod\n  HostName elsewhere.example\n"),
+        ]
+        for (name, config) in cases {
+            XCTAssertNil(try importConfig(config, in: context), name)
+            XCTAssertEqual(server.passwordKeychainID, "prod-password", name)
+        }
     }
 
     /// The entry with the server's name says the same before and after, but the address comes from
@@ -138,18 +144,6 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertEqual(message?.contains("prod"), true)
     }
 
-    func testImportThatTheSavedValuesOverruleKeepsThePassword() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        let server = makeServer("prod")
-        context.insert(server)
-        try context.save()
-
-        for config in ["Host *\n  User admin\n", "Host prod\n  HostName elsewhere.example\n"] {
-            XCTAssertNil(try importConfig(config, in: context), config)
-            XCTAssertEqual(server.passwordKeychainID, "prod-password", config)
-        }
-    }
-
     func testRejectedImportKeepsThePassword() throws {
         let context = try ArchiveImportFixture.makeContext()
         let server = makeServer("prod")
@@ -161,29 +155,15 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertThrowsError(try ConfigStore.resolveHosts(storage: sshConfig.storage))
     }
 
-    func testClearingTheConfigUnlinksThePasswordOfARedirectedServer() throws {
-        let context = try ArchiveImportFixture.makeContext()
-        _ = try importConfig("Host prod.example\n  HostName elsewhere.example\n", in: context)
-        // Saved while the config was in force, so it belongs to elsewhere.example.
-        let redirected = makeServer("prod")
-        let untouched = makeServer("other")
-        context.insert(redirected)
-        context.insert(untouched)
-        try context.save()
-
-        XCTAssertEqual(try ConfigStore.clearConfig(in: context, storage: sshConfig.storage)?.contains("prod"), true)
-        XCTAssertNil(redirected.passwordKeychainID)
-        XCTAssertEqual(untouched.passwordKeychainID, "other-password")
-        XCTAssertNil(ConfigStore.lastImportDate(storage: sshConfig.storage))
-    }
-
     // MARK: Failed removal
 
     func testConfigThatCannotBeRemovedStaysInUseAndCanBeRemovedLater() throws {
         let context = try ArchiveImportFixture.makeContext()
         _ = try importConfig("Host prod.example\n  HostName elsewhere.example\n", in: context)
         let redirected = makeServer("prod")
+        let untouched = makeServer("other")
         context.insert(redirected)
+        context.insert(untouched)
         try context.save()
         let description = try XCTUnwrap(ConfigStore.locationDescription(storage: sshConfig.storage))
         let model = SSHConfigHostsViewModel()
@@ -211,6 +191,9 @@ final class SSHConfigImportTests: XCTestCase {
         XCTAssertNil(ConfigStore.locationDescription(storage: sshConfig.storage))
         XCTAssertThrowsError(try ConfigStore.overview(storage: sshConfig.storage))
         XCTAssertNil(redirected.passwordKeychainID)
+        XCTAssertEqual(untouched.passwordKeychainID, "other-password")
+        XCTAssertNil(ConfigStore.lastImportDate(storage: sshConfig.storage))
+        XCTAssertEqual(model.changeMessage?.contains("prod"), true)
     }
 
     func testConfigIsClearedOnceItsFileIsGoneWhateverElseIsLeftInTheFolder() throws {
@@ -283,25 +266,6 @@ final class SSHConfigImportTests: XCTestCase {
         // The stored copy still knows, so the SSH Config screen can say it later.
         let stored = try ConfigStore.overview(storage: sshConfig.storage)
         XCTAssertEqual(stored.notices.joined(separator: "\n\n"), message)
-    }
-
-    func testPickedFolderBringsItsIncludedFiles() throws {
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let included = folder.appendingPathComponent("config.d", isDirectory: true)
-        try FileManager.default.createDirectory(at: included, withIntermediateDirectories: true)
-        try "Include ~/.ssh/config.d/*\n".write(
-            to: folder.appendingPathComponent("config"), atomically: true, encoding: .utf8
-        )
-        try "Host work\n  HostName work.example\n".write(
-            to: included.appendingPathComponent("work"), atomically: true, encoding: .utf8
-        )
-
-        XCTAssertNil(try ConfigStore.importConfig(
-            from: folder, in: ArchiveImportFixture.makeContext(), storage: sshConfig.storage
-        ))
-        XCTAssertEqual(try ConfigStore.resolveHosts(storage: sshConfig.storage).map(\.hostName), ["work.example"])
     }
 
     // MARK: Jump host of an entry

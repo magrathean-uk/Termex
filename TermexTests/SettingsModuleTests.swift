@@ -9,7 +9,7 @@ import TerminalKit
 final class SettingsModuleTests: XCTestCase {
     func testSettingsStoreLoadsDefaultsAndSavesTypedValues() {
         let defaults = RecordingDefaults()
-        defaults.doubles["terminalFontSize"] = 18
+        defaults.doubles["terminalFontSize"] = 17.8
         defaults.strings["terminalFontName"] = "SF Mono"
         defaults.strings["terminalColorScheme"] = TerminalColorScheme.solarizedDark.rawValue
         defaults.strings[TerminalRenderingBackend.userDefaultsKey] = TerminalRenderingBackend.swiftTerm.rawValue
@@ -57,6 +57,9 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(defaults.bools["keepAliveEnabled"], true)
         XCTAssertEqual(defaults.stringArrays["extraKeyIDs"], ["control"])
         XCTAssertEqual(defaults.bools["defaultAllowClipboardWriting"], true)
+
+        defaults.strings["terminalColorScheme"] = "unknown-theme"
+        XCTAssertEqual(store.load().terminalColorScheme, .whiteOnBlack)
     }
 
     func testOpenFontSizeSliderFollowsAChangeFromAnotherWindow() async throws {
@@ -101,13 +104,6 @@ final class SettingsModuleTests: XCTestCase {
         XCTAssertEqual(settings.terminalFontSize, 18, "the label and the preview would differ")
         let showsZoom = try await shows(18)
         XCTAssertTrue(showsZoom, "the slider kept \(String(describing: shownSize()))")
-    }
-
-    func testFractionalFontSizeOfAnEarlierVersionIsReadAsAWholeOne() {
-        let defaults = RecordingDefaults()
-        defaults.doubles["terminalFontSize"] = 17.8
-        let store = AppSettingsDefaultsStore(defaults: defaults.adapter, environment: [:])
-        XCTAssertEqual(store.load().terminalFontSize, 18)
     }
 
     func testStoredDefaultsWithoutAControlHaveNoEffect() {

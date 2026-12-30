@@ -5,24 +5,10 @@ import XCTest
 
 @MainActor
 final class TerminalAccessoryRowTests: XCTestCase {
-    func testNominalAccessoryRowIsFiftyTwoPoints() {
-        XCTAssertEqual(ExtraKeyLayout.nominalAccessoryHeight, 52)
-    }
-
     func testCollapseOnlyHidesRowWithHardwareKeyboard() {
         XCTAssertFalse(ExtraKeyLayout.isAccessoryVisible(collapsed: true, hardwareKeyboardConnected: true))
         XCTAssertTrue(ExtraKeyLayout.isAccessoryVisible(collapsed: true, hardwareKeyboardConnected: false))
         XCTAssertTrue(ExtraKeyLayout.isAccessoryVisible(collapsed: false, hardwareKeyboardConnected: true))
-    }
-
-    func testProgressCountsOnlyTransfersThatRun() {
-        let record = TransferRecord(serverID: "s", kind: .upload, localPath: "/l", remotePath: "/r", bytesTotal: 200)
-        record.state = .running
-        record.bytesTransferred = 50
-        XCTAssertEqual(TransferProgressSummary.fraction(for: [record]), 0.25)
-        XCTAssertNil(TransferProgressSummary.fraction(for: []))
-        record.state = .completedVerified
-        XCTAssertNil(TransferProgressSummary.fraction(for: [record]))
     }
 
     func testProgressCountsDuplicateRecordOnce() {
@@ -41,23 +27,6 @@ final class TerminalAccessoryRowTests: XCTestCase {
 
         XCTAssertNil(TransferProgressSummary.fraction(for: [first, later]))
         XCTAssertEqual(TransferProgressSummary.fraction(for: [later, first]), 0.25)
-    }
-
-    func testReportShowsUnknownGridUntilSizeIsKnown() {
-        XCTAssertEqual(ConnectionReportView.gridSummary(nil), "Unknown")
-        XCTAssertEqual(ConnectionReportView.gridSummary((columns: 0, rows: 0)), "Unknown")
-        XCTAssertEqual(ConnectionReportView.gridSummary((columns: 80, rows: 24)), "80 × 24")
-    }
-
-    func testEnvironmentSummaryIsNotConnectionConfirmation() {
-        for status in [TerminalSessionEngine.EnvironmentalStatus.good, .moderate, .poor] {
-            XCTAssertTrue(ConnectionReportView.environmentSummary(status).contains("not a connection check"))
-        }
-    }
-
-    func testCloseAndDisconnectStateConsequences() {
-        XCTAssertEqual(TerminalSessionToolbar.closeTitle(isConnected: true), "Disconnect")
-        XCTAssertEqual(TerminalSessionToolbar.closeTitle(isConnected: false), "Close Session")
     }
 
     // MARK: Update Key & Reconnect

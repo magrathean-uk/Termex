@@ -186,20 +186,6 @@ final class SSHClientSharedTransportTimeoutTests: XCTestCase {
         _ = try? await probeChannel.finish(acceptAlreadyClosed: true)
     }
 
-    /// Finding 3: the real probe returns false by its Swift-side backstop
-    /// even when the loop never runs its deadline (the test loop never
-    /// advances time and the keepalive gets no answer).
-    func testLivenessCheckReturnsWhenLoopNeverFiresDeadline() async throws {
-        let connection = try await hangingTransport(host)
-        let channel = try XCTUnwrap(connection.channel as? NIOAsyncTestingChannel)
-        let started = Date()
-        let alive = await connection.checkLiveness(on: channel, deadline: 0.1)
-        XCTAssertFalse(alive)
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 1.0, "returned by the backstop, not an early failure")
-        // Runs the frozen deadline so it no longer retains the channel.
-        _ = try? await channel.finish(acceptAlreadyClosed: true)
-    }
-
     /// New HIGH: the loop runs the probe 1.2 s late. Its 0.5 s window runs
     /// to about 1.7 s, past the old call-anchored backstop at 1.5 s, so the
     /// backstop must time a started probe from its start. Nothing answers

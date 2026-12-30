@@ -15,7 +15,7 @@ final class ServerDuplicateTests: XCTestCase {
             name: "Web", hostname: "web.example.com", port: 2222, username: "deploy",
             passwordKeychainID: "original", authModeRaw: AuthMode.auto.rawValue,
             jumpHostID: bastionID, usePersistentTmux: true, startupCommand: "uptime",
-            keepAliveIntervalOverride: 30, agentForwardingOverride: true, isFavorite: true
+            connectionTransportRaw: ConnectionTransport.removedMoshRawValue, keepAliveIntervalOverride: 30, agentForwardingOverride: true, isFavorite: true
         )
         context.insert(server)
         try context.save()
@@ -32,6 +32,9 @@ final class ServerDuplicateTests: XCTestCase {
         XCTAssertEqual(copy.username, "deploy")
         XCTAssertEqual(copy.authMode, .auto)
         XCTAssertEqual(copy.jumpHostID, bastionID)
+        XCTAssertEqual(copy.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
+        XCTAssertEqual(copy.connectionTransport, .ssh)
+        XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
         XCTAssertTrue(copy.usePersistentTmux)
         XCTAssertEqual(copy.startupCommand, "uptime")
         XCTAssertEqual(copy.keepAliveIntervalOverride, 30)
@@ -56,7 +59,7 @@ final class ServerDuplicateTests: XCTestCase {
         let copy = try ServerDuplicate.save(
             of: server, among: [server], context: context, secureStore: SecretBox([:]).adapter
         )
-
+        XCTAssertNil(copy.passwordKeychainID)
         XCTAssertEqual(copy.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)
         XCTAssertEqual(copy.connectionTransport, .ssh)
         XCTAssertEqual(server.connectionTransportRaw, ConnectionTransport.removedMoshRawValue)

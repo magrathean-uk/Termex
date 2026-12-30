@@ -50,7 +50,7 @@ else
   case "$TEST_SET" in
     smoke)
       ONLY_TESTING=(
-      "TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured"
+      "TermexUITests/TermexUITests/testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured"
       "TermexUITests/TermexUITests/testOnboardingConnectsWithPasswordAgainstLiveSSHWhenConfigured"
       "TermexUITests/TermexUITests/testOnboardingConnectsWithOpenSSHCertificateWhenConfigured"
       )

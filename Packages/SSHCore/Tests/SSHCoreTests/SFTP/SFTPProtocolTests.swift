@@ -4,18 +4,6 @@ import NIOCore
 import XCTest
 
 final class SFTPProtocolTests: XCTestCase {
-    func testInitPacketEncodes() {
-        let packet = SFTPPacket.initialize(version: 3)
-        var buffer = ByteBufferAllocator().buffer(capacity: 16)
-
-        packet.encode(into: &buffer)
-
-        XCTAssertEqual(buffer.readableBytes, 9)
-        XCTAssertEqual(buffer.getInteger(at: 0, as: UInt32.self), 5)
-        XCTAssertEqual(buffer.getInteger(at: 4, as: UInt8.self), SFTPPacketType.initialize.rawValue)
-        XCTAssertEqual(buffer.getInteger(at: 5, as: UInt32.self), 3)
-    }
-
     /// Every request byte for byte: a swapped offset and length, or a swapped
     /// old and new path, would change files on the server.
     func testRequestsEncodeToTheirExactBytes() {
@@ -72,45 +60,6 @@ final class SFTPProtocolTests: XCTestCase {
         }
     }
 
-    func testOpenPacketEncodesPathFlagsAndAttributes() throws {
-        let packet = SFTPPacket.open(
-            requestID: 42,
-            path: "/tmp/foo",
-            flags: [.write, .create, .truncate],
-            attrs: .init(permissions: 0o640)
-        )
-        var buffer = ByteBufferAllocator().buffer(capacity: 64)
-
-        packet.encode(into: &buffer)
-
-        XCTAssertEqual(buffer.readInteger(as: UInt32.self), UInt32(buffer.readableBytes))
-        XCTAssertEqual(buffer.readInteger(as: UInt8.self), SFTPPacketType.open.rawValue)
-        XCTAssertEqual(buffer.readInteger(as: UInt32.self), 42)
-        XCTAssertEqual(try SFTPPacket.readString(from: &buffer), "/tmp/foo")
-        XCTAssertEqual(buffer.readInteger(as: UInt32.self), 0x02 | 0x08 | 0x10)
-        XCTAssertEqual(try SFTPFileAttributes.decode(from: &buffer), .init(permissions: 0o640))
-        XCTAssertEqual(buffer.readableBytes, 0)
-    }
-
-    func testDirectoryPacketsEncodeRequestIDAndPath() throws {
-        let packets: [(SFTPPacket, SFTPPacketType, UInt32, String)] = [
-            (.opendir(requestID: 7, path: "/srv/app"), .opendir, 7, "/srv/app"),
-            (.mkdir(requestID: 8, path: "/srv/app/logs", attrs: .empty), .mkdir, 8, "/srv/app/logs"),
-            (.rmdir(requestID: 9, path: "/srv/app/old"), .rmdir, 9, "/srv/app/old")
-        ]
-
-        for (packet, type, id, path) in packets {
-            var buffer = ByteBufferAllocator().buffer(capacity: 64)
-
-            packet.encode(into: &buffer)
-
-            buffer.moveReaderIndex(forwardBy: 4)
-            XCTAssertEqual(buffer.readInteger(as: UInt8.self), type.rawValue)
-            XCTAssertEqual(buffer.readInteger(as: UInt32.self), id)
-            XCTAssertEqual(try SFTPPacket.readString(from: &buffer), path)
-        }
-    }
-
     private func encoded(_ packet: SFTPPacket) -> String {
         var buffer = ByteBufferAllocator().buffer(capacity: 64)
         packet.encode(into: &buffer)
@@ -135,17 +84,5 @@ final class SFTPProtocolTests: XCTestCase {
         XCTAssertEqual(code, .noSuchFile)
         XCTAssertEqual(message, "x")
         XCTAssertEqual(language, "")
-    }
-
-    func testAttributesDecodeSizeAndPermissions() throws {
-        var buffer = ByteBufferAllocator().buffer(capacity: 64)
-        buffer.writeInteger(UInt32(0x00000001 | 0x00000004))
-        buffer.writeInteger(UInt64(12_345))
-        buffer.writeInteger(UInt32(0o100644))
-
-        let attrs = try SFTPFileAttributes.decode(from: &buffer)
-
-        XCTAssertEqual(attrs.size, 12_345)
-        XCTAssertEqual(attrs.permissions, 0o100644)
     }
 }

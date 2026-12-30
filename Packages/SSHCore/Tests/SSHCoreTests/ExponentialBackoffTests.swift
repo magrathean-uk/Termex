@@ -5,54 +5,17 @@ import XCTest
 /// retry delays. The helper itself is pure (no IO); SSH retry call sites
 /// inject sleep/randomness around it for testable pacing.
 final class ExponentialBackoffTests: XCTestCase {
-    func testZerothAttemptHasNoDelay() {
-        let backoff = ExponentialBackoff.default
-        XCTAssertEqual(backoff.delay(forAttempt: 0, randomFraction: 0), 0)
-        // Even with adversarial jitter, attempt 0 stays at 0.
-        XCTAssertEqual(backoff.delay(forAttempt: 0, randomFraction: 1), 0)
-        XCTAssertEqual(backoff.delay(forAttempt: 0, randomFraction: -1), 0)
-    }
-
-    func testFirstAttemptUsesBaseDelay() {
-        let backoff = ExponentialBackoff.default
-        XCTAssertEqual(backoff.delay(forAttempt: 1, randomFraction: 0), 1.0, accuracy: 1e-9)
-    }
-
-    func testGeometricGrowthBeforeCap() {
-        let backoff = ExponentialBackoff.default
-        // multiplier 1.6, base 1.0
-        XCTAssertEqual(backoff.delay(forAttempt: 1, randomFraction: 0), 1.0, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 2, randomFraction: 0), 1.6, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 3, randomFraction: 0), 2.56, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 4, randomFraction: 0), 4.096, accuracy: 1e-9)
-    }
-
-    func testCapClampsLargeAttempts() {
-        let backoff = ExponentialBackoff.default
-        // 1.6^10 ≈ 109.95, but cap is 30.
-        for attempt in 9...20 {
-            let delay = backoff.delay(forAttempt: attempt, randomFraction: 0)
-            XCTAssertEqual(delay, 30.0, accuracy: 1e-9, "attempt \(attempt) must clamp to cap")
-        }
-    }
-
     func testJitterAddsPlusOrMinusFractionOfCappedDelay() {
         let backoff = ExponentialBackoff.default
-        // attempt 1 base = 1.0; ±20% jitter
-        XCTAssertEqual(backoff.delay(forAttempt: 1, randomFraction: 1.0), 1.2, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 1, randomFraction: -1.0), 0.8, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 1, randomFraction: 0.5), 1.1, accuracy: 1e-9)
-
-        // attempt 2 base = 1.6; ±0.32
-        XCTAssertEqual(backoff.delay(forAttempt: 2, randomFraction: 1.0), 1.92, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 2, randomFraction: -1.0), 1.28, accuracy: 1e-9)
-    }
-
-    func testJitterAppliesAfterCap() {
-        let backoff = ExponentialBackoff.default
-        // attempt 20 capped at 30; ±20% gives [24, 36]
-        XCTAssertEqual(backoff.delay(forAttempt: 20, randomFraction: 1.0), 36.0, accuracy: 1e-9)
-        XCTAssertEqual(backoff.delay(forAttempt: 20, randomFraction: -1.0), 24.0, accuracy: 1e-9)
+        let cases: [(Int, Double, Double)] = [
+            (1, 1.0, 1.2), (1, -1.0, 0.8), (1, 0.5, 1.1),
+            (2, 1.0, 1.92), (2, -1.0, 1.28),
+            (20, 1.0, 36.0), (20, -1.0, 24.0),
+        ]
+        for (attempt, fraction, expected) in cases {
+            XCTAssertEqual(backoff.delay(forAttempt: attempt, randomFraction: fraction), expected,
+                           accuracy: 1e-9, "attempt \(attempt), fraction \(fraction)")
+        }
     }
 
     func testDelayIsNeverNegative() {

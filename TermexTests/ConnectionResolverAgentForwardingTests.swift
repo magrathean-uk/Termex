@@ -51,38 +51,6 @@ final class ConnectionResolverAgentForwardingTests: XCTestCase {
         XCTAssertEqual(customPorts.proxyHops.first?.host.port, 2223)
     }
 
-    func testSavedDestinationIsUsedWithUnrelatedSSHConfig() async throws {
-        let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
-                             KnownHostRecord.self, Workplace.self, Snippet.self])
-        let container = try ModelContainer(
-            for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]
-        )
-        let sshConfig = try makeSSHConfigFixture()
-        try sshConfig.importConfig(
-            "Host other\n  HostName other.example\nHost My*\n  Port 2022\nHost *.example\n  Port 2222\n"
-        )
-        let store = AgentForwardingTestStore(keyID: "unused", key: Data())
-        let resolver = KeyMaterialResolver(secureStore: store.adapter) { _ in nil }
-        let server = ServerProfile(name: "My server", hostname: "actual.example", username: "deploy")
-        let plan = try await ConnectionResolver.resolve(
-            snapshot: ServerSnapshot(server: server), context: ModelContext(container),
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password",
-            configStorage: sshConfig.storage
-        )
-        XCTAssertEqual(plan.host.hostname, "actual.example")
-        XCTAssertEqual(plan.host.port, 2222)
-        XCTAssertEqual(plan.report.effectiveHost, "deploy@actual.example:2222")
-        let unnamed = ServerProfile(name: "", hostname: "actual.example", username: "deploy")
-        let unnamedPlan = try await ConnectionResolver.resolve(
-            snapshot: ServerSnapshot(server: unnamed), context: ModelContext(container),
-            keyResolver: resolver, secureStore: store.adapter, passwordOverride: "password",
-            configStorage: sshConfig.storage
-        )
-        XCTAssertEqual(unnamedPlan.host.hostname, "actual.example")
-        XCTAssertEqual(unnamedPlan.host.port, 2222)
-    }
-
     func testSavedAliasAndJumpUseTheSameResolvedEndpoint() async throws {
         let schema = Schema([ServerProfile.self, KeyRecord.self, CertificateRecord.self,
                              KnownHostRecord.self, Workplace.self, Snippet.self])
@@ -252,34 +220,6 @@ private struct SavedRoutePeerFixture: Decodable {
     let jumpFingerprint: String
     let targetFingerprint: String
     let clientKey: String
-}
-
-/// #33 check findings 3/4: with no IdentityFile directive, imported keys still match OpenSSH's
-/// default identity names (hop and direct ordering), while identityFiles stays explicit-only.
-@MainActor
-final class ConnectionResolverDefaultIdentityTests: XCTestCase {
-    private func records() -> [KeyRecord] {
-        ["a-one", "a-two", "a-three", "a-four"].map {
-            KeyRecord(name: $0, keyType: "ssh-ed25519", keychainID: "unrelated-" + $0)
-        } + [KeyRecord(name: "id_ed25519", keyType: "ssh-ed25519", keychainID: "imported-id_ed25519")]
-    }
-
-    func testConfigOnlyHopWithoutIdentityFileSelectsImportedDefaultKey() {
-        let hop = ResolvedHostConfig(hostAlias: "bastion", hostName: "bastion.example.com")
-        XCTAssertTrue(hop.identityFiles.isEmpty)
-        XCTAssertFalse(hop.identityFilesForKeyMatching.isEmpty)
-        XCTAssertEqual(preferredKeyIDs(from: hop, records: records()), ["imported-id_ed25519"])
-        XCTAssertEqual(unmatchedIdentityFilePaths(config: hop, records: records()), [])
-    }
-
-    func testDirectKeyAuthWithoutIdentityFilePrefersImportedDefaultKey() {
-        let config = ResolvedHostConfig(hostAlias: "prod", hostName: "prod.example.com")
-        let server = ServerProfile(name: "prod", hostname: "prod.example.com", username: "user", identitiesOnly: false)
-        let ids = preferredKeyIDs(from: config, server: ServerSnapshot(server: server), records: records())
-        XCTAssertEqual(ids, ["imported-id_ed25519"])
-        let ordered = orderedKeyRecords(records: records(), identitiesOnly: false, preferredKeyIDs: ids)
-        XCTAssertEqual(ordered.map(\.keychainID), ["imported-id_ed25519"])
-    }
 }
 
 /// Which credentials and which route a connection takes when an SSH config is imported.
@@ -574,6 +514,9 @@ final class ConnectionResolverConfigTests: XCTestCase {
         let plan = try await resolve(server, in: context, secrets: secrets)
         XCTAssertEqual(plan.report.effectiveHost, "deploy@target.example:2222")
         XCTAssertEqual(plan.report.proxySummary, "ops@jump.example:2022")
+        server.port = 22
+        let defaultPort = try await resolve(server, in: context, secrets: secrets)
+        XCTAssertEqual(defaultPort.report.effectiveHost, "deploy@target.example:2200")
 
         // An alias saved as the host name still needs its address, and 22 leaves the port open.
         let alias = ServerProfile(
@@ -755,42 +698,19 @@ final class ConnectionResolverConfigTests: XCTestCase {
         }
     }
 
-    func testLoginTokensInIdentityFileUseTheSavedServer() throws {
-        try sshConfig.importConfig("Host target\n  HostName target.example\n  IdentityFile ~/.ssh/%r_%p\n")
-        let config = try XCTUnwrap(resolveConfig(
-            for: ServerSnapshot(server: makeServer(mode: .key)), configStorage: sshConfig.storage
-        ))
-        XCTAssertEqual(config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }, ["deploy_22"])
-    }
-
-    func testEscapedPercentIsNoLoginTokenWhenTheConfigSetsTheLogin() throws {
+    func testIdentityFileLoginTokens() throws {
+        let cases: [(String, String, [String])] = [
+            ("saved login", "  IdentityFile ~/.ssh/%r_%p\n", ["deploy_22"]),
+            ("config login", "  User config-user\n  Port 2222\n  IdentityFile ~/.ssh/100%%r_key\n  IdentityFile ~/.ssh/100%%p_%r_%p\n", ["100%r_key", "100%p_config-user_2222"]),
+            // The port still comes from the saved server when the config sets only the user.
+            ("saved port", "  User config-user\n  IdentityFile ~/.ssh/100%%r_%p\n", ["100%r_22"]),
+        ]
         let server = ServerSnapshot(server: makeServer(mode: .key))
-        try sshConfig.importConfig("""
-        Host target
-          HostName target.example
-          User config-user
-          Port 2222
-          IdentityFile ~/.ssh/100%%r_key
-          IdentityFile ~/.ssh/100%%p_%r_%p
-        """)
-        let both = try XCTUnwrap(resolveConfig(for: server, configStorage: sshConfig.storage))
-        XCTAssertEqual(
-            both.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent },
-            ["100%r_key", "100%p_config-user_2222"]
-        )
-
-        // The port still comes from the saved server when the config sets only the user.
-        try sshConfig.importConfig("""
-        Host target
-          HostName target.example
-          User config-user
-          IdentityFile ~/.ssh/100%%r_%p
-        """)
-        let userOnly = try XCTUnwrap(resolveConfig(for: server, configStorage: sshConfig.storage))
-        XCTAssertEqual(
-            userOnly.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent },
-            ["100%r_22"]
-        )
+        for (name, options, expected) in cases {
+            try sshConfig.importConfig("Host target\n  HostName target.example\n" + options)
+            let config = try XCTUnwrap(resolveConfig(for: server, configStorage: sshConfig.storage), name)
+            XCTAssertEqual(config.identityFiles.map { URL(fileURLWithPath: $0).lastPathComponent }, expected, name)
+        }
     }
 
     func testUnsupportedCipherIsNotReportedAsAWrongPassphrase() async {

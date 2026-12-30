@@ -220,6 +220,7 @@ final class SSHClientForwardTests: XCTestCase {
         let server = try await LoopbackSSHServer.start()
         let client = await makeClient(server)
         let (connection, shell) = try await sharedConnection(client, to: server)
+        connection.forwardManager = SSHForwardManager(connection: connection, stopAnswerTimeout: 0.25)
         let leases = await client.leaseCount(for: connection)
         let handle = try await client.startForward(on: server.host, auth: auth, forward: remote)
         server.holdForwardAnswers()

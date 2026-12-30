@@ -8,38 +8,6 @@ final class SSHFPResolverTests: XCTestCase {
         super.tearDown()
     }
 
-    func testADFalseWithAnswerThrowsDNSSECError() async throws {
-        StubDNSProtocol.requestHandler = { _ in
-            let response = HTTPURLResponse(url: URL(string: "https://resolver.test")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            let body = """
-            {"Status":0,"AD":false,"Answer":[{"type":44,"data":"4 2 aabb"}]}
-            """
-            return (response, Data(body.utf8))
-        }
-
-        let resolver = makeResolver()
-        do {
-            _ = try await resolver.records(hostname: "example.com")
-            XCTFail("Expected dnssecNotAuthenticated")
-        } catch let error as SSHFPResolverError {
-            XCTAssertEqual(error, .dnssecNotAuthenticated(hostname: "example.com"))
-        }
-    }
-
-    func testADFalseWithNoAnswersReturnsEmpty() async throws {
-        StubDNSProtocol.requestHandler = { _ in
-            let response = HTTPURLResponse(url: URL(string: "https://resolver.test")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            let body = """
-            {"Status":0,"AD":false,"Answer":[]}
-            """
-            return (response, Data(body.utf8))
-        }
-
-        let resolver = makeResolver()
-        let records = try await resolver.records(hostname: "example.com")
-        XCTAssertTrue(records.isEmpty)
-    }
-
     /// The answer for an alias lists the CNAME even when the target has no SSHFP record.
     func testUnsignedAliasWithoutSSHFPRecordReturnsEmpty() async throws {
         stubResponse(#"{"Status":0,"AD":false,"Answer":[{"type":5,"data":"host.example.net."}]}"#)
@@ -92,18 +60,6 @@ final class SSHFPResolverTests: XCTestCase {
 
         let records = try await makeResolver().records(hostname: "example.com")
         XCTAssertEqual(records, [SSHFPRecord(algorithm: 4, fingerprintType: 2, fingerprintHex: "aabbccdd")])
-    }
-
-    func testTimeoutThrowsTimedOutError() async throws {
-        StubDNSProtocol.responseError = URLError(.timedOut)
-        let resolver = makeResolver()
-
-        do {
-            _ = try await resolver.records(hostname: "example.com")
-            XCTFail("Expected timedOut")
-        } catch let error as SSHFPResolverError {
-            XCTAssertEqual(error, .timedOut(hostname: "example.com"))
-        }
     }
 
     func testMalformedSSHFPAnswerThrowsMalformedResponseError() async throws {

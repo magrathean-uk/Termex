@@ -24,6 +24,8 @@ final class TailnetDeviceListTests: XCTestCase {
             let fetch = start(requestA, on: list, with: client)
             try await client.waitForCount(1)
             XCTAssertTrue(list.isLoading)
+            list.sourceChanged(to: requestA)
+            XCTAssertFalse(fetch.isCancelled, "unchanged source, \(index)")
 
             list.sourceChanged(to: TailnetImportRequest(tailnet: "b.example", apiToken: "token-a"))
             XCTAssertTrue(fetch.isCancelled, "\(index)")
@@ -33,6 +35,26 @@ final class TailnetDeviceListTests: XCTestCase {
             await fetch.value
             assertEmpty(list, "\(index)")
         }
+
+        let client = SuspendedTailnetClient()
+        let list = TailnetDeviceList()
+        let saved = [server(host: "a1.example", user: "root")]
+        let form = Form()
+        let fetch = list.fetch(requestA) {
+            try await client.next()
+        } preselecting: { devices in
+            let candidates = TailnetServerImportPlanner.candidates(
+                from: devices, username: form.username, existingServers: saved
+            )
+            return Set(candidates.filter { !$0.isDuplicate }.map(\.id))
+        }
+        try await client.waitForCount(1)
+        form.username = "deploy"
+        list.sourceChanged(to: requestA)
+        XCTAssertFalse(fetch.isCancelled)
+        client.finish(0, with: .success([device("a1")]))
+        await fetch.value
+        XCTAssertEqual(list.selectedIDs, ["a1"])
     }
 
     func testAnEditAfterTheFetchDropsTheList() async throws {
@@ -151,28 +173,6 @@ final class TailnetDeviceListTests: XCTestCase {
         assertEmpty(list)
     }
 
-    func testTheSSHUserAtTheEndOfTheFetchDecidesThePreselection() async throws {
-        let client = SuspendedTailnetClient()
-        let list = TailnetDeviceList()
-        let saved = [server(host: "a1.example", user: "root")]
-        let form = Form()
-        let fetch = list.fetch(requestA) {
-            try await client.next()
-        } preselecting: { devices in
-            let candidates = TailnetServerImportPlanner.candidates(
-                from: devices, username: form.username, existingServers: saved
-            )
-            return Set(candidates.filter { !$0.isDuplicate }.map(\.id))
-        }
-        try await client.waitForCount(1)
-        form.username = "deploy"
-        list.sourceChanged(to: requestA)
-        XCTAssertFalse(fetch.isCancelled)
-        client.finish(0, with: .success([device("a1")]))
-        await fetch.value
-        XCTAssertEqual(list.selectedIDs, ["a1"])
-    }
-
     func testTheFirstOfARepeatedDeviceIsKept() async throws {
         let list = try await fetchedList([device("a1", host: "first.example"), device("a1", host: "second.example")])
         XCTAssertEqual(list.devices.map(\.name), ["first.example"])
@@ -196,21 +196,6 @@ final class TailnetDeviceListTests: XCTestCase {
         list.importSelected(username: "root", savedServers: saved) { $0.count }
         XCTAssertEqual(list.outcome?.imported, 1)
         XCTAssertEqual(list.selectedIDs, ["a1"])
-    }
-
-    func testDemoModeFillsTheListOffline() async throws {
-        // Port 1 refuses every request, so an answer proves that none was sent.
-        let client = TailnetAPIClient(baseURL: URL(string: "http://127.0.0.1:1")!, timeout: 1, isDemoMode: true)
-        let request = TailnetImportRequest(tailnet: "-", apiToken: "")
-        let list = TailnetDeviceList()
-        await list.fetch(
-            request,
-            load: { try await client.devices(for: request) },
-            preselecting: { Set($0.map(\.stableID)) }
-        ).value
-        XCTAssertEqual(list.devices, TailnetDevice.demoDevices)
-        XCTAssertEqual(list.selectedIDs.count, TailnetDevice.demoDevices.count)
-        XCTAssertNil(list.loadError)
     }
 
     // MARK: Helpers

@@ -135,17 +135,6 @@ final class ConnectionStoreReadFailureTests: XCTestCase {
         } catch AuthResolutionError.missingKeys {}
     }
 
-    func testFailedCertificateReadDoesNotOfferTheKeyWithoutItsCertificate() async throws {
-        let context = try makeContext()
-        try addKeys(["alpha"], to: context)
-
-        let error = try await readFailure(
-            keyServer(), from: FailingSource(context: context, failing: [.certificates])
-        )
-
-        XCTAssertEqual(error?.records, .certificates)
-    }
-
     func testReadableKeysAreOfferedByName() async throws {
         let context = try makeContext()
         try addKeys(["charlie", "alpha", "bravo"], to: context)

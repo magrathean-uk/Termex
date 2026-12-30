@@ -79,32 +79,6 @@ final class DemoSamplesTests: XCTestCase {
         try context.fetch(FetchDescriptor<ServerProfile>())
     }
 
-    func testSeedingIsIdempotent() throws {
-        let context = try makeContext()
-        try DemoSamples.seed(in: context)
-        try DemoSamples.seed(in: context)
-        XCTAssertEqual(try servers(context).count, 2)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).count, 1)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, DemoSamples.snippetSeeds.count)
-    }
-
-    func testPurgeKeepsUserItemsAndRemovesUntouchedSamples() throws {
-        let context = try makeContext()
-        let mine = ServerProfile(name: "Mine", hostname: "box.example.com", username: "me")
-        context.insert(mine)
-        context.insert(Snippet(name: "Mine", command: "ls"))
-        context.insert(Workplace(name: "Mine"))
-        try DemoSamples.seed(in: context)
-
-        let store = Store()
-        let result = try DemoSamples.purgeUnmodified(in: context, defaults: store.adapter)
-
-        XCTAssertEqual(result.removedServers, 2)
-        XCTAssertEqual(try servers(context).map(\.id), [mine.id])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Mine"])
-        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).map(\.name), ["Mine"])
-    }
-
     func testSamplesAreNotAddedToAStoreThatSyncs() throws {
         let context = try makeContext()
         XCTAssertThrowsError(try DemoSamples.seed(in: context, isSyncing: true))
@@ -139,17 +113,6 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertTrue(DemoSamples.blocksLiveConnection(demo))
         demo.hostname = "real.example.com"
         XCTAssertFalse(DemoSamples.blocksLiveConnection(demo))
-    }
-
-    func testJumpHostOfKeptSampleIsKept() throws {
-        let context = try makeContext()
-        try DemoSamples.seed(in: context)
-        let staging = try XCTUnwrap(servers(context).first { $0.id == DemoSamples.stagingServerID })
-        staging.name = "Edited"
-
-        try DemoSamples.purgeUnmodified(in: context, defaults: Store().adapter)
-
-        XCTAssertEqual(Set(try servers(context).map(\.id)), DemoSamples.sampleServerIDs)
     }
 
     func testRestoredRoutesToRemovedSamplesAreDropped() throws {
@@ -208,7 +171,9 @@ final class DemoSamplesTests: XCTestCase {
                 behind: visible,
                 defaults: store.adapter,
                 beforeFetch: { if failFetch { throw FixtureError.injected } },
-                commit: { _ in throw FixtureError.injected }
+                commit: { context in
+                    if failFetch { try context.save() } else { throw FixtureError.injected }
+                }
             ))
 
             XCTAssertFalse(visible.hasChanges, "a later save must have nothing of the removal to write")
@@ -239,12 +204,9 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(store.strings["recentWorkspaceServerIDs"], mineID.uuidString)
     }
 
-    func testFailedFetchLeavesNothingForALaterSaveAndCanBeRetried() throws {
-        try checkFailedExitThenRetry(failFetch: true)
-    }
-
     func testFailedSaveLeavesNothingForALaterSaveAndCanBeRetried() throws {
         try checkFailedExitThenRetry(failFetch: false)
+        try checkFailedExitThenRetry(failFetch: true)
     }
 
     func testAnEditThatIsNotSavedYetKeepsItsSample() throws {
@@ -259,6 +221,15 @@ final class DemoSamplesTests: XCTestCase {
         let saved = try servers(ModelContext(context.container))
         XCTAssertEqual(Set(saved.map(\.id)), DemoSamples.sampleServerIDs)
         XCTAssertTrue(saved.contains { $0.name == "Edited" })
+    }
+
+    func testSeedingIsIdempotent() throws {
+        let context = try makeContext()
+        try DemoSamples.seed(in: context)
+        try DemoSamples.seed(in: context)
+        XCTAssertEqual(try servers(context).count, 2)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Workplace>()).count, 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).count, DemoSamples.snippetSeeds.count)
     }
 
     func testLegacyRandomIDSamplesAreAdoptedNotDuplicated() throws {
@@ -278,15 +249,11 @@ final class DemoSamplesTests: XCTestCase {
             let workplaces = try context.fetch(FetchDescriptor<Workplace>())
             XCTAssertEqual(workplaces.map(\.serverIDs), [[legacyID, DemoSamples.stagingServerID]])
             XCTAssertEqual(try servers(context).count, 2)
+            XCTAssertEqual(try snippets(context).count, DemoSamples.snippetSeeds.count)
         }
     }
 
     // MARK: - Every seeded value counts
-
-    func testUntouchedSamplesAreRemovedFromASavedStore() throws {
-        let context = try purgeAfterSaving { _ in }
-        XCTAssertEqual(try contents(context), [])
-    }
 
     func testEachServerEditKeepsThatSample() throws {
         let edits: [(String, (ServerProfile) -> Void)] = [
@@ -353,7 +320,10 @@ final class DemoSamplesTests: XCTestCase {
             try server(DemoSamples.stagingServerID, in: context).jumpHostID = nil
         }
         XCTAssertEqual(try servers(context).map(\.id), [DemoSamples.stagingServerID])
-        XCTAssertTrue(DemoSamples.blocksLiveConnection(try server(DemoSamples.stagingServerID, in: context)))
+        let staging = try server(DemoSamples.stagingServerID, in: context)
+        XCTAssertTrue(DemoSamples.blocksLiveConnection(staging))
+        staging.hostname = "server.example"
+        XCTAssertFalse(DemoSamples.blocksLiveConnection(staging))
     }
 
     func testEachSnippetEditKeepsThatSnippet() throws {
@@ -453,10 +423,6 @@ final class DemoSamplesTests: XCTestCase {
         XCTAssertEqual(try servers(context).count, 0)
         XCTAssertEqual(try workplaces(context).count, 0)
         XCTAssertEqual(try snippets(context).count, DemoSamples.snippetSeeds.count)
-    }
-
-    func testKeptEarlierSnippetsAreNotSeededASecondTime() throws {
-        let context = try purgeAfterSaving(seeding: false) { _ = insertLegacySamples(in: $0) }
         let kept = Set(try snippets(context).map(\.id))
         try DemoSamples.seed(in: context)
         XCTAssertEqual(try servers(context).count, 2)

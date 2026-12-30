@@ -30,40 +30,11 @@ final class Phase0HardeningTests: XCTestCase {
             return XCTFail("stale active request should report expiry")
         }
         XCTAssertNil(store.claim(requestID: fresh.id, serverID: serverID, now: late))
-    }
-
-    func testPendingServerOpenRequestExpires() {
-        let store = makeShortcutStore()
-        let now = Date()
         store.requestOpen(serverID: UUID(), now: now)
-        guard case .expired = store.consumePending(now: now.addingTimeInterval(TermexShortcutRequestStore.requestExpiry + 1)) else {
+        guard case .expired = store.consumePending(now: late) else {
             return XCTFail("server-open request must expire")
         }
         XCTAssertEqual(store.consumePending(), .none, "an expired request is still consumed once")
-    }
-
-    func testRequestIsConsumedAndClaimedOnce() {
-        let store = makeShortcutStore()
-        let serverID = UUID()
-        store.request(.runSnippet(serverID: serverID, snippetID: UUID()))
-        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
-        XCTAssertEqual(store.consumePending(), .none)
-        store.activate(envelope)
-        XCTAssertNotNil(store.claim(requestID: envelope.id, serverID: serverID))
-        XCTAssertNil(store.claim(requestID: envelope.id, serverID: serverID))
-    }
-
-    func testSupersededRequestCannotBeClaimed() {
-        let store = makeShortcutStore()
-        let serverA = UUID()
-        store.request(.runSnippet(serverID: serverA, snippetID: UUID()))
-        guard case .request(let first) = store.consumePending() else { return XCTFail("expected request") }
-        store.activate(first)
-
-        // A newer request supersedes the active one, even before it is consumed.
-        store.request(.openServer(serverID: UUID()))
-        XCTAssertNil(store.claim(requestID: first.id, serverID: serverA))
-        XCTAssertEqual(store.activeStatus(for: serverA), .unavailable)
     }
 
     func testOlderRequestCannotReplaceANewerOneWhenItIsActivatedLate() {
@@ -148,6 +119,7 @@ final class Phase0HardeningTests: XCTestCase {
         let newerSnippetID = UUID()
         store.request(.runSnippet(serverID: serverID, snippetID: newerSnippetID))
         guard case .request(let newer) = store.consumePending() else { return XCTFail("expected newer request") }
+        XCTAssertEqual(store.consumePending(), .none)
         store.activate(newer)
 
         // Only the request ID tells the two apart. The refused claim must not use up the newer request.
@@ -170,20 +142,13 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertEqual(store.activeStatus(for: serverID), .unavailable)
     }
 
-    func testTmuxMarkerPrefilterMatchesResolve() {
-        let plain = Array("ordinary shell output\r\n".utf8)
-        XCTAssertFalse(TmuxAttachMonitor.mayContainMarker(plain))
-
-        let withMarker = Array("before \(TmuxAttachResult.attached.marker) after".utf8)
-        XCTAssertTrue(TmuxAttachMonitor.mayContainMarker(withMarker))
-    }
-
     func testIntegrityVerifyTimeoutScalesWithSize() {
         XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: nil), 15)
         XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: 0), 15)
         // 5 GB → 15s base + ~102s.
         let large = IntegrityVerifier.timeout(forSizeBytes: 5 * 1024 * 1024 * 1024)
         XCTAssertGreaterThan(large, 100)
+        XCTAssertEqual(IntegrityVerifier.timeout(forSizeBytes: UInt64.max), 3_600)
     }
 
     // MARK: - Transfers

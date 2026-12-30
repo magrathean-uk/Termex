@@ -205,6 +205,15 @@ final class UnusedSecretsTests: XCTestCase {
         ids.forEach { store.seed($0, "secret") }
         let items = ids.map { LocalSecureStore.StoredItem(id: $0) }
 
+        struct FailedLookup: Error {}
+        XCTAssertThrowsError(try UnusedSecrets.find(
+            in: context, policy: policy(sync: false), earlierRecordsPending: false,
+            storedItems: { throw FailedLookup() }
+        )) { XCTAssertTrue($0 is FailedLookup) }
+        XCTAssertEqual(try UnusedSecrets.find(
+            in: context, policy: policy(sync: false), earlierRecordsPending: false, storedItems: { [] }
+        ), [])
+
         let unused = try UnusedSecrets.find(in: context, policy: policy(sync: false), storedItems: { items })
         XCTAssertEqual(unused?.map(\.id), [orphan])
 
@@ -234,21 +243,7 @@ final class UnusedSecretsTests: XCTestCase {
         XCTAssertNil(try UnusedSecrets.find(in: context, policy: policy(sync: false), storedItems: { items }))
     }
 
-    func testFindPropagatesLookupFailureAndAnEmptyRetrySucceeds() throws {
-        struct FailedLookup: Error {}
-        let context = try ArchiveImportFixture.makeContext()
-        let local = policy(sync: false)
 
-        XCTAssertThrowsError(try UnusedSecrets.find(
-            in: context, policy: local, earlierRecordsPending: false,
-            storedItems: { throw FailedLookup() }
-        )) { error in
-            XCTAssertTrue(error is FailedLookup)
-        }
-        XCTAssertEqual(try UnusedSecrets.find(
-            in: context, policy: local, earlierRecordsPending: false, storedItems: { [] }
-        ), [])
-    }
 }
 
 @MainActor

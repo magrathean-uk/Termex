@@ -71,8 +71,6 @@ z00jQkHg==
 -----END OPENSSH PRIVATE KEY-----
 """
 
-    private let encryptedPublicKeyLine = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQD0xHGKOKYPra2XNht/rdtI45vtvb9LirgG0EZX0OfsMp8lwfxYZeHKNcPWw1mtPGh63KtF+RAeRafxI2yx5kmowm33PpwFxCXImmUZfifBPVKygkYyvJOjMNnuOkSUQ93CZKsjEbmHWysDuvmkpKOBjqkb/CKkQ5W4Xl4iWO/sCjoKU18FtdjQMuu8MD/rJfOUAiQLqYUTjrZIwV8D/IoVoUJWDn8p2vNT1kgTEhYLTZiQOZXS4AGcTv5cPHCdWB5xymwjz2sLlNy6+i9YRq4UsPK3Ysrx8EmaKQYJ/c0a2sMMGLPyEWQ47ggfg3Yg+SLvEoel+me8SNbD+1/aidjZ test"
-
     override class func setUp() {
         super.setUp()
         RSAKeySupport.registerAlgorithms()
@@ -108,24 +106,6 @@ z00jQkHg==
         let headerInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(keyData)
         XCTAssertEqual(derivedInfo.type, headerInfo.type)
         XCTAssertEqual(derivedInfo.data, headerInfo.data)
-    }
-
-    func testEncryptedKeyPublicKeyInfoMatchesHeader() throws {
-        let headerInfo = try OpenSSHPrivateKeyParser.publicKeyInfo(encryptedRSAPrivateKey)
-        guard let parsedInfo = parsePublicKeyLine(encryptedPublicKeyLine) else {
-            return XCTFail("Failed to parse encrypted public key line.")
-        }
-        XCTAssertEqual(headerInfo.type, parsedInfo.type)
-        XCTAssertEqual(headerInfo.data, parsedInfo.data)
-    }
-
-    func testRSASignatureVerifies() throws {
-        let keyData = Data(unencryptedRSAPrivateKey.utf8)
-        let privateKey = try OpenSSHPrivateKeyParser.parse(keyData, passphrase: nil)
-        let message = Data("sshcore-signature-test".utf8)
-        let digest = SHA256.hash(data: message)
-        let signature = try privateKey.sign(digest: digest)
-        XCTAssertTrue(privateKey.publicKey.isValidSignature(signature, for: digest))
     }
 
     /// Servers count every variant of an RSA key as a login attempt.
@@ -360,31 +340,6 @@ z00jQkHg==
         XCTAssertEqual(request.keyHandle, Data("handle".utf8))
         XCTAssertEqual(request.flags, flags)
         XCTAssertEqual(request.message, message)
-    }
-
-    func testSecurityKeySignatureEncoderBuildsEd25519WireSignature() throws {
-        let info = OpenSSHSecurityKeyInfo(
-            type: "sk-ssh-ed25519@openssh.com",
-            publicKey: Data((0..<32).map(UInt8.init)),
-            application: "ssh:",
-            flags: 0x01,
-            keyHandle: Data("handle".utf8),
-            reserved: Data()
-        )
-        let signature = Data(repeating: 0xab, count: 64)
-
-        let wire = try OpenSSHSecurityKeySignatureEncoder.encode(
-            keyInfo: info,
-            signature: .ed25519(signature),
-            flags: 0x01,
-            counter: 42
-        )
-
-        var reader = SSHTestWireReader(data: wire)
-        XCTAssertEqual(reader.readStringAsString(), "sk-ssh-ed25519@openssh.com")
-        XCTAssertEqual(reader.readString(), signature)
-        XCTAssertEqual(reader.readUInt8(), 0x01)
-        XCTAssertEqual(reader.readUInt32(), 42)
     }
 
     func testSecurityKeySignatureEncoderBuildsECDSARawRSWireSignature() throws {

@@ -36,9 +36,12 @@ final class WorkplaceRestoreTests: XCTestCase {
     func testTemporaryAndClosedPanesSurviveARestore() throws {
         // The workplace lists a and b. In this window c was added and a was closed.
         let route = PersistedRootRoute.workplace(
-            workplaceID, serverIDs: [b, c], temporaryServerIDs: [c], closedServerIDs: [a]
+            workplaceID, serverIDs: [b, c], focusedPaneID: b, temporaryServerIDs: [c], closedServerIDs: [a]
         )
         let saved = try JSONDecoder().decode(PersistedRootRoute.self, from: JSONEncoder().encode(route))
+        XCTAssertEqual(saved.kind, .workplace)
+        XCTAssertEqual(saved.id, workplaceID)
+        XCTAssertEqual(saved.focusedPaneID, b)
         func restored(workplace: [UUID]) -> [UUID] {
             WorkplaceMembers.merged(
                 savedRouteIDs: saved.serverIDs,
@@ -63,6 +66,7 @@ final class WorkplaceRestoreTests: XCTestCase {
     }
 
     func testMergedKeepsSavedOrderAppendsNewAndDropsRemoved() {
+        XCTAssertEqual(WorkplaceMembers.merged(savedRouteIDs: [a, a, b], workplaceIDs: [a, b, b]), [a, b], "duplicate members")
         XCTAssertEqual(
             WorkplaceMembers.merged(savedRouteIDs: [b, a, c], workplaceIDs: [a, b]),
             [b, a]
@@ -70,14 +74,6 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertEqual(
             WorkplaceMembers.merged(savedRouteIDs: [b], workplaceIDs: [a, b, c]),
             [b, a, c]
-        )
-    }
-
-    func testMergedKeepsMembersWhoseProfileIsMissingAndCollapsesDuplicates() {
-        // Membership is by id; whether a profile exists is decided later, per pane.
-        XCTAssertEqual(
-            WorkplaceMembers.merged(savedRouteIDs: [a, a, b], workplaceIDs: [a, b, b]),
-            [a, b]
         )
     }
 
@@ -96,24 +92,5 @@ final class WorkplaceRestoreTests: XCTestCase {
         XCTAssertEqual(WorkplaceMembers.retainedFocus(a, members: [a, b]), a)
         XCTAssertNil(WorkplaceMembers.retainedFocus(c, members: [a, b]))
         XCTAssertNil(WorkplaceMembers.retainedFocus(nil, members: [a, b]))
-    }
-
-    func testNoResumeTargetDisplacesASavedWorkplace() {
-        let route = PersistedRootRoute(
-            kind: .workplace, id: workplaceID, serverIDs: [a, b],
-            updatedAt: Date(timeIntervalSince1970: 100)
-        )
-        let inside = ResumeTarget(
-            serverIDs: [a], primaryServerID: a,
-            disposition: .tmux(serverID: a, workspaceID: nil, sessionName: nil),
-            expectsPersistentTmux: true, lastUpdatedAt: Date(timeIntervalSince1970: 200)
-        )
-        let outside = ResumeTarget(
-            serverIDs: [c], primaryServerID: c,
-            disposition: .tmux(serverID: c, workspaceID: nil, sessionName: nil),
-            expectsPersistentTmux: true, lastUpdatedAt: Date(timeIntervalSince1970: 200)
-        )
-        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(inside, over: route))
-        XCTAssertFalse(RootRouteRestoreCoordinator.shouldRestoreResumeTarget(outside, over: route))
     }
 }

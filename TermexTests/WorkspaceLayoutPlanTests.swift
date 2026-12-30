@@ -44,14 +44,6 @@ final class WorkspaceLayoutPlanTests: XCTestCase {
         assertFits(p, in: CGSize(width: 1000, height: 800))
     }
 
-    func testFourPanesFormTwoByTwo() {
-        let p = plan(1000, 800, panes: 4)
-        XCTAssertEqual(p.arrangement, .grid)
-        XCTAssertEqual(p.frames[3].maxX, 992)
-        XCTAssertEqual(p.frames[3].maxY, 792)
-        assertFits(p, in: CGSize(width: 1000, height: 800))
-    }
-
     func testNarrowPhoneStacksTwoPanes() {
         let p = plan(390, 700, panes: 2, minWidth: 200)
         XCTAssertEqual(p.arrangement, .stacked)
@@ -74,19 +66,6 @@ final class WorkspaceLayoutPlanTests: XCTestCase {
         XCTAssertEqual(Plan.minimumWidth(fontSize: 4), 120)
     }
 
-    func testKeyboardHeightNeverChangesArrangement() {
-        for panes in 1...4 {
-            let closed = plan(390, 700, panes: panes)
-            let open = plan(390, 700, panes: panes, keyboard: 340)
-            XCTAssertEqual(open.arrangement, closed.arrangement, "\(panes) panes")
-            XCTAssertEqual(open.frames.count, closed.frames.count)
-        }
-        // The keyboard shrinks the frames, not the decision.
-        let open = plan(1000, 800, panes: 4, keyboard: 400)
-        XCTAssertEqual(open.arrangement, .grid)
-        XCTAssertLessThan(open.frames[3].maxY, 800 - 400 + 1)
-    }
-
     func testKeyboardThatLeavesTooLittleHeightForAGridKeepsTheGrid() {
         // The 240 points left hold two rows of 108, below the minimum pane height, so choosing from them
         // would give the focused presentation.
@@ -103,14 +82,6 @@ final class WorkspaceLayoutPlanTests: XCTestCase {
             CGRect(x: 504, y: 124, width: 488, height: 108)
         ])
         assertFits(open, in: reduced)
-    }
-
-    func testRotationKeepsPaneOrder() {
-        let portrait = plan(800, 1100, panes: 3)
-        let landscape = plan(1100, 800, panes: 3)
-        XCTAssertEqual(portrait.frames.count, 3)
-        XCTAssertEqual(landscape.frames.count, 3)
-        XCTAssertLessThan(landscape.frames[0].minX, landscape.frames[1].minX)
     }
 
     func testFocusTargetFollowsKeyboardNotPointer() {

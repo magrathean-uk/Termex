@@ -5,9 +5,6 @@ final class TerminalLatin1Tests: XCTestCase {
     func testOutputBecomesUTF8() {
         XCTAssertEqual(TerminalLatin1.utf8(from: [0x63, 0x61, 0x66, 0xE9, 0x24]), Array("café$".utf8))
         XCTAssertEqual(TerminalLatin1.utf8(from: Array("plain\r\n".utf8)), Array("plain\r\n".utf8))
-    }
-
-    func testEveryByteSurvivesTheWayInAndOut() {
         let all = (0...255).map { UInt8($0) }
         XCTAssertEqual(TerminalLatin1.bytes(fromUTF8: TerminalLatin1.utf8(from: all)[...]), all)
     }

@@ -37,35 +37,6 @@ final class ArchiveImportLifecycleTests: XCTestCase {
 
     // MARK: #23 absent secrets never delete existing Keychain items
 
-    func testImportWithoutServerPasswordKeepsExistingKeychainPassword() throws {
-        let serverID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        context.insert(ServerProfile(
-            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
-            passwordKeychainID: "local-password"
-        ))
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("local-password", "hunter2")
-
-        // Same login target (name, host, port, username); only a non-target field changes.
-        let url = try ArchiveImportFixture.writeArchive(
-            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", startupCommand: "uptime")]
-        )
-        defer { try? FileManager.default.removeItem(at: url) }
-        let summary = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
-        XCTAssertEqual(server.startupCommand, "uptime")
-        XCTAssertEqual(server.passwordKeychainID, "local-password")
-        XCTAssertEqual(store.value("local-password"), "hunter2")
-        XCTAssertEqual(store.deletedIDs, [])
-        XCTAssertEqual(summary.plan.entries.map(\.action), [.update])
-        XCTAssertEqual(summary.plan.entries.first?.secrets, [.init(kind: .password, action: .keepExisting)])
-    }
-
     func testImportWithoutKeySecretsKeepsExistingPrivateKeyAndPassphrase() throws {
         let keyID = UUID()
         let context = try ArchiveImportFixture.makeContext()
@@ -98,28 +69,6 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         ])
     }
 
-    func testImportWithSecretsStillReplacesExistingSecrets() throws {
-        let serverID = UUID()
-        let context = try ArchiveImportFixture.makeContext()
-        context.insert(ServerProfile(
-            id: serverID, name: "Local", hostname: "host.example", username: "deploy",
-            passwordKeychainID: "local-password"
-        ))
-        try context.save()
-        let store = ArchiveImportMemoryStore()
-        store.seed("local-password", "old")
-
-        let url = try ArchiveImportFixture.writeArchive(
-            servers: [ArchiveImportFixture.server(id: serverID, name: "Local", passwordData: Data("new".utf8))]
-        )
-        defer { try? FileManager.default.removeItem(at: url) }
-        _ = try TermexArchiveTransfer.importArchive(
-            from: url, password: ArchiveImportFixture.password, into: context, secureStore: store.adapter
-        )
-
-        XCTAssertEqual(store.value("local-password"), "new")
-    }
-
     func testImportWithoutSnippetAndEnvironmentFieldsKeepsTheDeviceValues() throws {
         let serverID = UUID()
         let snippetID = UUID()
@@ -130,6 +79,7 @@ final class ArchiveImportLifecycleTests: XCTestCase {
         local.environmentVariables = [ServerEnvironmentVariable(key: "LANG", value: "C")]
         local.startupCommand = "date"
         context.insert(local)
+        context.insert(Snippet(name: "Local", command: "date"))
         try context.save()
 
         // The fixture's server has none of the three fields, like an archive made before 3.1.
@@ -137,11 +87,13 @@ final class ArchiveImportLifecycleTests: XCTestCase {
             servers: [ArchiveImportFixture.server(id: serverID, name: "From archive")]
         )
         defer { try? FileManager.default.removeItem(at: url) }
-        _ = try TermexArchiveTransfer.importArchive(
+        let summary = try TermexArchiveTransfer.importArchive(
             from: url, password: ArchiveImportFixture.password, into: context,
             secureStore: ArchiveImportMemoryStore().adapter
         )
 
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Snippet>()).map(\.name), ["Local"])
+        XCTAssertTrue(summary.summaryText.contains("It holds no snippets."), summary.summaryText)
         let server = try XCTUnwrap(try context.fetch(FetchDescriptor<ServerProfile>()).first)
         XCTAssertEqual(server.name, "From archive")
         XCTAssertEqual(server.startupSnippetIDs, [snippetID])

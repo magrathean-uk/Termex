@@ -5,29 +5,6 @@ import XCTest
 
 @MainActor
 final class AppLockCoordinatorTests: XCTestCase {
-    func testEnabledLockStartsLockedAfterRelaunch() throws {
-        let suiteName = "AppLockCoordinatorTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        defaults.set(true, forKey: "appLockEnabled")
-
-        let coordinator = AppLockCoordinator(defaults: defaults)
-
-        XCTAssertTrue(coordinator.isEnabled)
-        XCTAssertTrue(coordinator.isLocked)
-    }
-
-    func testDisabledLockStartsUnlocked() throws {
-        let suiteName = "AppLockCoordinatorTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let coordinator = AppLockCoordinator(defaults: defaults)
-
-        XCTAssertFalse(coordinator.isEnabled)
-        XCTAssertFalse(coordinator.isLocked)
-    }
-
     // MARK: Lifecycle
 
     private func makeDefaults(enabled: Bool) throws -> (UserDefaults, () -> Void) {
@@ -52,13 +29,19 @@ final class AppLockCoordinatorTests: XCTestCase {
     }
 
     func testEnteringBackgroundDoesNotLockWhenAppLockIsDisabled() throws {
-        let (defaults, cleanup) = try makeDefaults(enabled: false)
-        defer { cleanup() }
-        let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+        let suiteName = "AppLockCoordinatorTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        for storedFalse in [false, true] {
+            if storedFalse { defaults.set(false, forKey: "appLockEnabled") }
+            let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+            XCTAssertFalse(coordinator.isEnabled)
+            XCTAssertFalse(coordinator.isLocked)
 
-        coordinator.applicationDidEnterBackground()
+            coordinator.applicationDidEnterBackground()
 
-        XCTAssertFalse(coordinator.isLocked)
+            XCTAssertFalse(coordinator.isLocked)
+        }
     }
 
     func testSuccessfulAuthenticationUnlocks() async throws {

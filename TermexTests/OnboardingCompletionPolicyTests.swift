@@ -2,27 +2,17 @@ import XCTest
 @testable import Termex
 
 final class OnboardingCompletionPolicyTests: XCTestCase {
-    func testFailedSaveWithRetainedDraftStaysOnboarding() {
-        XCTAssertEqual(
-            OnboardingCompletionPolicy.outcome(savedServerID: nil, hasPendingDraft: true),
-            .stayOnboarding
-        )
-    }
-
-    func testSuccessfulSaveEntersRootAndPreservesAutoOpenTarget() {
+    func testOutcomeAfterSetup() {
         let serverID = UUID()
-
-        XCTAssertEqual(
-            OnboardingCompletionPolicy.outcome(savedServerID: serverID, hasPendingDraft: false),
-            .enterRoot(serverID: serverID)
-        )
-    }
-
-    func testAddLaterEntersRootWithoutAnAutoOpenTarget() {
-        XCTAssertEqual(
-            OnboardingCompletionPolicy.outcome(savedServerID: nil, hasPendingDraft: false),
-            .enterRoot(serverID: nil)
-        )
+        let cases: [(name: String, saved: UUID?, pending: Bool, expected: OnboardingCompletionPolicy.Outcome)] = [
+            ("failed save", nil, true, .stayOnboarding),
+            ("saved server", serverID, false, .enterRoot(serverID: serverID)),
+            ("add later", nil, false, .enterRoot(serverID: nil)),
+        ]
+        for item in cases {
+            XCTAssertEqual(OnboardingCompletionPolicy.outcome(savedServerID: item.saved, hasPendingDraft: item.pending),
+                           item.expected, item.name)
+        }
     }
 
     func testFailedSaveNamesItsReason() {

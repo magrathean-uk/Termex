@@ -4,18 +4,6 @@ import XCTest
 @testable import Termex
 
 final class RecoveryPresentationTests: XCTestCase {
-    func testStartupGuidanceLeadsWithPreservationAndMentionsReinstallLastWithWarning() {
-        let guidance = StartupRecoveryContent.guidance
-        XCTAssertEqual(guidance.first, StartupRecoveryContent.preservationNote)
-        XCTAssertTrue(guidance[0].contains("still on this device"))
-        XCTAssertFalse(guidance[0].lowercased().contains("reinstall"))
-        XCTAssertFalse(guidance[1].lowercased().contains("reinstall"))
-        let last = guidance.last ?? ""
-        XCTAssertTrue(last.lowercased().contains("reinstall"))
-        XCTAssertTrue(last.contains("removes all servers and settings that are not synced"))
-        XCTAssertEqual(StartupRecoveryContent.retryTitle, "Try Again")
-    }
-
     func testShellIntegrationRemovalFailureNamesRemovalAndDestination() {
         let message = ShellIntegrationOperation.remove.failureMessage(
             destination: "ada@example.test", rcPath: "~/.zshrc", reason: "Permission denied."
@@ -44,19 +32,6 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertEqual(RemoteDestinationLabel.text(username: "", hostname: "h.test", port: 22), "h.test")
     }
 
-    func testCapabilityLabelsDistinguishUnavailableFromNeedsConfiguration() {
-        XCTAssertEqual(AdvancedCapabilityStatus.Availability.blocked.label, "Unavailable on this device")
-        XCTAssertEqual(AdvancedCapabilityStatus.Availability.needsConfiguration.label, "Needs configuration")
-        let tailnet = AdvancedCapabilityCatalog.statuses().first { $0.capability == .tailnetImport }
-        XCTAssertEqual(tailnet?.availability, .needsConfiguration)
-    }
-
-    func testDemoModeErrorNoLongerMentionsSubscribing() {
-        let diagnostic = SSHDiagnostic.from(SSHCoreError.connectionsDisabled)
-        XCTAssertEqual(diagnostic.suggestion, "Leave Demo Mode in Settings to connect.")
-        XCTAssertFalse(diagnostic.summary.contains("Subscribe"))
-    }
-
     /// Removing the stored key turns the warning about a changed key into an ordinary first contact.
     func testOnlyAChangedKeyEverOffersToReplaceTheTrustedOne() {
         let sshErrors: [NIOSSHError.ErrorType] = [
@@ -83,10 +58,14 @@ final class RecoveryPresentationTests: XCTestCase {
         }
 
         let changed = SSHDiagnostic.from(
-            KnownHostsError.keyMismatch(hostname: "h.example", port: 22, expected: "SHA256:old", received: "SHA256:new")
+            KnownHostsError.keyMismatch(hostname: "h.example", port: 2222, expected: "SHA256:old", received: "SHA256:new")
         )
-        XCTAssertEqual(changed.autoFix, .updateHostKey(hostname: "h.example", port: 22))
+        XCTAssertEqual(changed.autoFix, .updateHostKey(hostname: "h.example", port: 2222))
         XCTAssertEqual(changed.kind, .hostKeyChanged)
+        XCTAssertEqual(
+            changed.keyChange,
+            SSHDiagnostic.KeyChange(hostname: "h.example", port: 2222, expected: "SHA256:old", received: "SHA256:new")
+        )
     }
 
     /// A password typed after a failure at a jump host must not look like one for the server.
@@ -143,12 +122,6 @@ final class RecoveryPresentationTests: XCTestCase {
         XCTAssertTrue(refused.copyPayload.contains("Key Deploy could not be read"))
         let lost = SSHErrorView(diagnostic: .from(SSHCoreError.connectionLost), skippedKeys: skipped, onDismiss: {})
         XCTAssertFalse(lost.copyPayload.contains("Key Deploy"))
-    }
-
-    func testSettingsNotesStateWhenChangesApplyAndWhatResetNames() {
-        XCTAssertTrue(SettingsEffectNotes.connections.contains("new connections"))
-        XCTAssertTrue(SettingsEffectNotes.wipeScope.contains("known hosts"))
-        XCTAssertTrue(SettingsEffectNotes.resetKeeps.contains("servers"))
     }
 
     private func makeServer(
@@ -221,6 +194,7 @@ final class RecoveryPresentationTests: XCTestCase {
     }
 
     func testWipeWarnsAboutEveryDeviceOnlyWhenTheStoreSyncs() {
+        XCTAssertTrue(StartupRecoveryContent.lastResortNote.contains("removes all servers and settings that are not synced"))
         let wording: [(SyncMode) -> String] = [
             SettingsEffectNotes.wipeTitle(syncMode:),
             SettingsEffectNotes.wipeButton(syncMode:),

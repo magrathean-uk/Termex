@@ -17,15 +17,9 @@ final class SnippetFeatureTests: XCTestCase {
         XCTAssertEqual(duplicate.sendMode, .enter)
         XCTAssertEqual(duplicate.sortOrder, 8)
         XCTAssertNotEqual(duplicate.id, original.id)
-    }
-
-    func testDuplicateUntitledSnippetKeepsEmptyName() {
-        let original = Snippet(name: "", command: "uptime")
-
-        let duplicate = makeSnippetDuplicate(from: original)
-
-        XCTAssertEqual(duplicate.name, "")
-        XCTAssertEqual(duplicate.command, "uptime")
+        let untitled = makeSnippetDuplicate(from: Snippet(name: "", command: "uptime"))
+        XCTAssertEqual(untitled.name, "")
+        XCTAssertEqual(untitled.command, "uptime")
     }
 
     func testSnippetPayloadHonorsInsertAndSendModes() {
@@ -45,6 +39,9 @@ final class SnippetFeatureTests: XCTestCase {
     }
 
     func testTypedSnippetWithALineBreakGoesInsideAPasteBracket() {
+        XCTAssertEqual(snippetBytes(for: "ls", bracketedPaste: true), Array("ls".utf8))
+        let run = snippetPayload(command: "one\ntwo", insertMode: .send, sendMode: .enter)
+        XCTAssertEqual(snippetBytes(for: run, bracketedPaste: true), Array("one\ntwo\r".utf8))
         let typedModes: [(SnippetInsertMode, SnippetSendMode)] = [(.insert, .enter), (.send, .none)]
         for (insertMode, sendMode) in typedModes {
             let payload = snippetPayload(command: "one\r\ntwo", insertMode: insertMode, sendMode: sendMode)
@@ -54,12 +51,6 @@ final class SnippetFeatureTests: XCTestCase {
             )
             XCTAssertEqual(snippetBytes(for: payload, bracketedPaste: false), Array("one\rtwo".utf8))
         }
-    }
-
-    func testSnippetWithoutALineBreakOrWithEnterIsSentAsItIs() {
-        XCTAssertEqual(snippetBytes(for: "ls", bracketedPaste: true), Array("ls".utf8))
-        let run = snippetPayload(command: "one\ntwo", insertMode: .send, sendMode: .enter)
-        XCTAssertEqual(snippetBytes(for: run, bracketedPaste: true), Array("one\ntwo\r".utf8))
     }
 
     func testTypedLinesAskFirstOnlyWhereTheyWouldRun() {
@@ -110,6 +101,12 @@ final class SnippetFeatureTests: XCTestCase {
         XCTAssertTrue(pasteOutput.isEmpty)
         XCTAssertTrue(snippetOutput.isEmpty)
 
+        var typedBracketed = typed
+        let sentBracketed = TerminalInputRouter.applyTypedInput(
+            [0x0D], state: &typedBracketed, settings: settings, bracketedPaste: true
+        )
+        XCTAssertEqual(Array(sentBracketed), Array("ls -la\r".utf8))
+
         for var state in [pasted, typed] {
             XCTAssertFalse(state.keptLineWhileDisconnected)
             XCTAssertTrue(state.isHoldingLine)
@@ -138,9 +135,10 @@ final class SnippetFeatureTests: XCTestCase {
         let second = RecordingSnippetTarget(isConnected: false)
         let third = RecordingSnippetTarget(isConnected: true)
 
+        let id = UUID()
         let report = deliverSnippetPayload(
             "date\n",
-            to: [delivery("A", first), delivery("B", second), delivery("C", third)]
+            to: [delivery("A", first, id: id), delivery("A", first, id: id), delivery("B", second), delivery("C", third)]
         )
 
         XCTAssertEqual(report.sentCount, 2)
@@ -163,15 +161,6 @@ final class SnippetFeatureTests: XCTestCase {
         XCTAssertTrue(report.summary.contains("A"))
         XCTAssertEqual(target.sent, [])
         XCTAssertTrue(deliverSnippetPayload("ls", to: []).summary.contains("no session"))
-    }
-
-    func testDeliveryDoesNotSendTwiceToDuplicateIDs() {
-        let id = UUID()
-        let target = RecordingSnippetTarget(isConnected: true)
-        let report = deliverSnippetPayload("ls", to: [delivery("A", target, id: id), delivery("A", target, id: id)])
-
-        XCTAssertEqual(report.sentCount, 1)
-        XCTAssertEqual(target.sent, ["ls"])
     }
 
     func testFocusedPaneScopeTargetsOnlyThatPane() {

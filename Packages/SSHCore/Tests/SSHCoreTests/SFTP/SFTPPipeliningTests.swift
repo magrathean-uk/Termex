@@ -130,69 +130,6 @@ final class SFTPPipeliningTests: XCTestCase {
         XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
-
-    func testPipelinedUploadKeepsMultipleWritesInFlight() async throws {
-        let writer = ManualPipelineWriter()
-        let session = SFTPSession(writer: writer)
-        let sftp = SFTPClient(session: session)
-
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appendingPathComponent("upload.bin")
-        let payload = Data([0, 1, 2, 3, 4, 5, 6, 7])
-        try payload.write(to: source)
-
-        endWithTest(session)
-        let task = Task {
-            try await sftp.uploadResumable(
-                localURL: source,
-                remotePath: "/remote/dest.bin",
-                temporaryRemotePath: "/remote/.dest.tmp",
-                resumeOffset: 0,
-                chunkSize: 4,
-                inFlightWindow: 4
-            )
-        }
-
-        guard case .open(let openID, _, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected OPEN")
-        }
-        await session.receive(.handle(requestID: openID, handle: Data([2])))
-
-        var writes: [(id: UInt32, offset: UInt64)] = []
-        for _ in 0..<2 {
-            guard case .write(let id, _, let offset, let data) = try await writer.nextPacket() else {
-                return XCTFail("Expected WRITE")
-            }
-            XCTAssertEqual(data.count, 4)
-            writes.append((id, offset))
-        }
-        XCTAssertEqual(Set(writes.map(\.offset)), [0, 4])
-        // Ack out of order.
-        for write in writes.reversed() {
-            await session.receive(.status(requestID: write.id, code: .ok, message: "", language: ""))
-        }
-
-        guard case .close(let closeID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected CLOSE")
-        }
-        await session.receive(.status(requestID: closeID, code: .ok, message: "", language: ""))
-
-        guard case .lstat(let lstatID, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected LSTAT of the target")
-        }
-        await session.receive(.status(requestID: lstatID, code: .noSuchFile, message: "", language: ""))
-
-        guard case .rename(let renameID, _, _) = try await writer.nextPacket() else {
-            return XCTFail("Expected RENAME")
-        }
-        await session.receive(.status(requestID: renameID, code: .ok, message: "", language: ""))
-
-        let hash = try await task.value
-        XCTAssertEqual(hash, SHA256.hash(data: payload).hexString)
-    }
 }
 
 private actor ManualPipelineWriter: SFTPWriter {

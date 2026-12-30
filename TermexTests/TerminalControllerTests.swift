@@ -10,17 +10,12 @@ final class TerminalControllerTests: XCTestCase {
         Data("\u{1B}]7;\(url)\u{07}".utf8)
     }
 
-    func testIngestUpdatesRemoteCWD() {
-        let controller = TerminalController()
-        XCTAssertNil(controller.remoteCWD)
-        controller.ingest(folderReport("file://h/etc/nginx"))
-        XCTAssertEqual(controller.remoteCWD, "/etc/nginx")
-    }
-
     func testReportCountGrowsOnRepeatsAndSurvivesReset() {
         let controller = TerminalController()
-        let report = folderReport("file://h/etc")
+        XCTAssertNil(controller.remoteCWD)
+        let report = folderReport("file://h/etc/nginx")
         controller.ingest(report)
+        XCTAssertEqual(controller.remoteCWD, "/etc/nginx")
         controller.ingest(report)
         XCTAssertEqual(controller.remoteCWDReportCount, 2)
         controller.reset()
@@ -43,13 +38,6 @@ final class TerminalControllerTests: XCTestCase {
         controller.forgetReportedHost()
         controller.ingest(folderReport("file://db1/home/me"))
         XCTAssertFalse(controller.remoteCWDIsFromAnotherHost, "a new connection has a new login shell")
-    }
-
-    func testIngestPassesBytesThroughExistingFeedPath() {
-        let controller = TerminalController()
-        controller.ingest(Data("hello\n".utf8))
-        XCTAssertNil(controller.remoteCWD)
-        XCTAssertEqual(controller.transcriptText(), "hello\n")
     }
 
     func testEndOfOutputShowsACharacterThatWasCutOff() {

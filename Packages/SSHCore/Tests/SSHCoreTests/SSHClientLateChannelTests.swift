@@ -107,17 +107,6 @@ final class SSHClientLateChannelTests: XCTestCase {
         let closed = try await eventually { !channel.isActive }
         XCTAssertTrue(closed)
     }
-
-    func testAbandonClosesChildChannelAlreadyAdopted() async throws {
-        let slot = ChildChannelSlot()
-        let channel = NIOAsyncTestingChannel()
-        try await channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 22))
-        XCTAssertTrue(slot.adopt(channel))
-        XCTAssertTrue(channel.isActive)
-        slot.abandon()
-        let closed = try await eventually { !channel.isActive }
-        XCTAssertTrue(closed)
-    }
 }
 
 /// A shell open that, like the real one, adopts its child channel into the

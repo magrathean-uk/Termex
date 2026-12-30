@@ -30,6 +30,11 @@ final class DemoServerTests: XCTestCase {
         XCTAssertTrue(output(commands.run("ls", in: shell)).contains("README.md"))
         XCTAssertEqual(output(commands.run("echo hello > hello.txt", in: shell)), "")
         XCTAssertEqual(output(commands.run("cat hello.txt", in: shell)), "hello\n")
+        let file = sandbox.homeURL.appendingPathComponent("list.txt")
+        XCTAssertEqual(output(commands.run("echo one >> list.txt", in: shell)), "", "new file")
+        XCTAssertEqual(try Data(contentsOf: file), Data("one\n".utf8), "new file")
+        XCTAssertEqual(output(commands.run("echo two >> list.txt", in: shell)), "", "existing file")
+        XCTAssertEqual(try Data(contentsOf: file), Data("one\ntwo\n".utf8), "existing file")
         XCTAssertEqual(output(commands.run("whoami && hostname", in: shell)), "demo\ndemo-server\n")
         XCTAssertTrue(output(commands.run("grep ERROR logs/app.log", in: shell)).contains("upstream timeout"))
         XCTAssertTrue(output(commands.run("nosuchcommand", in: shell)).hasPrefix("bash: nosuchcommand"))
@@ -49,18 +54,6 @@ final class DemoServerTests: XCTestCase {
             username: DemoServer.username,
             shellName: "bash"
         )
-    }
-
-    func testAppendAddsToAnExistingAndANewFile() throws {
-        let sandbox = try makeSandbox()
-        let shell = makeDemoShell(in: sandbox)
-        let commands = DemoShellCommands()
-        let file = sandbox.homeURL.appendingPathComponent("list.txt")
-
-        XCTAssertEqual(output(commands.run("echo one >> list.txt", in: shell)), "")
-        XCTAssertEqual(try Data(contentsOf: file), Data("one\n".utf8))
-        XCTAssertEqual(output(commands.run("echo two >> list.txt", in: shell)), "")
-        XCTAssertEqual(try Data(contentsOf: file), Data("one\ntwo\n".utf8))
     }
 
     func testAppendKeepsAFileThatCannotBeRead() throws {
@@ -338,6 +331,10 @@ final class DemoServerTests: XCTestCase {
             configurations: ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
         )
         let sandbox = try makeSandbox()
+        let archive = sandbox.homeURL.appendingPathComponent("backups/site-backup-2026-09-30.tar.gz")
+        XCTAssertEqual(try DemoServer.attributes(for: archive).size, UInt64(2 * 1024 * 1024))
+        let archiveSize = 5 * 64 * 1024 + 1
+        try Data(repeating: 0x61, count: archiveSize).write(to: archive)
         let folder = try makeOwnedFolder()
         let destinationFolder = folder.appendingPathComponent("Downloads", isDirectory: true)
         let engine = TransferEngine(
@@ -366,7 +363,7 @@ final class DemoServerTests: XCTestCase {
         let record = try XCTUnwrap(engine.recent.first)
         XCTAssertEqual(record.state, .completedVerified, record.failureReason ?? "")
         XCTAssertEqual(record.localPath, destination.path)
-        XCTAssertEqual(try DemoServer.attributes(for: destination).size, 2 * 1024 * 1024)
+        XCTAssertEqual(try DemoServer.attributes(for: destination).size, UInt64(archiveSize))
     }
 
     @MainActor

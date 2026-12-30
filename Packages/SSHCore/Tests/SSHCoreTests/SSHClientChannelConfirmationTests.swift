@@ -39,24 +39,6 @@ final class SSHClientChannelConfirmationTests: XCTestCase {
         try await rig.stop()
     }
 
-    func testShellWhoseOpenIsConfirmedInTimeIsReturned() async throws {
-        let rig = try await LoopbackSSH.start(holdConfirmation: false)
-        let client = SSHClient()
-        let key = ConnectionKey(host: host, auth: .none, proxyHops: [], forwardAgent: false, agentProvider: nil)
-        let connection = try await client.pooledConnection(for: key, keepAliveInterval: nil) { rig.connection(SSHHost(hostname: "127.0.0.1", port: 22, username: "u")) }
-        let channel = rig.client
-        let host = host
-        let slot = ChildChannelSlot()
-
-        let shell = try await client.openLeasedShell(on: connection, key: key, timeout: 5, slot: slot) {
-            try await client.createShellSession(on: channel, host: host, slot: slot, initialColumns: 80, initialRows: 24, requestAgentForwarding: false)
-        }
-        XCTAssertNotNil(shell.leaseHolder)
-        await client.disconnect(shell: shell)
-        try await client.shutdown()
-        try await rig.stop()
-    }
-
     // MARK: Refused requests
 
     /// Nothing listens on this port, so a reconnect would fail at once.

@@ -25,6 +25,9 @@ final class TerminalPasteInputTests: XCTestCase {
             "a\u{1B}[\u{1B}[201~b",
             "a\u{1B}]0;title\u{07}b\u{1B}[201~c",
             "a\u{1B}",
+            "\u{1B}(B\u{1B}[201~rm -rf ~",
+            "\u{1B}(\u{1B}[201~x",
+            "\u{1B}#\u{1B}[201~x",
         ]
         for text in hostile {
             let out = BracketedPaste.encodePaste(text, bracketed: true)
@@ -32,17 +35,6 @@ final class TerminalPasteInputTests: XCTestCase {
             XCTAssertFalse(inner.contains(esc), "ESC survived in \(text.debugDescription)")
             XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: out), 1, text.debugDescription)
         }
-    }
-
-    func testBracketedPasteKeepsOrdinaryTextNewlinesAndUnicode() {
-        let text = "echo héllo\n\ttab 日本語\n"
-        let out = BracketedPaste.encodePaste(text, bracketed: true)
-        XCTAssertEqual(Array(out.dropFirst(6).dropLast(6)), Array("echo héllo\r\ttab 日本語\r".utf8))
-    }
-
-    func testUnbracketedPasteIsSanitisedWithoutMarkers() {
-        let out = BracketedPaste.encodePaste("ls\u{1B}[201~\n", bracketed: false)
-        XCTAssertEqual(out, Array("ls\r".utf8))
     }
 
     func testEveryLineEndIsSentAsOneCarriageReturn() {
@@ -108,6 +100,7 @@ final class TerminalPasteInputTests: XCTestCase {
 
     func testEscapeWithIntermediateBytesIsStrippedWhole() {
         let cases: [(String, String)] = [
+            ("\u{1B}cA", "A"),               // full terminal reset
             ("\u{1B}(Bhello", "hello"),       // designate G0 ASCII
             ("\u{1B})0hello", "hello"),       // designate G1 DEC graphics
             ("\u{1B}#8hello", "hello"),       // DECALN
@@ -144,19 +137,6 @@ final class TerminalPasteInputTests: XCTestCase {
         ]
         for (input, expected) in cases {
             XCTAssertEqual(PasteSanitizer.sanitize(Array(input.utf8)[...]), Array(expected.utf8), input.debugDescription)
-        }
-    }
-
-    func testMarkerGuaranteesHoldAfterSgr0() {
-        let hostile = [
-            "\u{1B}(B\u{1B}[201~rm -rf ~",
-            "\u{1B}(\u{1B}[201~x",
-            "\u{1B}#\u{1B}[201~x",
-        ]
-        for text in hostile {
-            let out = BracketedPaste.encodePaste(text, bracketed: true)
-            XCTAssertFalse(Array(out.dropFirst(6).dropLast(6)).contains(esc), text.debugDescription)
-            XCTAssertEqual(occurrences(of: BracketedPaste.endSequence, in: out), 1, text.debugDescription)
         }
     }
 
@@ -215,11 +195,6 @@ final class TerminalPasteInputTests: XCTestCase {
         XCTAssertEqual(approved.sanitizedBytes, payload)
         XCTAssertEqual(approved.encoded, BracketedPaste.startSequence + payload + BracketedPaste.endSequence)
         XCTAssertEqual(approved.withBracketedMode(false).encoded, payload)
-    }
-
-    func testPasteSanitisedBytesCarryNoEscape() {
-        let paste = TerminalPaste(text: "a\u{1B}[201~\nb\u{1B}OA", bracketed: true)
-        XCTAssertEqual(paste.sanitizedBytes, Array("a\rb".utf8))
     }
 
     private func occurrences(of needle: [UInt8], in haystack: [UInt8]) -> Int {

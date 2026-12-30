@@ -32,15 +32,23 @@ final class OverwritePolicyTests: XCTestCase {
         let first = await policy.resolve(path: "/a", batchID: batchID, batchSize: 3)
         policy.uiPresenter = { _, _, _ in
             calls += 1
-            return .cancel
+            return .overwrite(applyToAll: true)
         }
         let second = await policy.resolve(path: "/b", batchID: batchID, batchSize: 3)
         let third = await policy.resolve(path: "/c", batchID: UUID(), batchSize: 3)
+        policy.uiPresenter = { _, _, _ in
+            calls += 1
+            return .cancel
+        }
+        let fourth = await policy.resolve(path: "/d", batchID: batchID, batchSize: 3)
+        let fifth = await policy.resolve(path: "/e", batchID: UUID(), batchSize: 3)
 
         XCTAssertEqual(first, .rename)
         XCTAssertEqual(second, .rename)
-        XCTAssertEqual(third, .cancel)
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(third, .overwrite)
+        XCTAssertEqual(fourth, .rename)
+        XCTAssertEqual(fifth, .cancel)
+        XCTAssertEqual(calls, 3)
     }
 
     func testApplyToAllSurvivesAChoiceInAnotherBatch() async {

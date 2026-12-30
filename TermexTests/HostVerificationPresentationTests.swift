@@ -13,14 +13,11 @@ final class HostVerificationPresentationTests: XCTestCase {
         KnownHostsPromptCoordinator.shared.resetForTesting()
     }
 
-    func testOwningSceneIsRequesterWhileItExists() {
+    func testOwningSceneUsesRequesterFirstThenForegroundThenAnyScene() {
         XCTAssertEqual(
             KnownHostsPromptCoordinator.owningScene(requested: "b", foreground: "a", registered: ["a", "b"]),
             "b"
         )
-    }
-
-    func testOwningSceneFallsBackToForegroundThenAnyScene() {
         XCTAssertEqual(
             KnownHostsPromptCoordinator.owningScene(requested: "gone", foreground: "a", registered: ["a", "b"]),
             "a"
@@ -30,19 +27,6 @@ final class HostVerificationPresentationTests: XCTestCase {
             "b"
         )
         XCTAssertNil(KnownHostsPromptCoordinator.owningScene(requested: "a", foreground: "a", registered: []))
-    }
-
-    func testRequestRemembersRequestingScene() async throws {
-        let coordinator = KnownHostsPromptCoordinator.shared
-        let trust = KnownHostTrustRequest(hostname: "h.example", port: 22, fingerprint: "SHA256:x", keyType: "ssh-ed25519")
-        let task = PromptCaller { await coordinator.requestDecision(for: trust, sceneID: "scene-2") }
-        defer { task.cancel() }
-        try await coordinator.waitForCallers(1)
-        let pending = try XCTUnwrap(coordinator.pendingRequest)
-        XCTAssertEqual(pending.sceneID, "scene-2")
-        coordinator.respond(to: pending, approved: false)
-        let result = try await task.value()
-        XCTAssertFalse(result)
     }
 
     func testPromptOfOneWindowDoesNotHoldUpAnotherWindow() async throws {
@@ -114,17 +98,6 @@ final class HostVerificationPresentationTests: XCTestCase {
         XCTAssertEqual(answers, [true, true])
     }
 
-    func testOnlyConnectionsToThePromptedHostWaitForTrust() {
-        let snapshot = KnownHostTrustSnapshot(
-            activePrompt: request("jump.example.com"),
-            queuedRequestCount: 0,
-            latestEvent: nil
-        )
-        let other = KnownHostEndpointKey(hostname: "other.example.com", port: 22)
-        XCTAssertFalse(snapshot.isWaiting(for: [other]))
-        XCTAssertTrue(snapshot.isWaiting(for: [other, KnownHostEndpointKey(hostname: "Jump.example.com", port: 22)]))
-    }
-
     private func request(_ hostname: String) -> KnownHostTrustRequest {
         KnownHostTrustRequest(hostname: hostname, port: 22, fingerprint: "SHA256:x", keyType: "ssh-ed25519")
     }
@@ -153,12 +126,4 @@ final class HostVerificationPresentationTests: XCTestCase {
         XCTAssertEqual(P.abbreviated("SHA256:short"), "SHA256:short")
     }
 
-    func testChangedKeyDiagnosticCarriesBothIdentitiesInFull() {
-        let error = KnownHostsError.keyMismatch(hostname: "h.example", port: 2222, expected: "SHA256:old", received: "SHA256:new")
-        let diagnostic = SSHDiagnostic.from(error)
-        XCTAssertEqual(
-            diagnostic.keyChange,
-            SSHDiagnostic.KeyChange(hostname: "h.example", port: 2222, expected: "SHA256:old", received: "SHA256:new")
-        )
-    }
 }

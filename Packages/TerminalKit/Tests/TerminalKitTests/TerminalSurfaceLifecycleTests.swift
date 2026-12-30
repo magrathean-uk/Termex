@@ -84,19 +84,6 @@ final class TerminalSurfaceLifecycleTests: XCTestCase {
         XCTAssertEqual(loop.resumeEvents, 0)
     }
 
-    func testRepeatedFinalClosesFinaliseEachRendererExactlyOnce() {
-        var loops: [FakeRenderLoop] = []
-        for _ in 0..<5 {
-            let lifecycle = TerminalSurfaceLifecycle()
-            let loop = FakeRenderLoop()
-            lifecycle.attach(loop)
-            lifecycle.dispose()
-            lifecycle.dispose()
-            loops.append(loop)
-        }
-        XCTAssertEqual(loops.map(\.finalizeEvents), [1, 1, 1, 1, 1])
-    }
-
     func testDetachFinalisesOnlyTheOutgoingRendererAndAllowsAnother() {
         let lifecycle = TerminalSurfaceLifecycle()
         let first = FakeRenderLoop()

@@ -31,25 +31,18 @@ final class SnippetPlaceholdersTests: XCTestCase {
             values: ["user": "root", "host": "example.com"]
         )
         XCTAssertEqual(result, "ssh root@example.com; echo example.com")
-    }
-
-    func testSubstituteMissingValueLeavesBlankNotBraces() {
-        let result = SnippetPlaceholders.substitute("cat {{file}}", values: [:])
-        XCTAssertEqual(result, "cat ")
-    }
-
-    func testUnclosedPlaceholderLeftLiteral() {
-        XCTAssertEqual(SnippetPlaceholders.names(in: "echo {{broken"), [])
-        XCTAssertEqual(SnippetPlaceholders.substitute("echo {{broken", values: ["broken": "x"]), "echo {{broken")
+        XCTAssertEqual(SnippetPlaceholders.substitute("cat {{file}}", values: [:]), "cat ", "missing value")
     }
 
     func testTemplatesOfOtherToolsAreSentAsWritten() {
         for command in [
             "docker ps --format '{{.Names}}'", "docker inspect -f '{{json .State}}' web",
-            "helm template --set 'a={{ .Values.x | quote }}'", "echo {{a.b}} {{path/to}}"
+            "helm template --set 'a={{ .Values.x | quote }}'", "echo {{a.b}} {{path/to}}",
+            "echo {{broken", "echo {{}} {{ }}"
         ] {
             XCTAssertEqual(SnippetPlaceholders.names(in: command), [], command)
-            XCTAssertEqual(SnippetPlaceholders.substitute(command, values: [:]), command)
+            XCTAssertEqual(SnippetPlaceholders.substitute(command, values: ["broken": "x"]), command, command)
+            XCTAssertEqual(SnippetPlaceholders.substitute(command, values: [:]), command, command)
         }
     }
 
@@ -68,7 +61,4 @@ final class SnippetPlaceholdersTests: XCTestCase {
         XCTAssertEqual(SnippetPlaceholders.substitute(#"{"a":{{{value}}}}"#, values: ["value": "1"]), #"{"a":{1}}"#)
     }
 
-    func testEmptyBracesIgnored() {
-        XCTAssertEqual(SnippetPlaceholders.names(in: "echo {{}} {{ }}"), [])
-    }
 }
