@@ -11,6 +11,8 @@ final class SnippetCommandDraftTests: XCTestCase {
         await model.waitForRequests(1)
         XCTAssertTrue(draft.isGenerating)
         XCTAssertEqual(model.requests, ["list files"])
+        draft.command = "old"
+        XCTAssertTrue(draft.isGenerating)
 
         await model.finish(0, with: .success("ls"))
         XCTAssertEqual(draft.command, "ls")
@@ -19,43 +21,17 @@ final class SnippetCommandDraftTests: XCTestCase {
     }
 
     func testAnEditWhileWaitingIsKept() async {
-        let model = DelayedModel()
-        let draft = SnippetCommandDraft(command: "old", generator: model.generate)
-
-        draft.generate(from: "list files")
-        await model.waitForRequests(1)
-        draft.command = "typed"
-        XCTAssertFalse(draft.isGenerating)
-
-        await model.finish(0, with: .success("ls"))
-        XCTAssertEqual(draft.command, "typed")
-        XCTAssertTrue(model.wasCancelled(0))
-    }
-
-    func testAnEditThatRestoresTheOldTextStillCounts() async {
-        let model = DelayedModel()
-        let draft = SnippetCommandDraft(command: "old", generator: model.generate)
-
-        draft.generate(from: "list files")
-        await model.waitForRequests(1)
-        draft.command = "typed"
-        draft.command = "old"
-
-        await model.finish(0, with: .success("ls"))
-        XCTAssertEqual(draft.command, "old")
-    }
-
-    func testWritingTheSameTextDoesNotEndTheRequest() async {
-        let model = DelayedModel()
-        let draft = SnippetCommandDraft(command: "old", generator: model.generate)
-
-        draft.generate(from: "list files")
-        await model.waitForRequests(1)
-        draft.command = "old"
-        XCTAssertTrue(draft.isGenerating)
-
-        await model.finish(0, with: .success("ls"))
-        XCTAssertEqual(draft.command, "ls")
+        for (name, edits) in [("typed", ["typed"]), ("restored", ["typed", "old"])] {
+            let model = DelayedModel()
+            let draft = SnippetCommandDraft(command: "old", generator: model.generate)
+            draft.generate(from: "list files")
+            await model.waitForRequests(1)
+            for edit in edits { draft.command = edit }
+            XCTAssertFalse(draft.isGenerating, name)
+            await model.finish(0, with: .success("ls"))
+            XCTAssertEqual(draft.command, edits.last, name)
+            XCTAssertTrue(model.wasCancelled(0), name)
+        }
     }
 
     /// The editor calls `cancelGeneration` when it saves and when it closes.

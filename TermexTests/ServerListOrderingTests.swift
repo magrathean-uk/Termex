@@ -34,15 +34,12 @@ final class ServerListOrderingTests: XCTestCase {
         XCTAssertEqual(ServerListOrdering.ordered(servers, sort: .name, search: "deploy").map(\.name), ["Staging"])
         XCTAssertEqual(ServerListOrdering.ordered(servers, sort: .name, search: "prod.ex").map(\.name), ["Prod"])
         XCTAssertEqual(ServerListOrdering.ordered(servers, sort: .name, search: "zzz").count, 0)
-    }
-
-    func testFavoriteOrderingHoldsUnderSearch() {
-        let servers = [
-            server("api-west", favorite: false),
-            server("api-east", favorite: true),
+        let staging = [
+            server("Staging west", host: "west.example", user: "root", favorite: false),
+            server("Staging east", host: "east.example", user: "deploy", favorite: true),
         ]
-        let ordered = ServerListOrdering.ordered(servers, sort: .name, search: "api")
-        XCTAssertEqual(ordered.map(\.name), ["api-east", "api-west"])
+        XCTAssertEqual(ServerListOrdering.ordered(staging, sort: .name, search: "Staging").map(\.name),
+                       ["Staging east", "Staging west"])
     }
 
     func testRecentSearchOnlySortsMatchesAndKeepsTiesStable() {

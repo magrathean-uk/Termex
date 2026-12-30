@@ -20,6 +20,7 @@ final class TailnetAPIClientTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testDemoModeAnswersWithoutATokenOrARequest() async throws {
         RecordingTailnetProtocol.reset()
         defer { RecordingTailnetProtocol.reset() }
@@ -34,9 +35,21 @@ final class TailnetAPIClientTests: XCTestCase {
             let devices = try await demo.devices(for: TailnetImportRequest(tailnet: "-", apiToken: token))
 
             XCTAssertEqual(devices, TailnetDevice.demoDevices, "Token: '\(token)'")
+            XCTAssertEqual(Set(devices.map(\.stableID)).count, devices.count, "Token: '\(token)'")
             XCTAssertTrue(devices.allSatisfy(\.canImportForSSH), "Token: '\(token)'")
             XCTAssertEqual(RecordingTailnetProtocol.requestedURLs, [], "Token: '\(token)'")
         }
+
+        let request = TailnetImportRequest(tailnet: "-", apiToken: "")
+        let list = TailnetDeviceList()
+        await list.fetch(
+            request,
+            load: { try await demo.devices(for: request) },
+            preselecting: { Set($0.map(\.stableID)) }
+        ).value
+        XCTAssertEqual(list.devices, TailnetDevice.demoDevices)
+        XCTAssertEqual(list.selectedIDs.count, TailnetDevice.demoDevices.count)
+        XCTAssertNil(list.loadError)
 
         // The same session does record a request outside demo mode, so the empty lists above mean something.
         let live = TailnetAPIClient(baseURL: baseURL, session: session, isDemoMode: false)

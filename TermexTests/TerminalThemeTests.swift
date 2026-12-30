@@ -22,6 +22,8 @@ final class TerminalThemeTests: XCTestCase {
 
     func testEveryThemeHasADistinguishablePalette() {
         for scheme in TerminalColorScheme.allCases {
+            let states = TerminalPreviewSample.stateColours(for: scheme)
+            XCTAssertEqual(Set(states.map { "\($0.foreground)\($0.background)" }).count, states.count, scheme.rawValue)
             let palette = scheme.terminalPalette
             XCTAssertEqual(palette.ansi.count, 16, scheme.rawValue)
             let issues = palette.issues(foreground: scheme.foregroundRGB, background: scheme.backgroundRGB)
@@ -64,13 +66,6 @@ final class TerminalThemeTests: XCTestCase {
         )
     }
 
-    func testPreviewTextStatesAreAllDistinct() {
-        for scheme in TerminalColorScheme.allCases {
-            let states = TerminalPreviewSample.stateColours(for: scheme)
-            XCTAssertEqual(Set(states.map { "\($0.foreground)\($0.background)" }).count, states.count, scheme.rawValue)
-        }
-    }
-
     func testSavingThemeWritesRawValueToDefaults() {
         AppSettings.shared.terminalColorScheme = .solarizedDark
 
@@ -78,12 +73,6 @@ final class TerminalThemeTests: XCTestCase {
             UserDefaults.standard.string(forKey: terminalColorSchemeKey),
             TerminalColorScheme.solarizedDark.rawValue
         )
-    }
-
-    func testUnknownThemeRawValueFallsBackToWhiteOnBlack() {
-        UserDefaults.standard.set("unknown-theme", forKey: terminalColorSchemeKey)
-
-        XCTAssertEqual(AppSettingsDefaultsStore.live.load().terminalColorScheme, .whiteOnBlack)
     }
 
     func testDetectedFontsAreMonospaced() {

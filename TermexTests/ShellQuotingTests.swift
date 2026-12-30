@@ -6,15 +6,12 @@ import XCTest
 final class ShellQuotingTests: XCTestCase {
     /// A combining mark makes one character with the quote before it, so quoting by characters leaves
     /// that quote as it is and the rest of the value becomes shell code.
-    func testAQuoteBeforeACombiningMarkIsQuoted() {
+    /// fish reads `\\` and `\'` inside single quotes as escapes.
+    func testABackslashStandsOutsideTheQuotes() {
         XCTAssertEqual(
             Array(ShellQuoting.quote("a'\u{301};id").unicodeScalars),
             Array("'a'\"'\"'\u{301};id'".unicodeScalars)
         )
-    }
-
-    /// fish reads `\\` and `\'` inside single quotes as escapes.
-    func testABackslashStandsOutsideTheQuotes() {
         XCTAssertEqual(ShellQuoting.quote(#"a\"#), #"'a'\\''"#)
     }
 

@@ -220,7 +220,7 @@ class UITestScriptTests(unittest.TestCase):
         self.assertEqual(environment["TEST_RUNNER_TERMEX_UI_TEST_LIVE_HOST"], "192.0.2.1")
 
     def test_live_run_fails_when_a_test_was_skipped(self):
-        skipped = "testOnboardingCreatesServerAgainstLiveSSHWhenConfigured"
+        skipped = "testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured"
         result = self.run_live(STUB_SKIP=skipped, **self.live)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"{skipped} (skipped)", result.stderr)
@@ -254,7 +254,7 @@ class UITestScriptTests(unittest.TestCase):
         settings = {
             "TERMEX_VM_ROOT": str(vm_root), "TERMEX_VM_LIST": "first second",
             "TERMEX_VM_PREPARE_PLAIN_KEYS": "0", "TERMEX_VM_PREPARE_TMUX": "0",
-            "TERMEX_UI_TEST_ONLY": f"{CLASS}/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured",
+            "TERMEX_UI_TEST_ONLY": f"{CLASS}/testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured",
             "TERMEX_UI_TEST_STRICT": "1",
             "TEST_RUNNER_TERMEX_UI_TEST_LIVE_HOST": "192.0.2.4",
             "TEST_RUNNER_TERMEX_UI_TEST_LIVE_JUMP_HOST": "192.0.2.4",
@@ -315,7 +315,7 @@ class UITestScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         gate = self.common('ui_non_live_tests "$1"').stdout.split()
         self.assertIn(f"{CLASS}/testDemoDownloadOfExistingFileAsksBeforeReplacing", gate)
-        self.assertNotIn(f"{CLASS}/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured", gate)
+        self.assertNotIn(f"{CLASS}/testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured", gate)
 
     def test_an_unlisted_live_test_is_reported(self):
         shutil.copytree(REPO_ROOT / "TermexUITests", self.root / "TermexUITests")

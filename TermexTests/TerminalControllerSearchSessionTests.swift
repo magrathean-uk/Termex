@@ -73,16 +73,10 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
         await waitUntil("results") { controller.searchState == .results }
         XCTAssertEqual(controller.currentSearchResults.map(\.preview), ["bravo"])
         XCTAssertFalse(controller.hasSelectedSearchMatch)
-    }
-
-    func testNoMatchesOnlyAfterSearchCompletes() async {
-        let controller = TerminalController()
-        controller.feed(Data("alpha\n".utf8))
 
         controller.search(for: "zzz", debounce: 0)
         XCTAssertEqual(controller.searchState, .searching)
-
-        await waitUntil("completed") { controller.searchState == .noMatches }
+        await waitUntil("completed without matches") { controller.searchState == .noMatches }
     }
 
     func testRapidEditsNeverPublishAnOlderQuery() async {
@@ -140,32 +134,23 @@ final class TerminalControllerSearchSessionTests: XCTestCase {
         XCTAssertTrue(controller.currentSearchResults.isEmpty)
     }
 
-    func testTranscriptTrimsLargeBuffersAndKeepsNewestOutput() {
-        let controller = TerminalController()
-        let firstChunk = String(repeating: "a", count: 1_600_000)
-        let secondChunk = String(repeating: "b", count: 1_000_000)
-
-        controller.feed(Data(firstChunk.utf8))
-        controller.feed(Data(secondChunk.utf8))
-
-        let transcript = controller.exportTranscript()
-        XCTAssertLessThanOrEqual(transcript.count, 2 * 1024 * 1024)
-        XCTAssertGreaterThanOrEqual(transcript.count, secondChunk.utf8.count)
-        XCTAssertTrue(transcript.suffix(secondChunk.utf8.count).allSatisfy { $0 == UInt8(ascii: "b") })
-    }
-
     /// The transcript holds 2 MiB and goes down to 256 KiB less than that when it is full.
     func testOneLargeOutputEventKeepsItsNewestPart() {
         let limit = 2 * 1024 * 1024
         for (sizes, expected) in [
             ([limit - 1], limit - 1), ([limit], limit), ([limit + 1], limit - 256 * 1024),
-            ([256 * 1024, 1900 * 1024], limit - 256 * 1024), ([limit - 10, 22], limit - 256 * 1024)
+            ([256 * 1024, 1900 * 1024], limit - 256 * 1024), ([limit - 10, 22], limit - 256 * 1024),
+            ([1_600_000, 1_000_000], limit - 256 * 1024)
         ] {
             let controller = TerminalController()
-            for size in sizes { controller.feed(Data(repeating: UInt8(ascii: "a"), count: size - 3) + Data("end".utf8)) }
+            let chunks = sizes.enumerated().map { index, size in
+                Data(repeating: UInt8(ascii: index == 0 ? "a" : "b"), count: size - 3) + Data("end".utf8)
+            }
+            for chunk in chunks { controller.feed(chunk) }
             let transcript = controller.exportTranscript()
             XCTAssertEqual(transcript.count, expected, "\(sizes)")
-            XCTAssertEqual(String(decoding: transcript.suffix(4), as: UTF8.self), "aend", "\(sizes)")
+            let newest = chunks.last!
+            XCTAssertEqual(transcript.suffix(min(expected, newest.count)), newest.suffix(min(expected, newest.count)), "\(sizes)")
         }
     }
 

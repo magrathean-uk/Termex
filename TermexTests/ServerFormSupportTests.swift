@@ -54,14 +54,17 @@ final class ServerFormSupportTests: XCTestCase {
         tracker.complete(generation: token, status: .success("Connected"))
         XCTAssertEqual(tracker.visibleStatus(for: original), .success("Connected"))
 
+        var renamed = draft()
+        renamed.name = "work"
         for edited in [
+            renamed,
             draft(host: "other.test"),
             draft(port: 2222),
             draft(user: "bob"),
             draft(keys: ["k1"]),
             draft(jumpHostID: UUID()),
         ] {
-            XCTAssertEqual(tracker.visibleStatus(for: fingerprint(edited)), .idle)
+            XCTAssertEqual(tracker.visibleStatus(for: fingerprint(edited)), .idle, "\(edited)")
         }
     }
 
@@ -90,29 +93,17 @@ final class ServerFormSupportTests: XCTestCase {
 
     func testUnrelatedEditKeepsResult() {
         var tracker = OnboardingProbeTracker()
-        let current = fingerprint(draft())
+        let current = fingerprint(draft(keys: ["a", "b"]))
         let token = tracker.begin(for: current)
         tracker.complete(generation: token, status: .success("ok"))
-        var edited = draft()
+        var edited = draft(keys: ["b", "a"])
+        XCTAssertEqual(fingerprint(edited), current)
         edited.startupCommand = "uptime"
         edited.startupSnippetIDs = [UUID()]
         edited.startupSnippetCommands = ["printf synthetic"]
         edited.environmentVariables = StartupCommandPlan.parseEnvironmentLines("TERMEX_TEST=synthetic")
         tracker.draftChanged(to: fingerprint(edited))
         XCTAssertEqual(tracker.visibleStatus(for: fingerprint(edited)), .success("ok"))
-    }
-
-    func testRenameDropsResultBecauseTheNameSelectsAnSSHConfigEntry() {
-        var tracker = OnboardingProbeTracker()
-        let token = tracker.begin(for: fingerprint(draft()))
-        tracker.complete(generation: token, status: .success("ok"))
-        var renamed = draft()
-        renamed.name = "work"
-        XCTAssertEqual(tracker.visibleStatus(for: fingerprint(renamed)), .idle)
-    }
-
-    func testKeyOrderDoesNotChangeFingerprint() {
-        XCTAssertEqual(fingerprint(draft(keys: ["a", "b"])), fingerprint(draft(keys: ["b", "a"])))
     }
 
     // MARK: File import
@@ -228,11 +219,8 @@ final class ServerFormSupportTests: XCTestCase {
         address = ServerAddressInput(hostname: "[2001:db8::1]", username: "root", portText: "2222")
         XCTAssertNil(address.splitPastedDestination())
         XCTAssertEqual(address, ServerAddressInput(hostname: "2001:db8::1", username: "root", portText: "2222"))
-    }
-
-    func testHostFieldKeepsIPv6AddressThatEndsLikeAPort() {
         let original = ServerAddressInput(hostname: "2001:db8::1:2222", username: "root", portText: "22")
-        var address = original
+        address = original
         XCTAssertNil(address.splitPastedDestination())
         XCTAssertEqual(address, original)
     }
@@ -359,6 +347,7 @@ final class ServerFormSupportTests: XCTestCase {
     func testSecondConfigEntryKeepsNothingOfTheFirst() {
         let jump = ServerProfile(name: "jump", hostname: "jump.example", username: "ops")
         let key = KeyRecord(name: "work", keyType: "ed25519", keychainID: "work")
+        let defaultKey = KeyRecord(name: "id_ed25519", keyType: "ed25519", keychainID: "id_ed25519")
         let first = ResolvedHostConfig(
             hostAlias: "a",
             hostName: "a.example",
@@ -370,7 +359,7 @@ final class ServerFormSupportTests: XCTestCase {
             dynamicForwards: [SSHForwardSpec(kind: .dynamic, bindAddress: "127.0.0.1", bindPort: 1080)]
         )
         var configImport = SSHConfigFormImport()
-        let afterFirst = configImport.apply(first, to: emptyFields, availableServers: [jump], keys: [key]).fields
+        let afterFirst = configImport.apply(first, to: emptyFields, availableServers: [jump], keys: [key, defaultKey]).fields
         XCTAssertEqual(afterFirst.port, "2222")
         XCTAssertEqual(afterFirst.jumpHostID, jump.id)
         XCTAssertEqual(afterFirst.authMode, .key)
@@ -378,11 +367,13 @@ final class ServerFormSupportTests: XCTestCase {
         XCTAssertEqual(afterFirst.portForwards.count, 1)
 
         let second = ResolvedHostConfig(hostAlias: "b", hostName: "b.example")
-        let afterSecond = configImport.apply(second, to: afterFirst, availableServers: [jump], keys: [key]).fields
+        let afterSecond = configImport.apply(second, to: afterFirst, availableServers: [jump], keys: [key, defaultKey]).fields
         var expected = emptyFields
         expected.name = "b"
         expected.hostname = "b.example"
         XCTAssertEqual(afterSecond, expected)
+        XCTAssertEqual(afterSecond.keyIDs, [])
+        XCTAssertEqual(afterSecond.authMode, .password)
     }
 
     func testConfigEntryKeepsWhatTheUserEntered() {
@@ -420,6 +411,7 @@ final class ServerFormSupportTests: XCTestCase {
                     (fields, message) = configImport.apply(entry, to: fields, availableServers: servers, keys: [])
                 }
                 XCTAssertNil(fields.jumpHostID, "\(entries.map(\.hostAlias)), selected before: \(selected != nil)")
+                XCTAssertEqual(JumpHostMode(configJumpHostID: fields.jumpHostID), .direct)
                 XCTAssertNil(message)
                 XCTAssertEqual(fields.username, "bob")
             }
@@ -431,28 +423,11 @@ final class ServerFormSupportTests: XCTestCase {
             fields = configImport.apply(direct, to: fields, availableServers: servers, keys: []).fields
             fields = configImport.apply(matched, to: fields, availableServers: servers, keys: []).fields
             XCTAssertEqual(fields.jumpHostID, jump.id)
+            XCTAssertEqual(JumpHostMode(configJumpHostID: fields.jumpHostID), .existing)
             let last = configImport.apply(unmatched, to: fields, availableServers: servers, keys: [])
             XCTAssertNil(last.fields.jumpHostID)
             XCTAssertNotNil(last.jumpHostMessage)
         }
-    }
-
-    func testOnboardingJumpHostModeFollowsTheConfigEntry() {
-        XCTAssertEqual(JumpHostMode(configJumpHostID: nil), .direct)
-        XCTAssertEqual(JumpHostMode(configJumpHostID: UUID()), .existing)
-    }
-
-    func testConfigEntryWithoutIdentityFileTicksNoDefaultKey() {
-        let key = KeyRecord(name: "id_ed25519", keyType: "ed25519", keychainID: "id_ed25519")
-        var configImport = SSHConfigFormImport()
-        let fields = configImport.apply(
-            ResolvedHostConfig(hostAlias: "a", hostName: "a.example"),
-            to: emptyFields,
-            availableServers: [],
-            keys: [key]
-        ).fields
-        XCTAssertEqual(fields.keyIDs, [])
-        XCTAssertEqual(fields.authMode, .password)
     }
 
     // MARK: Connection errors

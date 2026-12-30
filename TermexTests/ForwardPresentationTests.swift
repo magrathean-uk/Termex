@@ -24,7 +24,7 @@ final class ForwardPresentationTests: XCTestCase {
     private let local = SSHForward(kind: .local, bindAddress: "127.0.0.1", bindPort: 8080, targetHost: "db", targetPort: 5432)
 
     func testOnlyConfirmedListenersAreCounted() {
-        let sessions = [
+        var sessions = [
             session(local),
             session(local, status: .inactive, error: "connection closed"),
             session(local, status: .error, error: "bind failed"),
@@ -32,10 +32,7 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertEqual(ForwardSession.confirmedListenerCount(in: sessions), 1)
         XCTAssertEqual(sessions.count, 3, "stopped and failed entries stay listed")
         XCTAssertEqual(sessions[1].lastError, "connection closed")
-    }
-
-    func testStoppedForwardLeavesCountImmediately() {
-        var sessions = [session(local), session(local)]
+        sessions.append(session(local))
         XCTAssertEqual(ForwardSession.confirmedListenerCount(in: sessions), 2)
         sessions[0].status = .inactive
         XCTAssertEqual(ForwardSession.confirmedListenerCount(in: sessions), 1)
@@ -79,11 +76,6 @@ final class ForwardPresentationTests: XCTestCase {
         XCTAssertEqual(model.retryToken, token + 1)
     }
 
-    func testCancelledLoadsAreNotFailures() {
-        XCTAssertTrue(WebTunnelPreviewModel.isIgnorable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
-        XCTAssertFalse(WebTunnelPreviewModel.isIgnorable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
-    }
-
     // MARK: Web preview
 
     private let interrupted = NSError(domain: "WebKitErrorDomain", code: 102)
@@ -117,6 +109,8 @@ final class ForwardPresentationTests: XCTestCase {
     }
 
     func testLoadThatEndsWithoutAPageFailsAndASupersededOneDoesNot() {
+        XCTAssertTrue(WebTunnelPreviewModel.isIgnorable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)))
+        XCTAssertFalse(WebTunnelPreviewModel.isIgnorable(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost)))
         let model = WebTunnelPreviewModel()
         model.loadStarted()
         model.loadFailed(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
@@ -312,6 +306,8 @@ final class ForwardPresentationTests: XCTestCase {
     func testRunningForwardIsSavedToItsServerOnce() throws {
         let (server, context) = try savedServer()
         let running = session(local)
+        let oneOff = ServerProfile(name: "Quick", hostname: "h.test", username: "ada")
+        XCTAssertFalse(SavedForwards.canSave(running, to: oneOff))
         // Before the first save, when only the state can speak against it.
         for status in [ForwardSession.Status.inactive, .error] {
             XCTAssertFalse(SavedForwards.canSave(session(local, status: status), to: server), status.rawValue)
@@ -333,8 +329,4 @@ final class ForwardPresentationTests: XCTestCase {
         withExtendedLifetime(context) {}
     }
 
-    func testOneOffServerHasNothingToSaveAForwardTo() {
-        let oneOff = ServerProfile(name: "Quick", hostname: "h.test", username: "ada")
-        XCTAssertFalse(SavedForwards.canSave(session(local), to: oneOff))
-    }
 }

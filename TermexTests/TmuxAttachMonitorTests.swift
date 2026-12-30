@@ -182,6 +182,8 @@ final class TmuxAttachMonitorTests: XCTestCase {
     }
 
     func testOnlyAPossibleMarkerIsHeldAndOnlyWithTmux() {
+        XCTAssertFalse(TmuxAttachMonitor.mayContainMarker(Array("ordinary shell output\r\n".utf8)))
+        XCTAssertTrue(TmuxAttachMonitor.mayContainMarker(Array("before \(TmuxAttachResult.attached.marker) after".utf8)))
         var filter = TmuxRuntimeMarkerFilter()
         XCTAssertEqual(filter.consume(Array("ls -l".utf8), holdsPartialMarkers: true).output, Array("ls -l".utf8))
         XCTAssertFalse(filter.isHoldingOutput)

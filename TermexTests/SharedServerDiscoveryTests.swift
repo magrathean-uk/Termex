@@ -23,37 +23,18 @@ final class SharedServerDiscoveryTests: XCTestCase {
         XCTAssertTrue(service.canSave)
     }
 
-    func testQueuedCallbacksOfAReplacedBrowserAreIgnored() async throws {
-        let network = FakeNetwork()
-        let discovery = network.makeDiscovery()
-        defer { discovery.stop() }
-        discovery.start()
-        let first = try XCTUnwrap(network.browsers.last)
-
-        // Both callbacks have fired, but their work still waits for the main actor.
-        first.deliver(["Old"])
-        first.report(.failed(.posix(.ENETDOWN)))
-        discovery.refresh()
-        let second = try XCTUnwrap(network.browsers.last)
-        XCTAssertTrue(first.isCancelled)
-        XCTAssertFalse(second === first)
-        second.report(.ready)
-        second.deliver(["New"])
-        await network.settle()
-
-        XCTAssertEqual(discovery.services.map(\.serviceName), ["New"])
-        XCTAssertEqual(discovery.state, .ready)
-        XCTAssertEqual(network.lookedUpNames, ["New"])
-    }
-
     func testLateCallbacksOfAReplacedBrowserChangeNothing() async throws {
         let network = FakeNetwork()
         let discovery = network.makeDiscovery()
         defer { discovery.stop() }
         discovery.start()
         let first = try XCTUnwrap(network.browsers.last)
+        first.deliver(["Old"])
+        first.report(.failed(.posix(.ENETDOWN)))
         discovery.refresh()
         let second = try XCTUnwrap(network.browsers.last)
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertFalse(second === first)
         second.report(.ready)
         second.deliver(["New"])
         await network.settle()

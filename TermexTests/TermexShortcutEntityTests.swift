@@ -14,9 +14,6 @@ final class TermexShortcutEntityTests: XCTestCase {
         let locked = TermexServerEntity(server(name: "Web"), hidesDetails: true)
         XCTAssertEqual(locked.name, "Web")
         XCTAssertNil(locked.host)
-    }
-
-    func testAppLockDoesNotShowTheHostOrCommandInPlaceOfAMissingName() {
         XCTAssertEqual(TermexServerEntity(server(name: ""), hidesDetails: false).name, "web.example.com")
         XCTAssertEqual(TermexServerEntity(server(name: ""), hidesDetails: true).name, "Unnamed Server")
 

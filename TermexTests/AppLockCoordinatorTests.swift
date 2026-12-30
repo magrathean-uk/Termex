@@ -5,17 +5,6 @@ import XCTest
 
 @MainActor
 final class AppLockCoordinatorTests: XCTestCase {
-    func testDisabledLockStartsUnlocked() throws {
-        let suiteName = "AppLockCoordinatorTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let coordinator = AppLockCoordinator(defaults: defaults)
-
-        XCTAssertFalse(coordinator.isEnabled)
-        XCTAssertFalse(coordinator.isLocked)
-    }
-
     // MARK: Lifecycle
 
     private func makeDefaults(enabled: Bool) throws -> (UserDefaults, () -> Void) {
@@ -40,9 +29,12 @@ final class AppLockCoordinatorTests: XCTestCase {
     }
 
     func testEnteringBackgroundDoesNotLockWhenAppLockIsDisabled() throws {
-        let (defaults, cleanup) = try makeDefaults(enabled: false)
-        defer { cleanup() }
+        let suiteName = "AppLockCoordinatorTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let coordinator = AppLockCoordinator(defaults: defaults, authenticationOverride: { true })
+        XCTAssertFalse(coordinator.isEnabled)
+        XCTAssertFalse(coordinator.isLocked)
 
         coordinator.applicationDidEnterBackground()
 

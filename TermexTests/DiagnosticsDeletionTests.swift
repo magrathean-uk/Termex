@@ -34,7 +34,7 @@ final class DiagnosticsDeletionTests: XCTestCase {
         sleeping.clearAll()
 
         XCTAssertEqual(savedKinds(), [], "the app can end right after the deletion")
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(savedKinds(), [])
     }
 

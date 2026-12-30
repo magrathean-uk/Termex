@@ -30,27 +30,11 @@ final class Phase0HardeningTests: XCTestCase {
             return XCTFail("stale active request should report expiry")
         }
         XCTAssertNil(store.claim(requestID: fresh.id, serverID: serverID, now: late))
-    }
-
-    func testPendingServerOpenRequestExpires() {
-        let store = makeShortcutStore()
-        let now = Date()
         store.requestOpen(serverID: UUID(), now: now)
-        guard case .expired = store.consumePending(now: now.addingTimeInterval(TermexShortcutRequestStore.requestExpiry + 1)) else {
+        guard case .expired = store.consumePending(now: late) else {
             return XCTFail("server-open request must expire")
         }
         XCTAssertEqual(store.consumePending(), .none, "an expired request is still consumed once")
-    }
-
-    func testRequestIsConsumedAndClaimedOnce() {
-        let store = makeShortcutStore()
-        let serverID = UUID()
-        store.request(.runSnippet(serverID: serverID, snippetID: UUID()))
-        guard case .request(let envelope) = store.consumePending() else { return XCTFail("expected request") }
-        XCTAssertEqual(store.consumePending(), .none)
-        store.activate(envelope)
-        XCTAssertNotNil(store.claim(requestID: envelope.id, serverID: serverID))
-        XCTAssertNil(store.claim(requestID: envelope.id, serverID: serverID))
     }
 
     func testOlderRequestCannotReplaceANewerOneWhenItIsActivatedLate() {
@@ -135,6 +119,7 @@ final class Phase0HardeningTests: XCTestCase {
         let newerSnippetID = UUID()
         store.request(.runSnippet(serverID: serverID, snippetID: newerSnippetID))
         guard case .request(let newer) = store.consumePending() else { return XCTFail("expected newer request") }
+        XCTAssertEqual(store.consumePending(), .none)
         store.activate(newer)
 
         // Only the request ID tells the two apart. The refused claim must not use up the newer request.
@@ -155,14 +140,6 @@ final class Phase0HardeningTests: XCTestCase {
         XCTAssertFalse(store.discardActive(requestID: UUID()))
         XCTAssertTrue(store.discardActive(requestID: envelope.id))
         XCTAssertEqual(store.activeStatus(for: serverID), .unavailable)
-    }
-
-    func testTmuxMarkerPrefilterMatchesResolve() {
-        let plain = Array("ordinary shell output\r\n".utf8)
-        XCTAssertFalse(TmuxAttachMonitor.mayContainMarker(plain))
-
-        let withMarker = Array("before \(TmuxAttachResult.attached.marker) after".utf8)
-        XCTAssertTrue(TmuxAttachMonitor.mayContainMarker(withMarker))
     }
 
     func testIntegrityVerifyTimeoutScalesWithSize() {

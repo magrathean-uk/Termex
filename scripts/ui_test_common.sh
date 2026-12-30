@@ -4,14 +4,12 @@
 
 # These need a real server. Everything that is in neither list runs in the full gate.
 UI_LIVE_TESTS=(
-  "TermexUITests/TermexUITests/testOnboardingCreatesServerAgainstLiveSSHWhenConfigured"
   "TermexUITests/TermexUITests/testOnboardingConnectsWithPasswordAgainstLiveSSHWhenConfigured"
   "TermexUITests/TermexUITests/testOnboardingConnectsWithOpenSSHCertificateWhenConfigured"
   "TermexUITests/TermexUITests/testOnboardingConnectsThroughJumpHostWhenConfigured"
   "TermexUITests/TermexUITests/testManualLocalPortForwardStartsAgainstLiveSSHWhenConfigured"
   "TermexUITests/TermexUITests/testOnboardingBadPasswordDoesNotCrashAgainstLiveSSH"
   "TermexUITests/TermexUITests/testOnboardingAllowsSlowHostTrustAndDisconnectsFromTerminalWhenConfigured"
-  "TermexUITests/TermexUITests/testOnboardingCreatesPersistentTmuxSessionAgainstLiveSSHWhenConfigured"
   "TermexUITests/TermexUITests/testPersistentTmuxSessionRestoresAfterRelaunchWhenConfigured"
   "TermexUITests/TermexUITests/testWorkspacePaneCloseDisconnectsAgainstLiveSSHWhenConfigured"
 )
